@@ -2911,16 +2911,19 @@ export class Gateway {
         const text = replyText(chunk);
 
         // Persisted classification is final: never derive it again here.
-        const unknownRequester =
-          !this.backend.sessionID && job.eventId.startsWith("transcript:");
+        // Unpinned transcript replies may include a previous requester's
+        // Continuation; splitting also separates the original formatted source.
+        const knownRequester =
+          Boolean(this.backend.sessionID) ||
+          (!this.backend.transcript && !job.eventId.startsWith("transcript:"));
 
         const source =
           typeof chunk === "string" ? chunk : (chunk.source ?? text);
 
         const decision =
-          failure || unknownRequester
-            ? undefined
-            : await this.slackDecisions?.prepare(job, source, shutdown);
+          !failure && knownRequester && output.length === 1
+            ? await this.slackDecisions?.prepare(job, source, shutdown)
+            : undefined;
 
         const content =
           decision?.content ??

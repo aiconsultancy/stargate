@@ -946,8 +946,11 @@ The API must have a matching workspace and mappings for the bot and the
 requester. Optional `STARGATE_SLACK_DECISION_LINK_BASE` names an HTTPS Decisions
 web path that accepts the decision reference as its last segment. Without it
 the card gives the reference to open in Subspace Decisions. Give this
-credential to the gateway process only. The card is refreshed through its
-recorded Slack message ID when the decision is resolved or the window expires.
+credential to the gateway process only. Slack shows the card for a
+single-message reply whose requester the gateway can identify. Other replies
+carry the decision reference in plain text. The gateway refreshes the card
+through its recorded Slack message ID when the decision is resolved or the
+window expires.
 
 ## Native clarification questions
 
