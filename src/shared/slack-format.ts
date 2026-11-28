@@ -501,6 +501,7 @@ export type SlackPanelContent = {
               value: string;
               text: { type: "plain_text"; text: string; emoji?: boolean };
               accessibility_label?: string;
+              url?: string;
             }
           | {
               type: "checkboxes";

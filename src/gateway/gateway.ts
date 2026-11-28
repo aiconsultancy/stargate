@@ -93,6 +93,7 @@ import {
   transcriptChunks,
 } from "./routing";
 import { type ReplyChunk, replyText } from "../shared/slack-format";
+import { SlackDecisionQuestions } from "../chat/questions/slack-decision-questions";
 import { SlackQuestionControls } from "../chat/questions/slack-questions";
 import {
   type CaptainCursor,
@@ -315,6 +316,7 @@ export class Gateway {
   private questions: Questions | undefined;
   private readonly supportsQuestions: boolean;
   private readonly slackQuestions: SlackQuestionControls | undefined;
+  private readonly slackDecisions: SlackDecisionQuestions | undefined;
   private readonly questionLifetime = new AbortController();
   public constructor(
     private config: GatewayConfig,
@@ -359,6 +361,23 @@ export class Gateway {
 
     this.transport = selected;
     this.key = selected.key;
+    this.slackDecisions =
+      this.bot && slack.update
+        ? SlackDecisionQuestions.create(
+            store.slackDecisions,
+            async (channel, message, content) =>
+              slack.update?.(
+                channel,
+                message,
+                content.text,
+                undefined,
+                content,
+              ),
+            this.key,
+            identity,
+            (job) => this.allowed(job),
+          )
+        : undefined;
 
     if (this.bot && config.backend.type === "opencode") {
       this.slackQuestions = new SlackQuestionControls(
@@ -929,6 +948,17 @@ export class Gateway {
     }
 
     if (
+      await this.slackDecisions?.interactive(
+        body,
+        ack,
+        bot.slack.appId,
+        () => open() && this.bot === bot,
+      )
+    ) {
+      return true;
+    }
+
+    if (
       await this.slackQuestions?.interactive(
         body,
         ack,
@@ -1176,6 +1206,7 @@ export class Gateway {
 
         if (
           this.questions ||
+          this.slackDecisions ||
           (this.transport.name === "irc" && this.supportsQuestions)
         ) {
           yield* Effect.forkScoped(
@@ -1188,6 +1219,14 @@ export class Gateway {
                 } catch {
                   if (!signal.aborted) {
                     this.log.warn("Native clarification check unavailable");
+                  }
+                }
+
+                try {
+                  await this.slackDecisions?.poll(signal);
+                } catch {
+                  if (!signal.aborted) {
+                    this.log.warn("Slack decision question check unavailable");
                   }
                 }
 
@@ -2859,8 +2898,17 @@ export class Gateway {
         }
 
         const text = replyText(chunk);
+
         // Persisted classification is final: never derive it again here.
-        const content = typeof chunk === "string" ? undefined : chunk.content;
+        const decision =
+          failure || job.notification
+            ? undefined
+            : await this.slackDecisions?.prepare(job, text, shutdown);
+
+        const content =
+          decision?.content ??
+          (typeof chunk === "string" ? undefined : chunk.content);
+
         const ts = previews.get(i);
         let posted: string | undefined;
 
@@ -2917,6 +2965,12 @@ export class Gateway {
                 content,
               )) || undefined;
           }
+        }
+
+        const decisionMessage = posted ?? ts;
+
+        if (decision && decisionMessage) {
+          this.slackDecisions?.posted(job, decisionMessage, decision.card);
         }
 
         const slackTs = this.bot ? posted : undefined;

@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
+import { decisionQuestionReference } from "../../chat/questions/decision-reference";
 import type { AttachmentTransport } from "../../chat/attachments/attachment-delivery";
 import {
   type Attachment,
@@ -632,6 +633,12 @@ export class IrcDelivery implements TransportDelivery {
 
     const target = await this.target(channel);
     const reply = this.reply(thread, channel);
+    const decision = decisionQuestionReference(text);
+
+    if (decision && this.client.hasCap("message-tags")) {
+      reply["+stargate/decision-question"] = decision;
+    }
+
     const tracked = unit && "job" in unit ? unit : undefined;
     let plan: Plan = this.plan(channel, text, reply);
     let done = 0;
