@@ -1330,21 +1330,28 @@
         "src/background-questions.ts",
         "src/question-settings.ts",
         "src/questions.ts",
+        "src/chat/questions/decision-reference.ts",
         "src/questions/native-question.ts",
         "src/questions/store.ts",
         "src/questions/text-controls.ts",
+        "src/chat/questions/slack-decision-questions.ts",
+        "src/chat/questions/slack-decision-store.ts",
         "src/slack-questions.ts"
       ],
       "public": [
         "src/question-settings.ts",
         "src/questions.ts",
+        "src/chat/questions/decision-reference.ts",
         "src/questions/native-question.ts",
         "src/questions/store.ts",
         "src/questions/text-controls.ts",
+        "src/chat/questions/slack-decision-questions.ts",
+        "src/chat/questions/slack-decision-store.ts",
         "src/slack-questions.ts"
       ],
       "contracts": [
         "src/question-settings.ts",
+        "src/chat/questions/decision-reference.ts",
         "src/questions/native-question.ts"
       ],
       "neighbours": ["backends", "config", "gateway", "lib", "shared", "slack"],
