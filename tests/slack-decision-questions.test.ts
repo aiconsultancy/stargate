@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import pino from "pino";
 import { openStore } from "../src/app/open-store";
+import { prepareSlackReply } from "../src/shared/slack-format";
 import type { AgentBackend } from "../src/backends/backend";
 import type { TransportDelivery } from "../src/gateway/ports";
 import { bot, event, identity } from "./fixtures";
@@ -120,6 +121,7 @@ test("an admitted Slack mention delivers an answerable decision with its source 
   const posts: unknown[] = [];
 
   const slack: TransportDelivery = {
+    prepareReply: prepareSlackReply,
     async post(_channel, _thread, _text, _stop, _unit, content) {
       posts.push(content);
 

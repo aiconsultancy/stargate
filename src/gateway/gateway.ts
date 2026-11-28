@@ -577,6 +577,38 @@ export class Gateway {
     );
   }
 
+  /** Keep the prompt owner's assent on an unpinned reply when history agrees. */
+  private retainTranscriptReply(
+    output: ReplyChunk[],
+    settled: {
+      transcript: FinalTranscript | undefined;
+      pinned: string | undefined;
+      deferred: boolean | undefined;
+      own: string;
+      answerText: string;
+      user: string;
+    },
+  ) {
+    if (!settled.transcript) {
+      return 0;
+    }
+
+    const [chunk] = output;
+
+    if (
+      this.slackDecisions &&
+      !settled.pinned &&
+      settled.answerText === settled.own &&
+      output.length === 1 &&
+      chunk &&
+      typeof chunk !== "string"
+    ) {
+      chunk.decisionRequester = settled.user;
+    }
+
+    return settled.deferred ? 0 : output.length;
+  }
+
   private allowed(job: GatewayAccessContext) {
     return (
       !(
@@ -2672,9 +2704,14 @@ export class Gateway {
                   : this.prepare(answer);
           }
 
-          if (transcript) {
-            keep = deferred ? 0 : output.length;
-          }
+          keep = this.retainTranscriptReply(output, {
+            transcript,
+            pinned,
+            deferred,
+            own,
+            answerText,
+            user: job.user,
+          });
         } catch (error) {
           const result = this.resolveTurnFailure({
             job: job.id,
@@ -2915,6 +2952,7 @@ export class Gateway {
         // Continuation; splitting also separates the original formatted source.
         const knownRequester =
           Boolean(this.backend.sessionID) ||
+          (typeof chunk !== "string" && chunk.decisionRequester === job.user) ||
           (!this.backend.transcript && !job.eventId.startsWith("transcript:"));
 
         const source =

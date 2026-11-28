@@ -521,7 +521,12 @@ export type SlackContent = ReturnType<typeof slackContent> | SlackPanelContent;
 
 export type ReplyChunk =
   | string
-  | { text: string; content: SlackContent; source?: string };
+  | {
+      text: string;
+      content: SlackContent;
+      source?: string;
+      decisionRequester?: string;
+    };
 
 export function replyText(chunk: ReplyChunk) {
   return typeof chunk === "string" ? chunk : chunk.text;
