@@ -2911,9 +2911,16 @@ export class Gateway {
         const text = replyText(chunk);
 
         // Persisted classification is final: never derive it again here.
-        const decision = failure
-          ? undefined
-          : await this.slackDecisions?.prepare(job, text, shutdown);
+        const unknownRequester =
+          !this.backend.sessionID && job.eventId.startsWith("transcript:");
+
+        const source =
+          typeof chunk === "string" ? chunk : (chunk.source ?? text);
+
+        const decision =
+          failure || unknownRequester
+            ? undefined
+            : await this.slackDecisions?.prepare(job, source, shutdown);
 
         const content =
           decision?.content ??

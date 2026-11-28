@@ -112,7 +112,7 @@ test("an admitted Slack mention delivers an answerable decision with its source 
       return "fixture-session";
     },
     async prompt() {
-      return "Decision requested: D-00042-NAV\nPlease send feedback tomorrow.";
+      return "Decision requested: D-00042-NAV\nPlease send feedback tomorrow. [Guide](https://example.invalid/guide)";
     },
     async close() {},
   };

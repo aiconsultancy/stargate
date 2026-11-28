@@ -1,5 +1,8 @@
 import { Option, Schema } from "effect";
-import type { SlackPanelContent } from "../../shared/slack-format";
+import {
+  type SlackPanelContent,
+  slackContent,
+} from "../../shared/slack-format";
 import { decisionQuestionReference } from "./decision-reference";
 import type {
   SlackDecisionMessage,
@@ -87,8 +90,8 @@ type UpdatePanel = (
 
 const plain = (text: string) => ({ type: "plain_text" as const, text });
 
-const open = (card: Card) =>
-  card.status === "proposed" && Date.parse(card.chatExpiresAt) > Date.now();
+const open = (card: Card, now = Date.now()) =>
+  card.status === "proposed" && Date.parse(card.chatExpiresAt) > now;
 
 function httpsUrl(value: string | undefined): URL | undefined {
   if (!value || !URL.canParse(value)) {
@@ -127,8 +130,9 @@ export function slackDecisionPanel(
   card: Card,
   links?: URL,
   messageText = "",
+  now = Date.now(),
 ): SlackPanelContent {
-  const live = open(card);
+  const live = open(card, now);
 
   const choice = card.choices.options.find(
     ({ id }) => id === card.selectedOptionId,
@@ -170,18 +174,13 @@ export function slackDecisionPanel(
     { type: "section", text: plain(section) },
   ];
 
-  const context = Array.from(messageText);
-
-  for (let start = 0; start < context.length; start += 1500) {
-    blocks.push({
-      type: "section",
-      text: plain(context.slice(start, start + 1500).join("")),
-    });
-  }
+  const context = messageText
+    ? slackContent(messageText, "markdown")
+    : undefined;
 
   const content: SlackPanelContent = {
-    text: messageText ? section + "\n" + messageText : section,
-    blocks,
+    text: context ? section + "\n" + context.text : section,
+    blocks: [...blocks, ...(context?.blocks ?? [])],
   };
 
   if (permalink) {
@@ -382,10 +381,13 @@ export class SlackDecisionQuestions {
       return;
     }
 
+    const now = Date.now();
+
     const content = slackDecisionPanel(
       card,
       this.route.links,
       binding.messageText,
+      now,
     );
 
     const updated = await this.updatePanel(
@@ -394,7 +396,7 @@ export class SlackDecisionQuestions {
       content,
     );
 
-    if (updated === false || !open(card)) {
+    if (updated === false || !open(card, now)) {
       this.records.forget(binding);
     } else {
       this.posted(binding, binding.message, card, binding.messageText);

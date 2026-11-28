@@ -486,6 +486,7 @@ export function slackContent(
 export type SlackPanelContent = {
   text: string;
   blocks: (
+    | ReturnType<typeof slackContent>["blocks"][number]
     | {
         type: "section";
         block_id?: string;
