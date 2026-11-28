@@ -635,12 +635,13 @@ export class IrcDelivery implements TransportDelivery {
     const reply = this.reply(thread, channel);
     const decision = decisionQuestionReference(text);
 
-    if (decision && this.client.hasCap("message-tags")) {
-      reply["+stargate/decision-question"] = decision;
-    }
+    const announcement =
+      decision && this.client.hasCap("message-tags")
+        ? { ...reply, "+stargate/decision-question": decision }
+        : reply;
 
     const tracked = unit && "job" in unit ? unit : undefined;
-    let plan: Plan = this.plan(channel, text, reply);
+    let plan: Plan = this.plan(channel, text, announcement);
     let done = 0;
 
     if (tracked && this.progress) {
@@ -665,7 +666,7 @@ export class IrcDelivery implements TransportDelivery {
       // Multiline is gone (or its limits shrank) since the plan was made:
       // Each remaining line becomes its own unit, stored, so line progress
       // Survives a retry.
-      plan = this.unbatch(plan, done, planTarget(channel), reply);
+      plan = this.unbatch(plan, done, planTarget(channel), announcement);
 
       if (tracked && this.progress) {
         this.progress.replan(tracked, JSON.stringify(plan));
@@ -681,11 +682,13 @@ export class IrcDelivery implements TransportDelivery {
     for (let index = done; index < plan.units.length; index++) {
       const lines = plan.units[index]?.lines ?? [];
 
+      const tags = index === 0 ? announcement : reply;
+
       if (plan.batched) {
         await this.client.sendBatch(
           target,
           lines,
-          reply,
+          tags,
           guard,
           "normal",
           thread,
@@ -695,7 +698,7 @@ export class IrcDelivery implements TransportDelivery {
           await this.client.privmsg(
             target,
             line.text,
-            reply,
+            tags,
             guard,
             "normal",
             thread,

@@ -1,5 +1,11 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import pino from "pino";
+import { openStore } from "../src/app/open-store";
+import type { AgentBackend } from "../src/backends/backend";
+import type { TransportDelivery } from "../src/gateway/ports";
+import { bot, event, identity } from "./fixtures";
+import { SlackGateway } from "./slack-gateway-fixture";
 import { slackDecisionPanel } from "../src/chat/questions/slack-decision-questions";
 import { SlackDecisionRecords } from "../src/chat/questions/slack-decision-store";
 import { initializeStoreSchema } from "../src/gateway/store-schema";
@@ -42,10 +48,12 @@ test("expired and resolved chat cards give way to the decision link", () => {
       chatExpiresAt: new Date(Date.now() - 60_000).toISOString(),
     },
     new URL("https://example.invalid/decisions/"),
+    "Please send feedback tomorrow.",
   );
 
   expect(expired.text).toContain("This decision is still open.");
-  expect(expired.blocks).toHaveLength(2);
+  expect(expired.blocks).toHaveLength(3);
+  expect(expired.text).toContain("Please send feedback tomorrow.");
 
   const accepted = slackDecisionPanel({
     ...card,
@@ -69,6 +77,7 @@ test("Slack cards keep their confirmed message and deadline across record reload
     message: "2.000000",
     user: "UREVIEWER",
     decision: "D-00042-NAV",
+    messageText: "Please send feedback tomorrow.",
     version: 3,
     checkAfter: 400,
   };
@@ -81,4 +90,103 @@ test("Slack cards keep their confirmed message and deadline across record reload
   expect(reloaded.due("test", 400)).toEqual([message]);
   reloaded.forget(message);
   expect(original.due("test", 400)).toEqual([]);
+});
+
+test("an admitted Slack mention delivers an answerable decision with its source text", async () => {
+  const endpoint = "STARGATE_SLACK_DECISION_API";
+  const credential = "STARGATE_SLACK_DECISION_RELAY_TOKEN";
+  const previousEndpoint = process.env[endpoint];
+  const previousCredential = process.env[credential];
+  process.env[endpoint] = "https://api.example.invalid";
+  process.env[credential] = "fixture".repeat(5);
+
+  const relay = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json(card),
+  );
+
+  const store = openStore(":memory:");
+  const config = bot();
+
+  const backend: AgentBackend = {
+    async createSession() {
+      return "fixture-session";
+    },
+    async prompt() {
+      return "Decision requested: D-00042-NAV\nPlease send feedback tomorrow.";
+    },
+    async close() {},
+  };
+
+  const posts: unknown[] = [];
+
+  const slack: TransportDelivery = {
+    async post(_channel, _thread, _text, _stop, _unit, content) {
+      posts.push(content);
+
+      return "2.000000";
+    },
+    async update() {
+      return true;
+    },
+  };
+
+  const gateway = new SlackGateway(
+    config,
+    identity,
+    store,
+    backend,
+    slack,
+    pino({ enabled: false }),
+    undefined,
+    undefined,
+    undefined,
+    () => ({
+      mode: "normal",
+      channel: { state: "absent", mute_until: null },
+      thread: { state: "absent", mute_until: null },
+    }),
+  );
+
+  try {
+    expect(
+      await gateway.receive(event("<@UBOT> ask for a decision", "1.000000")),
+    ).toBe(true);
+    const job = store.ready(gateway.key, Date.now(), 1)[0];
+
+    if (!job) {
+      throw new Error("Missing admitted Slack request");
+    }
+
+    expect(job.notification?.wake).toBe("direct");
+    await gateway.process(job, AbortSignal.timeout(3000));
+    expect(relay).toHaveBeenCalledTimes(1);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({
+      text: expect.stringContaining("Please send feedback tomorrow."),
+      blocks: expect.arrayContaining([
+        expect.objectContaining({ type: "actions" }),
+      ]),
+    });
+    expect(
+      store.slackDecisions.find(gateway.key, "C123", "2.000000"),
+    ).toMatchObject({
+      user: "U123",
+      decision: "D-00042-NAV",
+    });
+  } finally {
+    await gateway.close();
+    store.close();
+    relay.mockRestore();
+
+    for (const [key, value] of [
+      [endpoint, previousEndpoint],
+      [credential, previousCredential],
+    ] as const) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
 });

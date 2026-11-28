@@ -54,7 +54,7 @@ export function initializeStoreSchema(db: Database) {
     CREATE TABLE IF NOT EXISTS slack_decision_questions (
       botKey TEXT NOT NULL, channel TEXT NOT NULL, thread TEXT NOT NULL,
       message TEXT NOT NULL, user TEXT NOT NULL, decision TEXT NOT NULL,
-      version INTEGER NOT NULL, checkAfter INTEGER NOT NULL,
+      messageText TEXT NOT NULL, version INTEGER NOT NULL, checkAfter INTEGER NOT NULL,
       PRIMARY KEY (botKey, channel, message)
     );
     CREATE TABLE IF NOT EXISTS config_panels (

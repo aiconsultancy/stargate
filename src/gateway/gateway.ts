@@ -1206,7 +1206,6 @@ export class Gateway {
 
         if (
           this.questions ||
-          this.slackDecisions ||
           (this.transport.name === "irc" && this.supportsQuestions)
         ) {
           yield* Effect.forkScoped(
@@ -1222,8 +1221,20 @@ export class Gateway {
                   }
                 }
 
+                await delay(1000, undefined, { signal }).catch(() => {});
+              }
+            }),
+          );
+        }
+
+        const slackDecisions = this.slackDecisions;
+
+        if (slackDecisions) {
+          yield* Effect.forkScoped(
+            abortable(async (signal) => {
+              while (!signal.aborted) {
                 try {
-                  await this.slackDecisions?.poll(signal);
+                  await slackDecisions.poll(signal);
                 } catch {
                   if (!signal.aborted) {
                     this.log.warn("Slack decision question check unavailable");
@@ -2900,10 +2911,9 @@ export class Gateway {
         const text = replyText(chunk);
 
         // Persisted classification is final: never derive it again here.
-        const decision =
-          failure || job.notification
-            ? undefined
-            : await this.slackDecisions?.prepare(job, text, shutdown);
+        const decision = failure
+          ? undefined
+          : await this.slackDecisions?.prepare(job, text, shutdown);
 
         const content =
           decision?.content ??
@@ -2970,7 +2980,12 @@ export class Gateway {
         const decisionMessage = posted ?? ts;
 
         if (decision && decisionMessage) {
-          this.slackDecisions?.posted(job, decisionMessage, decision.card);
+          this.slackDecisions?.posted(
+            job,
+            decisionMessage,
+            decision.card,
+            decision.messageText,
+          );
         }
 
         const slackTs = this.bot ? posted : undefined;

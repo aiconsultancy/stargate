@@ -123,7 +123,11 @@ function configuration(env: NodeJS.ProcessEnv): Route | undefined {
   return { origin, secret, links };
 }
 
-export function slackDecisionPanel(card: Card, links?: URL): SlackPanelContent {
+export function slackDecisionPanel(
+  card: Card,
+  links?: URL,
+  messageText = "",
+): SlackPanelContent {
   const live = open(card);
 
   const choice = card.choices.options.find(
@@ -162,9 +166,22 @@ export function slackDecisionPanel(card: Card, links?: URL): SlackPanelContent {
     fallback,
   ].join("\n");
 
+  const blocks: SlackPanelContent["blocks"] = [
+    { type: "section", text: plain(section) },
+  ];
+
+  const context = Array.from(messageText);
+
+  for (let start = 0; start < context.length; start += 1500) {
+    blocks.push({
+      type: "section",
+      text: plain(context.slice(start, start + 1500).join("")),
+    });
+  }
+
   const content: SlackPanelContent = {
-    text: section,
-    blocks: [{ type: "section", text: plain(section) }],
+    text: messageText ? section + "\n" + messageText : section,
+    blocks,
   };
 
   if (permalink) {
@@ -314,14 +331,33 @@ export class SlackDecisionQuestions {
     try {
       const card = await this.request(decision, job.user, signal);
 
-      return { card, content: slackDecisionPanel(card, this.route.links) };
+      const separator = text.trimStart().indexOf("\n");
+
+      const messageText =
+        separator === -1
+          ? ""
+          : text
+              .trimStart()
+              .slice(separator + 1)
+              .trim();
+
+      return {
+        card,
+        messageText,
+        content: slackDecisionPanel(card, this.route.links, messageText),
+      };
     } catch {
       return;
     }
   }
 
-  public posted(job: Context, message: string, card: Card) {
-    if (open(card)) {
+  public posted(
+    job: Context,
+    message: string,
+    card: Card,
+    messageText: string,
+  ) {
+    if (card.status === "proposed") {
       this.records.save({
         botKey: this.key,
         channel: job.channel,
@@ -329,6 +365,7 @@ export class SlackDecisionQuestions {
         user: job.user,
         message,
         decision: card.identifier,
+        messageText,
         version: card.version,
         checkAfter: Math.min(
           Date.now() + reviewAgain,
@@ -345,7 +382,11 @@ export class SlackDecisionQuestions {
       return;
     }
 
-    const content = slackDecisionPanel(card, this.route.links);
+    const content = slackDecisionPanel(
+      card,
+      this.route.links,
+      binding.messageText,
+    );
 
     const updated = await this.updatePanel(
       binding.channel,
@@ -356,7 +397,7 @@ export class SlackDecisionQuestions {
     if (updated === false || !open(card)) {
       this.records.forget(binding);
     } else {
-      this.posted(binding, binding.message, card);
+      this.posted(binding, binding.message, card, binding.messageText);
     }
   }
 
@@ -377,7 +418,7 @@ export class SlackDecisionQuestions {
         if (!open(card) || card.version !== binding.version) {
           await this.update(binding, card);
         } else {
-          this.posted(binding, binding.message, card);
+          this.posted(binding, binding.message, card, binding.messageText);
         }
       } catch (error) {
         if (

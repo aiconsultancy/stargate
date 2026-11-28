@@ -7,6 +7,7 @@ export type SlackDecisionMessage = {
   message: string;
   user: string;
   decision: string;
+  messageText: string;
   version: number;
   checkAfter: number;
 };
@@ -22,12 +23,15 @@ export class SlackDecisionRecords {
       message,
       user,
       decision,
+      messageText,
       version,
       checkAfter,
     } = binding;
 
     this.db
-      .query(`INSERT INTO slack_decision_questions VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      .query(`INSERT INTO slack_decision_questions
+      (botKey, channel, thread, message, user, decision, messageText, version, checkAfter)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (botKey, channel, message) DO UPDATE SET version=excluded.version, checkAfter=excluded.checkAfter`)
       .run(
         botKey,
@@ -36,6 +40,7 @@ export class SlackDecisionRecords {
         message,
         user,
         decision,
+        messageText,
         version,
         checkAfter,
       );
