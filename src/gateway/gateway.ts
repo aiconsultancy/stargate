@@ -598,7 +598,8 @@ export class Gateway {
     if (
       this.slackDecisions &&
       !settled.pinned &&
-      settled.answerText === settled.own &&
+      !settled.transcript.pending &&
+      settled.answerText.trimEnd() === settled.own.trimEnd() &&
       output.length === 1 &&
       chunk &&
       typeof chunk !== "string"

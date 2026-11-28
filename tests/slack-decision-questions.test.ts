@@ -93,102 +93,130 @@ test("Slack cards keep their confirmed message and deadline across record reload
   expect(original.due("test", 400)).toEqual([]);
 });
 
-test("an admitted Slack mention delivers an answerable decision with its source text", async () => {
-  const endpoint = "STARGATE_SLACK_DECISION_API";
-  const credential = "STARGATE_SLACK_DECISION_RELAY_TOKEN";
-  const previousEndpoint = process.env[endpoint];
-  const previousCredential = process.env[credential];
-  process.env[endpoint] = "https://api.example.invalid";
-  process.env[credential] = "fixture".repeat(5);
+test.each(["prompt", "settled", "pending"] as const)(
+  "an admitted Slack mention preserves decision ownership in a %s reply",
+  async (history) => {
+    const endpoint = "STARGATE_SLACK_DECISION_API";
+    const credential = "STARGATE_SLACK_DECISION_RELAY_TOKEN";
+    const previousEndpoint = process.env[endpoint];
+    const previousCredential = process.env[credential];
+    process.env[endpoint] = "https://api.example.invalid";
+    process.env[credential] = "fixture".repeat(5);
 
-  const relay = spyOn(globalThis, "fetch").mockResolvedValue(
-    Response.json(card),
-  );
+    const relay = spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json(card),
+    );
 
-  const store = openStore(":memory:");
-  const config = bot();
+    const store = openStore(":memory:");
+    const config = bot();
 
-  const backend: AgentBackend = {
-    async createSession() {
-      return "fixture-session";
-    },
-    async prompt() {
-      return "Decision requested: D-00042-NAV\nPlease send feedback tomorrow. [Guide](https://example.invalid/guide)";
-    },
-    async close() {},
-  };
+    const announcement =
+      "Decision requested: D-00042-NAV\nPlease send feedback tomorrow. [Guide](https://example.invalid/guide)";
 
-  const posts: unknown[] = [];
+    const backend: AgentBackend = {
+      ...(history === "prompt"
+        ? {}
+        : {
+            async transcript() {
+              return {
+                cursor: "reply",
+                entries: [{ id: "reply", text: announcement, created: 1 }],
+                ...(history === "pending" && { pending: true as const }),
+              };
+            },
+          }),
+      async createSession() {
+        return "fixture-session";
+      },
+      async prompt() {
+        return announcement + "\n";
+      },
+      async close() {},
+    };
 
-  const slack: TransportDelivery = {
-    prepareReply: prepareSlackReply,
-    async post(_channel, _thread, _text, _stop, _unit, content) {
-      posts.push(content);
+    const posts: unknown[] = [];
 
-      return "2.000000";
-    },
-    async update() {
-      return true;
-    },
-  };
+    const slack: TransportDelivery = {
+      prepareReply: prepareSlackReply,
+      async post(_channel, _thread, _text, _stop, _unit, content) {
+        posts.push(content);
 
-  const gateway = new SlackGateway(
-    config,
-    identity,
-    store,
-    backend,
-    slack,
-    pino({ enabled: false }),
-    undefined,
-    undefined,
-    undefined,
-    () => ({
-      mode: "normal",
-      channel: { state: "absent", mute_until: null },
-      thread: { state: "absent", mute_until: null },
-    }),
-  );
+        return "2.000000";
+      },
+      async update() {
+        return true;
+      },
+    };
 
-  try {
-    expect(
-      await gateway.receive(event("<@UBOT> ask for a decision", "1.000000")),
-    ).toBe(true);
-    const job = store.ready(gateway.key, Date.now(), 1)[0];
+    const gateway = new SlackGateway(
+      config,
+      identity,
+      store,
+      backend,
+      slack,
+      pino({ enabled: false }),
+      undefined,
+      undefined,
+      undefined,
+      () => ({
+        mode: "normal",
+        channel: { state: "absent", mute_until: null },
+        thread: { state: "absent", mute_until: null },
+      }),
+    );
 
-    if (!job) {
-      throw new Error("Missing admitted Slack request");
-    }
+    try {
+      expect(
+        await gateway.receive(event("<@UBOT> ask for a decision", "1.000000")),
+      ).toBe(true);
+      const job = store.ready(gateway.key, Date.now(), 1)[0];
 
-    expect(job.notification?.wake).toBe("direct");
-    await gateway.process(job, AbortSignal.timeout(3000));
-    expect(relay).toHaveBeenCalledTimes(1);
-    expect(posts).toHaveLength(1);
-    expect(posts[0]).toMatchObject({
-      text: expect.stringContaining("Please send feedback tomorrow."),
-      blocks: expect.arrayContaining([
-        expect.objectContaining({ type: "actions" }),
-      ]),
-    });
-    expect(
-      store.slackDecisions.find(gateway.key, "C123", "2.000000"),
-    ).toMatchObject({
-      user: "U123",
-      decision: "D-00042-NAV",
-    });
-  } finally {
-    await gateway.close();
-    store.close();
-    relay.mockRestore();
+      if (!job) {
+        throw new Error("Missing admitted Slack request");
+      }
 
-    for (const [key, value] of [
-      [endpoint, previousEndpoint],
-      [credential, previousCredential],
-    ] as const) {
-      if (value === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
+      expect(job.notification?.wake).toBe("direct");
+      await gateway.process(job, AbortSignal.timeout(3000));
+
+      if (history === "pending") {
+        expect(relay).not.toHaveBeenCalled();
+        expect(posts).toHaveLength(1);
+        expect(JSON.stringify(posts[0])).toContain(
+          "https://example.invalid/guide",
+        );
+
+        return;
+      }
+
+      expect(relay).toHaveBeenCalledTimes(1);
+      expect(posts).toHaveLength(1);
+      expect(posts[0]).toMatchObject({
+        text: expect.stringContaining("Please send feedback tomorrow."),
+        blocks: expect.arrayContaining([
+          expect.objectContaining({ type: "actions" }),
+        ]),
+      });
+      expect(
+        store.slackDecisions.find(gateway.key, "C123", "2.000000"),
+      ).toMatchObject({
+        user: "U123",
+        decision: "D-00042-NAV",
+      });
+    } finally {
+      await gateway.close();
+      store.close();
+      relay.mockRestore();
+
+      for (const [key, value] of [
+        [endpoint, previousEndpoint],
+        [credential, previousCredential],
+      ] as const) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
       }
     }
-  }
-});
+  },
+);
