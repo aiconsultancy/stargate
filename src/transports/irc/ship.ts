@@ -361,10 +361,10 @@ export class IrcShip {
   private started = false;
   private filehostConflict = false;
   /**
-   * DM audit mirror on the captain connection, shared by every connection
-   * of the ship: crew hand their DMs to it and never join the channel.
+   * Fleet audit on the captain connection, including DMs from the crew,
+   * which never join the channel themselves.
    */
-  private readonly audit: IrcAudit | undefined;
+  public readonly audit: IrcAudit | undefined;
   /** DmPolicy redirect: last answer per connection and sender. */
   private readonly redirected = new Recent<number>(4096);
   /** Recent channel lines per connection and folded channel (all-calls). */

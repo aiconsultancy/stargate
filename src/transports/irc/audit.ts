@@ -167,7 +167,7 @@ const reportMs = 10_000;
 const reconnectRetries = 3;
 
 /**
- * Posts DM audit lines to one channel over the captain connection, one
+ * Posts fleet audit lines to one channel over the captain connection, one
  * entry at a time and in order. Entries use the connection's low-priority
  * send lane, so replies and other traffic always go first. `record` only
  * queues and never throws, so a mirror never delays or blocks the message
@@ -208,26 +208,27 @@ export class IrcAudit {
 
       const line = auditLine(event);
 
-      if (line === undefined) {
-        return false;
-      }
-
-      if (this.queue.length >= this.limit) {
-        this.dropped++;
-        this.report(false);
-
-        return false;
-      }
-
-      this.queue.push(line);
-      this.wake?.();
-
-      return true;
+      return line !== undefined && this.recordLine(line);
     } catch {
       this.log.warn("IRC DM audit entry failed");
 
       return false;
     }
+  }
+
+  /** Queue a line built by the gateway from trusted metadata. */
+  public recordLine(line: string) {
+    if (this.queue.length >= this.limit) {
+      this.dropped++;
+      this.report(false);
+
+      return false;
+    }
+
+    this.queue.push(line);
+    this.wake?.();
+
+    return true;
   }
 
   /** Post queued entries until `signal` aborts; then report what is left. */
