@@ -838,7 +838,7 @@ test("a ship assignment opens one turn and posts a link to Fleet Audit", async (
     command,
     () => true,
     silent,
-    admiralShip.audit,
+    admiralShip.audit?.recordLine.bind(admiralShip.audit),
   );
 
   const requests = new IrcAssignmentRequests(

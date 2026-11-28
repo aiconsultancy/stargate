@@ -112,7 +112,7 @@ export function startAgentDispatch(
     target.channel,
     host.allowed,
     log,
-    ship.audit,
+    ship.audit?.recordLine.bind(ship.audit),
   );
 
   let assignmentRequests: IrcAssignmentRequests | undefined;

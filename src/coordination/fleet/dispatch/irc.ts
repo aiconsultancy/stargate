@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import type { IrcConfig } from "../../../config";
-import type { IrcAudit } from "../../../transports/irc/audit";
 import {
   type IrcClient,
   IrcDeliveryUnconfirmed,
@@ -117,7 +116,7 @@ export class IrcDispatchMessenger implements DispatchMessenger {
     private readonly channel: string,
     private readonly allowed: () => boolean,
     private readonly log: Logger,
-    private readonly audit?: Pick<IrcAudit, "recordLine">,
+    private readonly recordAuditLine?: (line: string) => void,
   ) {}
 
   private async ready(signal: AbortSignal) {
@@ -378,10 +377,10 @@ export class IrcDispatchMessenger implements DispatchMessenger {
       return "unconfirmed" as const;
     }
 
-    if (this.audit) {
+    if (this.recordAuditLine) {
       const link = `subspace-irc:thread/${encodeURIComponent(channel)}/${encodeURIComponent(message)}`;
 
-      this.audit.recordLine(
+      this.recordAuditLine(
         `[dispatch] ${issue.identifier} was assigned and the captain was notified. ${link}`,
       );
     }
