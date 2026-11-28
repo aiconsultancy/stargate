@@ -312,7 +312,12 @@ and the fleet plugin loaded.
 
 ## Chat format
 
-Every dispatch line but the issue title line carries the client tag
+When the rear admiral's IRC registration has [Fleet Audit](irc.md#dm-audit)
+configured, each confirmed ship-channel assignment request also queues an
+untagged audit entry. It records the issue and links to the original request
+in Subspace Channels. Only the ship-channel request addresses the captain.
+
+Dispatch requests, answers and status lines carry the client tag
 `+stargate/dispatch=<kind>,<value>`.
 The tag is for programs; the text is for people and can change. As with
 [request progress tags](irc.md#request-progress-tags), a client must check

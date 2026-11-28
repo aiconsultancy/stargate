@@ -116,6 +116,7 @@ export class IrcDispatchMessenger implements DispatchMessenger {
     private readonly channel: string,
     private readonly allowed: () => boolean,
     private readonly log: Logger,
+    private readonly recordAuditLine?: (line: string) => void,
   ) {}
 
   private async ready(signal: AbortSignal) {
@@ -372,7 +373,19 @@ export class IrcDispatchMessenger implements DispatchMessenger {
         throw error;
       });
 
-    return validMsgid(message) ? true : ("unconfirmed" as const);
+    if (!validMsgid(message)) {
+      return "unconfirmed" as const;
+    }
+
+    if (this.recordAuditLine) {
+      const link = `subspace-irc:thread/${encodeURIComponent(channel)}/${encodeURIComponent(message)}`;
+
+      this.recordAuditLine(
+        `[dispatch] ${issue.identifier} was assigned and the captain was notified. ${link}`,
+      );
+    }
+
+    return true;
   }
 
   public async offer(

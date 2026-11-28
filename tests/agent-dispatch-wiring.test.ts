@@ -766,7 +766,7 @@ function captainIrc(port: number, raw: Record<string, unknown> = {}) {
   };
 }
 
-test("an authenticated capacity probe is passive and the resulting request opens a turn in the ship channel", async () => {
+test("a ship assignment opens one turn and posts a link to Fleet Audit", async () => {
   const fake = new FakeIrcServer({
     accounts: {
       "rear-admiral": "admiral-pass",
@@ -780,6 +780,7 @@ test("an authenticated capacity probe is passive and the resulting request opens
   cleanup.push(() => store.close());
   const command = "#fleet-command";
   const home = "#example-captain-a";
+  const audit = "#fleet-audit";
 
   const timing = {
     reconnectMinMs: 20,
@@ -793,6 +794,7 @@ test("an authenticated capacity probe is passive and the resulting request opens
       ...admiralIrc(fake.port),
       channels: [command, home],
       fleetPolicy: policy("rear_admiral", ["example-captain-a"]),
+      audit: { channel: audit },
     }),
     store,
     silent,
@@ -800,7 +802,9 @@ test("an authenticated capacity probe is passive and the resulting request opens
   );
 
   const captainShip = await IrcShip.create(
-    Schema.decodeUnknownSync(ircSchema)(captainIrc(fake.port)),
+    Schema.decodeUnknownSync(ircSchema)(
+      captainIrc(fake.port, { audit: { channel: audit } }),
+    ),
     store,
     silent,
     { env: { STARGATE_IRC_CAPTAIN: "captain-pass" }, timing },
@@ -834,6 +838,7 @@ test("an authenticated capacity probe is passive and the resulting request opens
     command,
     () => true,
     silent,
+    admiralShip.audit?.recordLine.bind(admiralShip.audit),
   );
 
   const requests = new IrcAssignmentRequests(
@@ -849,8 +854,8 @@ test("an authenticated capacity probe is passive and the resulting request opens
 
   await until(
     () =>
-      [admiral, captain].every(
-        ({ client }) => client.inChannel(command) && client.inChannel(home),
+      [admiral, captain].every(({ client }) =>
+        [command, home, audit].every((channel) => client.inChannel(channel)),
       ),
     5000,
     "officers joined",
@@ -889,11 +894,28 @@ test("an authenticated capacity probe is passive and the resulting request opens
   expect(notice?.tags.get(assignmentCapacityTag)).toBeUndefined();
   expect(notice?.tags.get(dispatchTag)).toBe("assignment,EX-1");
   expect(notice?.params[1]).toContain("Reply in this thread");
+
+  const auditLines = () =>
+    lineOf(fake.received("rear-admiral"), "PRIVMSG").filter(
+      (line) => line.params[0] === audit,
+    );
+
+  await until(() => auditLines().length === 1, 5000, "assignment was audited");
+  const [receipt] = auditLines();
+  const text = receipt?.params[1] ?? "";
+  const prefix = `[dispatch] EX-1 was assigned and the captain was notified. subspace-irc:thread/${encodeURIComponent(home)}/`;
+  expect(text).toStartWith(prefix);
+  expect(text).not.toContain("@");
+  expect(receipt?.tags.has(dispatchTag)).toBe(false);
+  const original = text.slice(prefix.length);
+
+  expect(original).toMatch(/^[A-Za-z0-9_-]+$/);
   await until(
-    () => store.queueCounts(captain.key).queued === 1,
+    () => store.jobByEvent(captain.key, `${home}:${original}`) !== null,
     5000,
-    "assignment turn admitted",
+    "the audit link names the captain's assignment turn",
   );
+  expect(store.queueCounts(captain.key).queued).toBe(1);
 
   const threaded = fake.say(
     { nick: "rear-admiral", account: "rear-admiral" },
@@ -925,6 +947,7 @@ test("an authenticated capacity probe is passive and the resulting request opens
     5000,
     "unconfirmed assignment was admitted",
   );
+  expect(auditLines()).toHaveLength(1);
 }, 15_000);
 
 test("rear admiral intake: an answer reaches the dispatcher only past the registration's account and channel rules", async () => {
