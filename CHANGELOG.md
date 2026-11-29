@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Feature flags
+
+- New flags: none.
+- Default changes: none.
+- Enabled by default: none.
+
+### Changes
+
+- Fleet Audit links to confirmed ship-channel assignment requests from the
+  rear admiral. The audit entry carries no captain mention.
+
+## 0.53.0
+
 The shared officer file, repository refresh and GitHub tools run on Bun. Update
 existing file registrations to `scripts/officer-files.ts` after installing the
 reviewed Stargate dependencies. See [attachments](docs/attachments.md).
