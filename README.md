@@ -20,6 +20,23 @@ public HTTP endpoint. IRC can run on its own or alongside Slack. The optional
 Unix socket and uses managed identity for replies. [Fleet controls](docs/fleet-tools.md)
 add verified message evidence and captain dispatch when explicitly configured.
 
+## Live app health monitoring
+
+Stargate checks Sentry, Azure Application Insights, Supabase, and Datadog
+using read-only provider credentials. Checks and issue filing use zero AI
+tokens. A model runs only when an actionable finding is handed to a captain
+through the optional rear admiral dispatcher.
+
+Run a watch without Subspace, file deduplicated issues in a Subspace tracker such
+as **Website production failures**, or let the fleet investigate new issues.
+Start with file-only mode to see what gets reported before enabling dispatch.
+Trusted local adapters can add other providers. See the
+[monitoring setup guide](docs/incident-monitoring.md).
+
+[![The Website production failures tracker and two monitored issues in Subspace](assets/screenshots/incident-monitoring-tracker.png)](assets/screenshots/incident-monitoring-tracker.png)
+
+_The monitoring pilot in Subspace, shown with synthetic telemetry._
+
 ## Install
 
 You need Git and [Bun](https://bun.com/) 1.4.4, the version pinned for this

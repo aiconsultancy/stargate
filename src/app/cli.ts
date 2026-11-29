@@ -550,6 +550,7 @@ export async function runCli(args: string[]): Promise<CliResult> {
         config.dataDirectory,
         config.agentDispatch,
         config.subspaceAgents,
+        config.incidentMonitoring,
       );
       await checkCodexConfiguration(config, configPath);
     }

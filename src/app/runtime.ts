@@ -49,7 +49,7 @@ import {
   teamsDashboardShip,
 } from "../observability/dashboard/dashboard-source";
 import { sendDispatchAnswer } from "../coordination/fleet/dispatch/irc";
-import { startAgentDispatch } from "../coordination/fleet/dispatch/start";
+import { openFleetAutomation } from "./incident-monitoring";
 import type {
   SubspaceAgentsHost,
   SubspaceAgentsRuntime,
@@ -1297,10 +1297,9 @@ export function serve(
         () => open,
       );
 
-      // Off unless enabled: then nothing is opened, listened to or contacted.
-      const agentDispatch = yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          startAgentDispatch({
+      workers.push(
+        ...(yield* openFleetAutomation({
+          dispatch: {
             config: config.agentDispatch,
             irc: config.irc ?? [],
             ship: (id) => ircBindings.get(id)?.ship,
@@ -1308,20 +1307,11 @@ export function serve(
             allowed: () => open,
             log,
             ...dependencies.agentDispatch,
-          }),
-        ),
-        (started) => Effect.sync(() => started?.close()),
+          },
+          watches: config.incidentMonitoring ?? [],
+          supervise,
+        })),
       );
-
-      if (agentDispatch) {
-        workers.push({
-          key: agentDispatch.key,
-          work: supervise(agentDispatch.log, "gateway", (signal) =>
-            agentDispatch.run(signal),
-          ),
-        });
-        agentDispatch.log.info("Agent dispatch enabled");
-      }
 
       for (const team of teamsRegistrations) {
         yield* Effect.promise(() => team.start(() => open));

@@ -51,6 +51,7 @@ export const dispatchRoutes = {
     `${prefix}/fleets/${segment(fleetId)}/decision-outcomes?${page(cursor, 10)}`,
   decisionOutcomeDelivered: (fleetId: string, eventId: string) =>
     `${prefix}/fleets/${segment(fleetId)}/decision-outcomes/${segment(eventId)}/delivered`,
+  createIdempotentIssue: () => `${prefix}/issues/idempotent`,
   /** One issue by UUID or identifier; PATCH it with `version` to edit. */
   issue: (reference: string) => `${prefix}/issues/${segment(reference)}`,
   comments: (reference: string) =>

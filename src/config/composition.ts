@@ -38,9 +38,13 @@ import {
   absolutePath,
   agentDispatchConnections,
   checkAgentDispatchConnections,
+  checkIncidentMonitoring,
+  dispatchCaptainAccounts,
   dispatchPrimaryApi,
+  dispatchSeconds,
   dispatchTargetIssue,
   envName,
+  incidentMonitoringFields,
   normalisedPath,
   reservedAuthenticatedRequestHeaders,
   secureLocalOrHttpsURL,
@@ -240,11 +244,6 @@ export type IrcConfig = typeof ircSchema.Type;
 
 export type EffectiveIrcConfig = ReturnType<typeof effectiveIrcConfig>;
 
-const dispatchSeconds = (minimum: number, maximum: number) =>
-  Schema.Finite.check(Schema.isInt())
-    .check(Schema.isGreaterThanOrEqualTo(minimum))
-    .check(Schema.isLessThanOrEqualTo(maximum));
-
 export const agentDispatchDefaults = {
   pollIntervalSeconds: 120,
   answerTimeoutSeconds: 300,
@@ -281,11 +280,7 @@ export const agentDispatchSchema = settingsStruct({
       }),
     ),
   ),
-  /** Subspace agent name to chat account; an unlisted name is its own account. */
-  captainAccounts: settingsRecord(
-    Schema.String.check(settingsPattern(/^[A-Za-z0-9-]{1,64}$/)),
-    ircAccount,
-  ).pipe(settingsDefault({})),
+  captainAccounts: dispatchCaptainAccounts(ircAccount),
   pollIntervalSeconds: dispatchSeconds(30, 3600).pipe(
     settingsDefault(agentDispatchDefaults.pollIntervalSeconds),
   ),
@@ -777,6 +772,7 @@ const configFields = settingsStruct({
   usageGuard: Schema.optional(usageGuardSchema),
   /** Rear admiral agent dispatch from Subspace issues; off by default. */
   agentDispatch: Schema.optional(agentDispatchSchema),
+  ...incidentMonitoringFields,
   /** Officers' Subspace API keys and signing proxy; absent by default. */
   subspaceAgents: Schema.optional(subspaceAgentsSection),
 });
@@ -795,6 +791,7 @@ const configCheck = (liveNotificationPolicy = false) =>
         notify,
         api,
         agentDispatch,
+        incidentMonitoring,
         subspaceAgents,
       },
       context,
@@ -811,6 +808,8 @@ const configCheck = (liveNotificationPolicy = false) =>
           context.addIssue(issue);
         }
       }
+
+      checkIncidentMonitoring(incidentMonitoring, agentDispatch, context);
 
       if (subspaceAgents?.enabled) {
         for (const [path, message] of subspaceAgentsIssues(subspaceAgents, [
