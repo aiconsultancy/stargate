@@ -7,6 +7,9 @@ and writes requests to the fleet's command and ship channels on IRC. No model de
 whether a message goes out. It is off unless `agentDispatch.enabled` is
 `true`.
 
+[Incident monitoring](incident-monitoring.md) can optionally file ready
+issues for this dispatcher to offer.
+
 Fleet owns the [dispatch implementation](../src/coordination/fleet/dispatch/start.ts)
 under `src/coordination/fleet/dispatch/`.
 

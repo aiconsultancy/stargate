@@ -23,6 +23,7 @@ import {
   sendDispatchAnswer,
 } from "../src/coordination/fleet/dispatch/irc";
 import { UndeliverableIssue } from "../src/coordination/fleet/dispatch/dispatcher";
+import { SubspaceApi } from "../src/coordination/fleet/dispatch/api";
 import { DispatchLedger } from "../src/coordination/fleet/dispatch/ledger";
 import {
   dispatchTag,
@@ -41,6 +42,7 @@ import { formatMessage, parseMessage } from "../src/transports/irc/protocol";
 import { ircResultJobAllowed } from "../src/transports/irc/routing";
 import { IrcShip } from "../src/transports/irc/ship";
 import { serve } from "../src/app/runtime";
+import { startIncidentMonitoring } from "../src/app/incident-monitoring";
 import { decodeSettings } from "../src/config/settings-errors";
 import { checkCredentials } from "../src/app/setup";
 import { openStore } from "../src/app/open-store";
@@ -53,6 +55,7 @@ import {
   FakeApi,
   FakeSubspaceHttp,
   FLEET,
+  PROJECT,
   removeDirectories,
   silent,
   TOKEN,
@@ -391,6 +394,10 @@ function fakeBackend(pinned: string): AgentBackend {
 async function serveAdmiral(
   agentDispatch: Record<string, unknown> | undefined,
   prepare: (api: FakeApi, fake: FakeIrcServer) => void = () => {},
+  beforeStart?: (
+    http: FakeSubspaceHttp,
+    dataDirectory: string,
+  ) => Promise<void>,
 ) {
   const fake = new FakeIrcServer({
     accounts: { "rear-admiral": "admiral-pass" },
@@ -402,6 +409,7 @@ async function serveAdmiral(
   const api = new FakeApi(clock);
   const http = new FakeSubspaceHttp(api);
   prepare(api, fake);
+  await beforeStart?.(http, dataDirectory);
 
   const irc: IrcConfig = Schema.decodeUnknownSync(ircSchema)(
     admiralIrc(fake.port),
@@ -724,6 +732,166 @@ test("runtime end to end: an offer in the command channel, an answer reply from 
   expect(admiral.lines.join("\n")).not.toContain(ACCESS);
   await admiral.stop();
 }, 30_000);
+
+test("file-only monitoring does not send a dispatch field to Subspace", async () => {
+  const bodies: unknown[] = [];
+
+  const api = new SubspaceApi({
+    ...dispatchRaw.api,
+    env: { DISPATCH_TOKEN: TOKEN, DISPATCH_ACCESS: ACCESS },
+    fetch: ((_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+
+      return Promise.resolve(new Response(null, { status: 201 }));
+    }) as typeof fetch,
+  });
+
+  await api.createIdempotentIssue(
+    {
+      projectId: PROJECT,
+      parentId: "WEB-1",
+      idempotencyKey: "monitoring:example",
+      title: "Example production error",
+      summary: "Investigate the production error.",
+      description: "See the provider for details.",
+      readyForAgents: false,
+    },
+    new AbortController().signal,
+  );
+
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).not.toHaveProperty("readyForAgents");
+});
+
+test("a new monitored issue is offered and assigned by the existing rear admiral dispatcher", async () => {
+  const admiral = await serveAdmiral(
+    dispatchRaw,
+    (api, fake) => {
+      fake.setUser("example-captain-a", "example-captain-a");
+      api.add({
+        id: "WEB-1",
+        identifier: "WEB-1",
+        title: "Website production failures",
+        type: "tracker",
+      });
+      api.add({ id: "earlier", identifier: "WEB-2", readyForAgents: false });
+    },
+    async (http, directory) => {
+      const config = decodeConfig({
+        irc: [admiralIrc()],
+        agentDispatch: dispatchRaw,
+        incidentMonitoring: [
+          {
+            id: "website",
+            mode: "dispatch",
+            service: "website",
+            environment: "production",
+            source: {
+              type: "sentry",
+              organization: "example-org",
+              project: "website",
+              tokenEnv: "SENTRY_TOKEN",
+            },
+            subspace: {
+              api: dispatchRaw.api,
+              fleet: dispatchRaw.fleet,
+              projectId: PROJECT,
+              tracker: "WEB-1",
+            },
+          },
+        ],
+      });
+
+      const watch = config.incidentMonitoring?.[0];
+
+      if (!watch) {
+        throw new Error("Expected the watch configuration");
+      }
+
+      const monitor = await startIncidentMonitoring(watch, directory, silent, {
+        env: {
+          DISPATCH_TOKEN: TOKEN,
+          DISPATCH_ACCESS: ACCESS,
+          SENTRY_TOKEN: "synthetic-sentry-token",
+        },
+        fetch: ((input, init) => {
+          if (new URL(String(input)).hostname === "us.sentry.io") {
+            const time = new Date(Date.now() - 3000).toISOString();
+
+            return Promise.resolve(
+              Response.json([
+                {
+                  id: "1",
+                  shortId: "WEB-42",
+                  firstSeen: time,
+                  lastSeen: time,
+                  count: "10",
+                  level: "error",
+                },
+              ]),
+            );
+          }
+
+          return http.fetch(input, init);
+        }) as typeof fetch,
+      });
+
+      try {
+        await monitor.poll(new AbortController().signal);
+      } finally {
+        monitor.close();
+      }
+    },
+  );
+
+  const request = () =>
+    lineOf(admiral.fake.received("rear-admiral"), "PRIVMSG").find((message) =>
+      message.tags.get(dispatchTag)?.startsWith("offer,"),
+    );
+
+  await until(() => request() !== undefined, 10_000, "monitored issue offer");
+  const marker = parseDispatchMarker(request()?.tags.get(dispatchTag));
+  expect(marker).toMatchObject({ kind: "offer", issue: "PRJ-1" });
+
+  if (marker?.kind !== "offer") {
+    throw new Error("Expected a monitored issue offer");
+  }
+
+  const ledger = new DispatchLedger(
+    join(admiral.dataDirectory, "agent-dispatch.sqlite"),
+  );
+
+  try {
+    const messageId = () =>
+      ledger.tracked("monitoring-issue-1")?.offer?.messageID;
+
+    await until(
+      () => messageId() !== undefined,
+      5000,
+      "monitored issue receipt",
+    );
+    admiral.fake.say(
+      { nick: "example-captain-a", account: "example-captain-a" },
+      "#fleet-command",
+      "Accepting the monitored issue.",
+      {
+        [dispatchTag]: `accept,${marker.offerID}`,
+        "+draft/reply": messageId() ?? "",
+      },
+      "NOTICE",
+    );
+    await until(
+      () =>
+        admiral.api.issues.get("monitoring-issue-1")?.assigneeId === CAPTAIN_A,
+      5000,
+      "monitored issue assignment",
+    );
+    expect(admiral.api.edits).toHaveLength(1);
+    expect(admiral.api.issues.get("earlier")?.assigneeId).toBeNull();
+  } finally {
+    ledger.close();
+  }
+}, 25_000);
 
 /** A captain whose fleet configuration names the rear admiral. */
 function captainIrc(port: number, raw: Record<string, unknown> = {}) {

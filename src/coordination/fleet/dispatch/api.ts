@@ -664,6 +664,36 @@ export class SubspaceApi implements DispatchApi {
     return toDispatchIssue(json(status, text));
   }
 
+  public async createIdempotentIssue(
+    {
+      readyForAgents,
+      ...body
+    }: {
+      projectId: string;
+      parentId: string;
+      idempotencyKey: string;
+      title: string;
+      summary: string;
+      description: string;
+      readyForAgents: boolean;
+    },
+    signal: AbortSignal,
+  ) {
+    const { status } = await this.request(
+      "POST",
+      dispatchRoutes.createIdempotentIssue(),
+      signal,
+      { ...body, readyForAgents: readyForAgents || undefined },
+    );
+
+    if (status !== 201) {
+      throw new DispatchApiError(
+        status,
+        "Subspace did not accept idempotent issue creation",
+      );
+    }
+  }
+
   private async edit(
     reference: string,
     body: IssueEdit,
