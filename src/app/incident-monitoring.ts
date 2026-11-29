@@ -9,7 +9,10 @@ import {
   type MonitoringIssue,
   openIncidentMonitoring,
 } from "../automation/monitoring";
-import { SubspaceApi } from "../coordination/fleet/dispatch/api";
+import {
+  DispatchApiError,
+  SubspaceApi,
+} from "../coordination/fleet/dispatch/api";
 
 export function startIncidentMonitoring(
   monitoring: IncidentMonitoringConfig,
@@ -54,15 +57,28 @@ export function startIncidentMonitoring(
         );
       }
 
-      return (issue: MonitoringIssue, writeSignal: AbortSignal) =>
-        api.createIdempotentIssue(
-          {
-            ...issue,
-            projectId: target.projectId,
-            parentId: parent.id,
-          },
-          writeSignal,
-        );
+      return {
+        parentId: parent.id,
+        async submit(issue: MonitoringIssue, writeSignal: AbortSignal) {
+          try {
+            await api.createIdempotentIssue(
+              { ...issue, projectId: target.projectId, parentId: parent.id },
+              writeSignal,
+            );
+          } catch (error) {
+            if (
+              error instanceof DispatchApiError &&
+              (error.status === 400 || error.status === 422)
+            ) {
+              return error.status;
+            }
+
+            throw error;
+          }
+
+          return null;
+        },
+      };
     });
 
   return openIncidentMonitoring({
@@ -106,6 +122,8 @@ export const openFleetAutomation = ({
     }
 
     for (const watch of watches) {
+      const watchLog = dispatch.log.child({ incidentMonitoring: watch.id });
+
       const monitor = yield* Effect.acquireRelease(
         Effect.promise(() =>
           startIncidentMonitoring(
@@ -113,17 +131,21 @@ export const openFleetAutomation = ({
             dispatch.dataDirectory,
             dispatch.log,
           ).catch(() => {
-            throw new Error("Cannot initialise an incident monitoring watch");
+            watchLog.error(
+              "Cannot initialise incident monitoring; restart the gateway after correcting the watch",
+            );
           }),
         ),
-        (started) => Effect.sync(() => started.close()),
+        (started) => Effect.sync(() => started?.close()),
       );
+
+      if (!monitor) {
+        continue;
+      }
 
       workers.push({
         key: `incident-monitoring:${watch.id}`,
-        work: supervise(dispatch.log, "gateway", (signal) =>
-          monitor.run(signal),
-        ),
+        work: supervise(watchLog, "gateway", (signal) => monitor.run(signal)),
       });
     }
 

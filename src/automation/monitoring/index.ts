@@ -20,13 +20,18 @@ export type MonitoringIssue = {
 type WriteIssue = (
   issue: MonitoringIssue,
   signal: AbortSignal,
-) => Promise<void>;
+) => Promise<400 | 422 | null>;
+
+type IssueWriter = {
+  parentId: string;
+  submit: WriteIssue;
+};
 
 type PollOptions = {
   config: IncidentMonitoringConfig;
   dataDirectory: string;
   log: Logger;
-  prepareWrite?: (signal: AbortSignal) => Promise<WriteIssue>;
+  prepareWrite?: (signal: AbortSignal) => Promise<IssueWriter>;
   fetch?: typeof fetch;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
@@ -41,6 +46,21 @@ const findingFromJson = Schema.decodeUnknownSync(
 
 const hashKey = (parts: readonly string[]) =>
   createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+
+function sourceIdentity({ id, source }: IncidentMonitoringConfig) {
+  switch (source.type) {
+    case "sentry":
+      return [source.type, source.region, source.organization, source.project];
+    case "application-insights":
+      return [source.type, source.workspaceId, source.applicationResourceId];
+    case "supabase":
+      return [source.type, source.projectRef];
+    case "datadog":
+      return [source.type, source.site, source.tokenEnv, source.index ?? ""];
+    case "module":
+      return [source.type, id, source.path];
+  }
+}
 
 function fileIssue(
   { config }: PollOptions,
@@ -95,13 +115,17 @@ export async function openIncidentMonitoring(options: PollOptions) {
         )
       : undefined;
 
+  const sourceScope = sourceIdentity(config);
+
   const destination = subspace
     ? hashKey([
         config.id,
         subspace.fleet,
         subspace.projectId,
+        subspace.tracker,
         config.service,
         config.environment,
+        ...sourceScope,
         "socketPath" in subspace.api
           ? subspace.api.socketPath
           : subspace.api.baseUrl,
@@ -114,6 +138,10 @@ export async function openIncidentMonitoring(options: PollOptions) {
     db?.run(`
       PRAGMA journal_mode=WAL;
       PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS incident_destinations (
+        destination TEXT PRIMARY KEY,
+        parent_id TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS incident_findings (
         destination TEXT NOT NULL,
         key TEXT NOT NULL,
@@ -142,6 +170,18 @@ export async function openIncidentMonitoring(options: PollOptions) {
     "UPDATE incident_findings SET finding = NULL WHERE destination = ? AND key = ?",
   );
 
+  const bindTracker = db?.query(
+    "INSERT OR IGNORE INTO incident_destinations (destination, parent_id) VALUES (?, ?)",
+  );
+
+  const boundTracker = db?.query<{ parent_id: string }, [string]>(
+    "SELECT parent_id FROM incident_destinations WHERE destination = ?",
+  );
+
+  const rotate = db?.query(
+    "UPDATE incident_findings SET rowid = (SELECT MAX(rowid) + 1 FROM incident_findings) WHERE destination = ? AND key = ?",
+  );
+
   let sourceFailed = false;
   let sinkFailed = false;
   let nextScanAt = 0;
@@ -164,7 +204,7 @@ export async function openIncidentMonitoring(options: PollOptions) {
 
           const key = hashKey([
             subspace?.projectId ?? "",
-            config.source.type,
+            ...sourceScope,
             config.service,
             config.environment,
             finding.key,
@@ -221,7 +261,13 @@ export async function openIncidentMonitoring(options: PollOptions) {
           return;
         }
 
-        const submit = await write(signal);
+        const { parentId, submit } = await write(signal);
+
+        bindTracker?.run(destination, parentId);
+
+        if (boundTracker?.get(destination)?.parent_id !== parentId) {
+          throw new Error("Incident monitoring tracker changed");
+        }
 
         for (const row of rows) {
           signal.throwIfAborted();
@@ -229,11 +275,21 @@ export async function openIncidentMonitoring(options: PollOptions) {
           const issue = fileIssue(
             options,
             findingFromJson(row.finding),
-            `monitoring:${row.key}`,
+            `monitoring:${hashKey([parentId, row.key])}`,
             config.mode === "dispatch" && row.ready === 1,
           );
 
-          await submit(issue, signal);
+          const rejected = await submit(issue, signal);
+
+          if (rejected) {
+            rotate?.run(destination, row.key);
+            log.warn(
+              { status: rejected },
+              "Subspace rejected a monitoring issue; the finding remains queued",
+            );
+            continue;
+          }
+
           markFiled.run(destination, row.key);
         }
 

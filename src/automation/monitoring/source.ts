@@ -86,6 +86,14 @@ export async function createSource(
         throw new Error("Monitoring source returned an invalid finding");
       }
 
+      const link = new URL(finding.success.url);
+
+      if (link.search || link.hash) {
+        throw new Error(
+          "Monitoring module links must omit query strings and fragments",
+        );
+      }
+
       yield finding.success;
     }
   };

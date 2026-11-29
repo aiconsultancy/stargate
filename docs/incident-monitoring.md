@@ -63,6 +63,9 @@ poll. The private SQLite queue preserves known findings and pending writes
 across restarts. A gap longer than the lookback can miss new findings.
 Provider credentials come from the gateway environment or credential
 companion.
+To monitor another Datadog account, use a separate watch and credential
+environment variable. A watch's queued findings stay with its configured
+source and tracker.
 
 **Sentry.** Use a bearer token with `event:read` for the chosen organisation
 and project. Select the organisation's `us` or `de` data region, and set
@@ -140,4 +143,5 @@ a stable `key`, a short identifier `reference`, `firstSeen` and
 `count`. Keep the same key for retries and use a new key for a new episode.
 Identifiers may include only ASCII letters, digits, underscores, dots and
 hyphens. Keys may also contain colons. The issue template includes timestamps,
-counts and the source link. Keep URLs free of credentials and customer data.
+counts and the source link. Use URLs without query strings, fragments,
+credentials or customer data.

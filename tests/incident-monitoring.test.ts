@@ -15,6 +15,7 @@ import {
   FakeSubspaceHttp,
   PROJECT,
   removeDirectories,
+  silent,
   tempDirectory,
   TOKEN,
 } from "./agent-dispatch-fixture";
@@ -203,6 +204,54 @@ test("file-only retries a committed issue across a restart without duplicating i
   ).toHaveLength(2);
   expect(fake.issues.size).toBe(2);
   expect(fake.readyRaw()).toEqual([]);
+});
+
+test("the same provider finding can file under two configured trackers", async () => {
+  const dataDirectory = await tempDirectory();
+  const clock = new Clock(Date.now());
+  const api = new FakeApi(clock);
+  const http = new FakeSubspaceHttp(api);
+
+  for (const tracker of ["WEB-1", "WEB-2"]) {
+    api.add({ id: tracker, identifier: tracker, type: "tracker" });
+
+    const config = watch({
+      ...common,
+      mode: "file-only",
+      source: sentry,
+      subspace: { ...subspace, tracker },
+    });
+
+    const monitor = await startIncidentMonitoring(
+      config,
+      dataDirectory,
+      silent,
+      {
+        env: {
+          SENTRY_TOKEN: "synthetic-sentry-key",
+          DISPATCH_TOKEN: TOKEN,
+          DISPATCH_ACCESS: ACCESS,
+        },
+        fetch: send((url, init) =>
+          url.hostname === "de.sentry.io"
+            ? sentryResponse("1", clock.now() - 2000)
+            : http.fetch(url, init),
+        ),
+      },
+    );
+
+    try {
+      await monitor.poll(signal());
+      await monitor.poll(signal());
+    } finally {
+      monitor.close();
+    }
+  }
+
+  expect(api.issues.size).toBe(4);
+  expect(
+    http.requests.filter(({ path }) => path.endsWith("/issues/idempotent")),
+  ).toHaveLength(2);
 });
 
 test("observe mode starts without Subspace or a local queue", async () => {
