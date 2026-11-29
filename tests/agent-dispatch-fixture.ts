@@ -769,9 +769,10 @@ export class FakeSubspaceHttp {
       case "create-idempotent": {
         const input = JSON.parse(body) as Pick<
           StoredIssue,
-          "projectId" | "title" | "readyForAgents"
+          "projectId" | "title"
         > & {
           idempotencyKey: string;
+          readyForAgents?: boolean;
         };
 
         const existing = this.creationKeys.get(input.idempotencyKey);
@@ -788,7 +789,7 @@ export class FakeSubspaceHttp {
           identifier: `PRJ-${number}`,
           projectId: input.projectId,
           title: input.title,
-          readyForAgents: input.readyForAgents,
+          readyForAgents: input.readyForAgents ?? false,
         });
 
         const created = api.issues.get(id);

@@ -23,6 +23,7 @@ import {
   sendDispatchAnswer,
 } from "../src/coordination/fleet/dispatch/irc";
 import { UndeliverableIssue } from "../src/coordination/fleet/dispatch/dispatcher";
+import { SubspaceApi } from "../src/coordination/fleet/dispatch/api";
 import { DispatchLedger } from "../src/coordination/fleet/dispatch/ledger";
 import {
   dispatchTag,
@@ -731,6 +732,36 @@ test("runtime end to end: an offer in the command channel, an answer reply from 
   expect(admiral.lines.join("\n")).not.toContain(ACCESS);
   await admiral.stop();
 }, 30_000);
+
+test("file-only monitoring does not send a dispatch field to Subspace", async () => {
+  const bodies: unknown[] = [];
+
+  const api = new SubspaceApi({
+    ...dispatchRaw.api,
+    env: { DISPATCH_TOKEN: TOKEN, DISPATCH_ACCESS: ACCESS },
+    fetch: ((_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+
+      return Promise.resolve(new Response(null, { status: 201 }));
+    }) as typeof fetch,
+  });
+
+  await api.createIdempotentIssue(
+    {
+      projectId: PROJECT,
+      parentId: "WEB-1",
+      idempotencyKey: "monitoring:example",
+      title: "Example production error",
+      summary: "Investigate the production error.",
+      description: "See the provider for details.",
+      readyForAgents: false,
+    },
+    new AbortController().signal,
+  );
+
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).not.toHaveProperty("readyForAgents");
+});
 
 test("a new monitored issue is offered and assigned by the existing rear admiral dispatcher", async () => {
   const admiral = await serveAdmiral(

@@ -665,7 +665,10 @@ export class SubspaceApi implements DispatchApi {
   }
 
   public async createIdempotentIssue(
-    body: {
+    {
+      readyForAgents,
+      ...body
+    }: {
       projectId: string;
       parentId: string;
       idempotencyKey: string;
@@ -680,7 +683,7 @@ export class SubspaceApi implements DispatchApi {
       "POST",
       dispatchRoutes.createIdempotentIssue(),
       signal,
-      body,
+      { ...body, readyForAgents: readyForAgents || undefined },
     );
 
     if (status !== 201) {
