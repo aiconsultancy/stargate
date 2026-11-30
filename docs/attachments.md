@@ -192,6 +192,11 @@ The optional `stargate_serve` officer MCP server publishes static sites. The
 Subspace fleet installer configures its publishing service, officer sockets and
 Caddy. Standalone Stargate does not start these services.
 
+For a design approval, use a separate preview name for each design revision
+and post the URL on the work issue. Attach screenshots to the issue and
+embed them in the design document for that revision. Reviewers can use
+the screenshots after the interactive preview expires.
+
 - Stage the built site in a named subdirectory under the configured mockup
   staging directory. Put a non-empty `index.html` at the root and use relative
   asset URLs. A bundle can contain up to 256 files and 10 MiB of static assets.

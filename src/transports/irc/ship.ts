@@ -16,6 +16,7 @@ import {
 import {
   answerAssignmentCapacity,
   assignmentCapacityTag,
+  decisionDesignInstructions,
   dispatchRequestTurn,
   ircDispatchOffer,
   isDecisionOutcomeDm,
@@ -1282,13 +1283,14 @@ export class IrcShip {
       }
     }
 
+    const decisionOutcome =
+      member.role === "captain" &&
+      isDecisionOutcomeDm(message, this.config, client.nick, client.fold);
+
     if (
       this.config.dmPolicy === "redirect" &&
       !client.isChannel(message.params[0] ?? "") &&
-      !(
-        member.role === "captain" &&
-        isDecisionOutcomeDm(message, this.config, client.nick, client.fold)
-      )
+      !decisionOutcome
     ) {
       // Never a turn: answer with the ship channel, act on nothing.
       this.advance(member, client, message);
@@ -1523,6 +1525,10 @@ export class IrcShip {
 
     const text = dispatchTurn ?? admission.text;
 
+    const details =
+      privateReview ??
+      (decisionOutcome ? decisionDesignInstructions(message) : undefined);
+
     const assignmentParent =
       dispatchRequest &&
       parseDispatchMarker(message.tags.get(dispatchTag))?.kind === "assignment"
@@ -1532,7 +1538,7 @@ export class IrcShip {
     const input = {
       ...admission,
       ...(validMsgid(assignmentParent) && { replyParent: assignmentParent }),
-      text: privateReview ? `${text}\n\n${privateReview}` : text,
+      text: details ? `${text}\n\n${details}` : text,
       ...this.stagger(member, client, admission),
       ...(dispatchID && { fleet: { kind: "assignment" as const, dispatchID } }),
     };
