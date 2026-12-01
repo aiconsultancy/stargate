@@ -29,7 +29,7 @@ import {
   verifyBotFrameworkToken,
 } from "./botframework-auth";
 import { ConnectorClient, ManagedIdentityTokenProvider } from "./connector";
-import { createTeamsListener } from "./http";
+import { RetryTeamsActivity, createTeamsListener } from "./http";
 import { teamsImageTransport } from "./images";
 import { TeamsDesignReviews } from "./design-reviews";
 import { TeamsPresence } from "./presence";
@@ -504,6 +504,10 @@ export class TeamsRegistration {
 
     if (!outcome) {
       return false;
+    }
+
+    if (outcome === "retry") {
+      throw new RetryTeamsActivity("Teams design opening receipt is pending");
     }
 
     if (outcome !== "duplicate") {

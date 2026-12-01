@@ -9,6 +9,7 @@ import {
   HEADERS_TIMEOUT_MS,
   MAX_ACTIVITY_BYTES,
   REQUEST_TIMEOUT_MS,
+  RetryTeamsActivity,
   type TeamsListenerOptions,
 } from "../src/transports/teams/http";
 import { close } from "../src/lib/http-util";
@@ -256,6 +257,20 @@ describe("Teams HTTP authentication boundary", () => {
       expect((await post(persistence.server, { headers })).status).toBe(500);
     } finally {
       await close(persistence.server);
+    }
+  });
+
+  test("Teams intake requests redelivery while a design receipt is pending", async () => {
+    const pending = await serve({
+      onActivity: async () => {
+        throw new RetryTeamsActivity("Teams design opening receipt is pending");
+      },
+    });
+
+    try {
+      expect((await post(pending.server, { headers })).status).toBe(503);
+    } finally {
+      await close(pending.server);
     }
   });
 });

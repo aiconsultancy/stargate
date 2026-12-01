@@ -208,8 +208,8 @@ test.each(["definite", "uncertain"] as const)(
       await design.poll(send, signal);
 
       expect(await Promise.all(beforeReceiptOutcomes)).toEqual([
-        failure === "definite" ? undefined : "waiting",
-        undefined,
+        failure === "definite" ? "retry" : "waiting",
+        failure === "definite" ? "retry" : undefined,
       ]);
       expect(await design.answer(answer, HUMAN, signal)).toBe("waiting");
       expect(await design.answer(answer, HUMAN, signal)).toBe("duplicate");
@@ -298,7 +298,17 @@ test.each(["definite", "uncertain"] as const)(
 test("the Teams registration consumes stale commands and retries only current humans after restart", async () => {
   const directory = mkdtempSync(join(homedir(), ".teams-design-test-"));
   const socket = join(directory, "relay");
-  const fixture = registrationFixture({ fleet: true });
+  const openingReceipt = Promise.withResolvers<void>();
+
+  const fixture = registrationFixture({
+    fleet: true,
+    async beforeSend(message) {
+      if (message.attachments?.length) {
+        await openingReceipt.promise;
+      }
+    },
+  });
+
   const { config } = fixture;
 
   const conversation = {
@@ -406,6 +416,31 @@ test("the Teams registration consumes stale commands and retries only current hu
       fixture.sent.some(({ activity }) => activity.text?.includes("version 6")),
     ).toBe(true);
 
+    const openingIndex = fixture.sent.findIndex(({ activity }) =>
+      activity.text?.includes("version 6"),
+    );
+
+    const early = {
+      ...group,
+      id: "early-revision-reply",
+      replyToId: `reply-${openingIndex + 1}`,
+      text: "Request changes: Show the error state.",
+    };
+
+    const earlyEvent = `${conversation.id}:${early.id}`;
+
+    await expect(fixture.registration.accept(early)).rejects.toThrow(
+      "Teams design opening receipt is pending",
+    );
+    expect(
+      fixture.store.jobByEvent(fixture.registration.key, earlyEvent),
+    ).toBeFalsy();
+    openingReceipt.resolve();
+    expect(await fixture.registration.accept(early)).toBe(true);
+    expect(
+      fixture.store.jobByEvent(fixture.registration.key, earlyEvent),
+    ).toBeFalsy();
+
     const reply = {
       ...group,
       from: { id: "29:human", aadObjectId: HUMAN },
@@ -442,6 +477,7 @@ test("the Teams registration consumes stale commands and retries only current hu
     ]);
     expect(submitted).toEqual([...revokedReplies, HUMAN, HUMAN]);
   } finally {
+    openingReceipt.resolve();
     await fixture.close();
     await relay.stop(true);
     rmSync(directory, { recursive: true, force: true });

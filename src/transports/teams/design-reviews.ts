@@ -494,7 +494,7 @@ export class TeamsDesignReviews {
             : undefined,
         );
 
-        return Promise.race([early, delay(250, undefined, { signal })]);
+        return Promise.race([early, delay(250, "retry" as const, { signal })]);
       }
 
       return;
