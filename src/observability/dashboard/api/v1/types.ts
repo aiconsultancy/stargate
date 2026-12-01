@@ -285,6 +285,8 @@ export type V1Captain = {
   transport: V1Transport;
   backend: V1Backend;
   model: string | null;
+  /** Configured reasoning level, when the backend or officer profile declares one. */
+  reasoningEffort?: string;
   queue: V1QueueCounts;
   /** Running when a job runs, queued when only queued jobs exist, else idle. */
   activity: "running" | "queued" | "idle";

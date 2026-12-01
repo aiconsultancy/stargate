@@ -7,6 +7,7 @@ import { fold, widestFold } from "./protocol";
 import {
   absolutePath,
   envName,
+  officerModelSchema,
   settingsCheck,
   settingsDefault,
   settingsPattern,
@@ -407,6 +408,7 @@ export function createIrcConfig<
       ircCopies: Schema.Boolean.pipe(settingsDefault(false)),
     }).pipe(settingsDefault({ sessions: false, ircCopies: false })),
     backend: backendSchema,
+    officerModel: Schema.optional(officerModelSchema),
     fleetPolicy: Schema.optional(fleetPolicySchema),
     fleetControl: Schema.optional(fleetControlSchema),
     concurrency: Schema.Finite.check(Schema.isInt())
