@@ -1,3 +1,7 @@
+import {
+  type IncidentMonitoringConfig,
+  monitoringCredential,
+} from "../config/settings-schema";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -24,7 +28,7 @@ import {
 } from "../config";
 import {
   type SubspaceAgentsConfig,
-  agentDispatchActive,
+  dispatchPrimaryApi,
 } from "../config/composition";
 import { checkIrcCredentials } from "../transports/irc/credential-preflight";
 import {
@@ -142,6 +146,7 @@ export async function checkCredentials(
   dataDirectory = ".stargate",
   agentDispatch?: AgentDispatchConfig,
   subspaceAgents?: SubspaceAgentsConfig,
+  monitoring: readonly IncidentMonitoringConfig[] = [],
 ): Promise<NodeJS.ProcessEnv> {
   let companion: NodeJS.ProcessEnv = {};
 
@@ -164,16 +169,38 @@ export async function checkCredentials(
     await checkIrcCredentials(registration, env);
   }
 
-  if (agentDispatchActive(agentDispatch) && "tokenEnv" in agentDispatch.api) {
+  const dispatchApi = dispatchPrimaryApi(agentDispatch);
+
+  if (dispatchApi && "tokenEnv" in dispatchApi) {
     for (const name of [
-      agentDispatch.api.tokenEnv,
-      ...Object.values(agentDispatch.api.headersEnv),
+      dispatchApi.tokenEnv,
+      ...Object.values(dispatchApi.headersEnv),
     ]) {
       if (!env[name]?.trim()) {
         throw new Error(
           "Missing agent dispatch API environment reference. Set it in the environment or <config>.env; use --schema-only to skip credential checks.",
         );
       }
+    }
+  }
+
+  for (const watch of monitoring) {
+    const monitorApi =
+      watch.mode !== "observe" ? watch.subspace?.api : undefined;
+
+    const sourceCredential = monitoringCredential(watch.source);
+
+    const references = [
+      ...(sourceCredential ? [sourceCredential] : []),
+      ...(monitorApi && "tokenEnv" in monitorApi
+        ? [monitorApi.tokenEnv, ...Object.values(monitorApi.headersEnv)]
+        : []),
+    ];
+
+    if (references.some((name) => !env[name]?.trim())) {
+      throw new Error(
+        "Missing incident monitoring environment reference. Set it in the environment or <config>.env.",
+      );
     }
   }
 
@@ -228,9 +255,9 @@ export async function readConfiguration(
     return parsed.success;
   }
 
-  const apiIssues = settingsIssues(parsed.failure.issue).issues.flatMap(
+  const details = settingsIssues(parsed.failure.issue).issues.flatMap(
     ({ path, message }) =>
-      path?.[0] === "api"
+      path?.[0] === "api" || path?.[0] === "incidentMonitoring"
         ? [
             `${path
               .map((segment) =>
@@ -241,7 +268,7 @@ export async function readConfiguration(
         : [],
   );
 
-  throw new Error(apiIssues.length > 0 ? apiIssues.join("\n") : invalid);
+  throw new Error(details.length > 0 ? details.join("\n") : invalid);
 }
 
 async function atomicWrite(path: string, contents: string) {

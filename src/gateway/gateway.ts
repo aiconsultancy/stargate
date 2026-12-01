@@ -74,6 +74,7 @@ import {
   type AttachmentInputFailure,
   AttachmentInputUnavailable,
   BackendFailure,
+  CompactionOutputLimit,
   PendingBackendQuestion,
   PromptNotSubmitted,
   type RequestFailure,
@@ -92,6 +93,7 @@ import {
   transcriptChunks,
 } from "./routing";
 import { type ReplyChunk, replyText } from "../shared/slack-format";
+import { SlackDecisionQuestions } from "../chat/questions/slack-decision-questions";
 import { SlackQuestionControls } from "../chat/questions/slack-questions";
 import {
   type CaptainCursor,
@@ -208,6 +210,10 @@ function errorFailure(
     return "pending-question";
   }
 
+  if (error instanceof CompactionOutputLimit) {
+    return "compaction-output-limit";
+  }
+
   if (error instanceof ThreadContextUnavailable) {
     return "context";
   }
@@ -310,6 +316,7 @@ export class Gateway {
   private questions: Questions | undefined;
   private readonly supportsQuestions: boolean;
   private readonly slackQuestions: SlackQuestionControls | undefined;
+  private readonly slackDecisions: SlackDecisionQuestions | undefined;
   private readonly questionLifetime = new AbortController();
   public constructor(
     private config: GatewayConfig,
@@ -354,6 +361,23 @@ export class Gateway {
 
     this.transport = selected;
     this.key = selected.key;
+    this.slackDecisions =
+      this.bot && slack.update
+        ? SlackDecisionQuestions.create(
+            store.slackDecisions,
+            async (channel, message, content) =>
+              slack.update?.(
+                channel,
+                message,
+                content.text,
+                undefined,
+                content,
+              ),
+            this.key,
+            identity,
+            (job) => this.allowed(job),
+          )
+        : undefined;
 
     if (this.bot && config.backend.type === "opencode") {
       this.slackQuestions = new SlackQuestionControls(
@@ -551,6 +575,39 @@ export class Gateway {
       this.slack.prepareReply?.(text, unbounded) ??
       (unbounded ? transcriptChunks(text) : chunks(text))
     );
+  }
+
+  /** Keep the prompt owner's assent on an unpinned reply when history agrees. */
+  private retainTranscriptReply(
+    output: ReplyChunk[],
+    settled: {
+      transcript: FinalTranscript | undefined;
+      pinned: string | undefined;
+      deferred: boolean | undefined;
+      own: string;
+      answerText: string;
+      user: string;
+    },
+  ) {
+    if (!settled.transcript) {
+      return 0;
+    }
+
+    const [chunk] = output;
+
+    if (
+      this.slackDecisions &&
+      !settled.pinned &&
+      !settled.transcript.pending &&
+      settled.answerText.trimEnd() === settled.own.trimEnd() &&
+      output.length === 1 &&
+      chunk &&
+      typeof chunk !== "string"
+    ) {
+      chunk.decisionRequester = settled.user;
+    }
+
+    return settled.deferred ? 0 : output.length;
   }
 
   private allowed(job: GatewayAccessContext) {
@@ -924,6 +981,17 @@ export class Gateway {
     }
 
     if (
+      await this.slackDecisions?.interactive(
+        body,
+        ack,
+        bot.slack.appId,
+        () => open() && this.bot === bot,
+      )
+    ) {
+      return true;
+    }
+
+    if (
       await this.slackQuestions?.interactive(
         body,
         ack,
@@ -1192,6 +1260,26 @@ export class Gateway {
           );
         }
 
+        const slackDecisions = this.slackDecisions;
+
+        if (slackDecisions) {
+          yield* Effect.forkScoped(
+            abortable(async (signal) => {
+              while (!signal.aborted) {
+                try {
+                  await slackDecisions.poll(signal);
+                } catch {
+                  if (!signal.aborted) {
+                    this.log.warn("Slack decision question check unavailable");
+                  }
+                }
+
+                await delay(1000, undefined, { signal }).catch(() => {});
+              }
+            }),
+          );
+        }
+
         yield* Effect.addFinalizer(() =>
           Effect.promise(() => this.activity.close()),
         );
@@ -1336,6 +1424,7 @@ export class Gateway {
           this.config.concurrency + used,
           this.backend.sessionID !== undefined,
           hold,
+          this.backend.sessionID,
         )
         .filter((job) => !hold || job.status !== "queued");
 
@@ -1984,6 +2073,101 @@ export class Gateway {
     }
   }
 
+  private resolveTurnFailure(input: {
+    job: number;
+    session: string | undefined;
+    error: unknown;
+    cancelled: boolean;
+    interrupted: boolean;
+    timedOut: boolean;
+    attachmentFailure: AttachmentInputFailure | undefined;
+    activity: ActivityHandle | undefined;
+    stopActivity: boolean;
+  }) {
+    const {
+      job,
+      session,
+      error,
+      cancelled,
+      interrupted,
+      timedOut,
+      attachmentFailure,
+      activity,
+      stopActivity,
+    } = input;
+
+    if (stopActivity) {
+      activity?.cancel();
+    } else if (!interrupted) {
+      activity?.finish();
+    }
+
+    const noInput =
+      error instanceof PromptNotSubmitted ||
+      (error instanceof CompactionOutputLimit && error.beforeAdmission);
+
+    if (error instanceof CompactionOutputLimit && session) {
+      const { recorded, requeued } = this.store.holdCompaction(
+        session,
+        error.beforeAdmission ? job : undefined,
+      );
+
+      if (recorded) {
+        this.log.warn(
+          { job },
+          "OpenCode compaction reached the output limit; session intake held",
+        );
+      }
+
+      if (requeued) {
+        return;
+      }
+    }
+
+    const failure: RequestFailure = cancelled
+      ? "cancelled"
+      : interrupted
+        ? "interrupted"
+        : timedOut
+          ? "timeout"
+          : errorFailure(error, attachmentFailure);
+
+    return { failure, noInput };
+  }
+
+  private async ensureTurnSession(
+    session: string | undefined,
+    pinned: string | undefined,
+    job: Job,
+    title: string,
+    signal: AbortSignal,
+  ) {
+    if (session) {
+      return session;
+    }
+
+    const created = await this.backend.createSession({
+      key: job.conversation,
+      title,
+      signal,
+    });
+
+    if (pinned && created !== pinned) {
+      throw new Error("Pinned session identity changed");
+    }
+
+    if (!pinned) {
+      // A new unpinned session's transcript starts with this turn.
+      this.store.saveSession(
+        job.conversation,
+        created,
+        this.backend.transcript ? "" : undefined,
+      );
+    }
+
+    return created;
+  }
+
   private async processTurn(
     held: Job,
     shutdown: AbortSignal,
@@ -2082,7 +2266,7 @@ export class Gateway {
         return;
       }
 
-      if (!this.store.running(job.id, job.text)) {
+      if (!this.store.running(job.id, job.text, this.backend.sessionID)) {
         return;
       }
 
@@ -2265,27 +2449,16 @@ export class Gateway {
             }
           }
 
-          if (!session) {
-            session = await this.backend.createSession({
-              key: job.conversation,
-              title: `${botDisplayName(config)} (${job.deferDelivery ? "scheduled" : transport.name} ${job.channel})`,
-              signal,
-            });
+          session = await this.ensureTurnSession(
+            session,
+            pinned,
+            job,
+            `${botDisplayName(config)} (${job.deferDelivery ? "scheduled" : transport.name} ${job.channel})`,
+            signal,
+          );
 
-            if (pinned) {
-              if (session !== pinned) {
-                throw new Error("Pinned session identity changed");
-              }
-            } else {
-              // A new unpinned session's transcript starts with this turn.
-              this.store.saveSession(
-                job.conversation,
-                session,
-                this.backend.transcript ? "" : undefined,
-              );
-            }
-          }
-
+          signal.throwIfAborted();
+          await this.backend.checkPromptAdmission?.(session, signal);
           signal.throwIfAborted();
 
           if (!pinned && transport.sessionReady) {
@@ -2532,31 +2705,35 @@ export class Gateway {
                   : this.prepare(answer);
           }
 
-          if (transcript) {
-            keep = deferred ? 0 : output.length;
-          }
+          keep = this.retainTranscriptReply(output, {
+            transcript,
+            pinned,
+            deferred,
+            own,
+            answerText,
+            user: job.user,
+          });
         } catch (error) {
-          if (
-            cancellation.signal.aborted ||
-            maintenanceFailure.signal.aborted
-          ) {
-            activity?.cancel();
-          } else if (!shutdown.aborted) {
-            activity?.finish();
+          const result = this.resolveTurnFailure({
+            job: job.id,
+            session,
+            error,
+            cancelled: cancellation.signal.aborted,
+            interrupted: shutdown.aborted,
+            timedOut: budget.controller.signal.aborted,
+            attachmentFailure: attachments.failure,
+            activity,
+            stopActivity:
+              cancellation.signal.aborted || maintenanceFailure.signal.aborted,
+          });
+
+          if (!result) {
+            return;
           }
 
-          if (error instanceof PromptNotSubmitted) {
-            admitted = false;
-          }
-
+          admitted &&= !result.noInput;
           silent = false;
-          failure = cancellation.signal.aborted
-            ? "cancelled"
-            : shutdown.aborted
-              ? "interrupted"
-              : budget.controller.signal.aborted
-                ? "timeout"
-                : errorFailure(error, attachments.failure);
+          failure = result.failure;
           // Category, provider status and backend only: never error text.
           const detail = providerFailure(failure);
           this.log.warn(
@@ -2770,8 +2947,27 @@ export class Gateway {
         }
 
         const text = replyText(chunk);
+
         // Persisted classification is final: never derive it again here.
-        const content = typeof chunk === "string" ? undefined : chunk.content;
+        // Unpinned transcript replies may include a previous requester's
+        // Continuation; splitting also separates the original formatted source.
+        const knownRequester =
+          Boolean(this.backend.sessionID) ||
+          (typeof chunk !== "string" && chunk.decisionRequester === job.user) ||
+          (!this.backend.transcript && !job.eventId.startsWith("transcript:"));
+
+        const source =
+          typeof chunk === "string" ? chunk : (chunk.source ?? text);
+
+        const decision =
+          !failure && knownRequester && output.length === 1
+            ? await this.slackDecisions?.prepare(job, source, shutdown)
+            : undefined;
+
+        const content =
+          decision?.content ??
+          (typeof chunk === "string" ? undefined : chunk.content);
+
         const ts = previews.get(i);
         let posted: string | undefined;
 
@@ -2828,6 +3024,17 @@ export class Gateway {
                 content,
               )) || undefined;
           }
+        }
+
+        const decisionMessage = posted ?? ts;
+
+        if (decision && decisionMessage) {
+          this.slackDecisions?.posted(
+            job,
+            decisionMessage,
+            decision.card,
+            decision.messageText,
+          );
         }
 
         const slackTs = this.bot ? posted : undefined;

@@ -1,4 +1,5 @@
-import { isAbsolute } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { isAbsolute, resolve } from "node:path";
 import { isLoopbackHost } from "../lib/loopback";
 import { fold } from "../transports/irc/protocol";
 import {
@@ -50,6 +51,17 @@ export function settingsStruct<const F extends Schema.Struct.Fields>(
 
   return Schema.flip(Schema.flip(shape.check(exact)).check(exact));
 }
+
+/** Display metadata for a harness whose model is configured outside Stargate. */
+export const officerModelSchema = settingsStruct({
+  model: Schema.String.check(
+    Schema.isMinCodePoints(1),
+    Schema.isMaxCodePoints(200),
+  ),
+  reasoningEffort: Schema.optional(
+    Schema.String.check(Schema.isMinCodePoints(1), Schema.isMaxCodePoints(64)),
+  ),
+});
 
 /** Zod records skip only the outer enumerable __proto__ entry, before checking
  * its key or value. Preserve all other keys and unknown nested values.
@@ -284,6 +296,12 @@ const absolutePath = Schema.String.check(
   settingsRefine(isAbsolute, { message: "Use an absolute path" }),
 );
 
+export const normalisedPath = absolutePath.check(
+  settingsRefine((path) => resolve(path) === path, {
+    message: "An absolute normalised path is required",
+  }),
+);
+
 const envName = Schema.String.check(settingsPattern(/^[A-Z_][A-Z0-9_]*$/));
 
 export { absolutePath, envName };
@@ -328,8 +346,8 @@ export const reservedAuthenticatedRequestHeaders = new Set([
   "transfer-encoding",
 ]);
 
-/** Legacy bearer or the enrolled rear admiral's local signing proxy. */
-export const agentDispatchApiSchema = Schema.Union([
+/** Direct bearer or the enrolled rear admiral's local signing proxy. */
+const agentDispatchApiSchema = Schema.Union([
   settingsStruct({ socketPath: absolutePath }),
   settingsStruct({
     /** API origin, optionally ending in `/api`. HTTPS, or HTTP on loopback. */
@@ -355,10 +373,50 @@ export const agentDispatchApiSchema = Schema.Union([
   }),
 ]);
 
-/** The local signing socket must belong to the rear admiral running dispatch. */
+export const agentDispatchConnections = {
+  api: Schema.optional(agentDispatchApiSchema),
+  decisionRelay: Schema.optional(
+    settingsStruct({ socketPath: normalisedPath }),
+  ),
+  /** Send resolved decision notices to the recording captain by IRC DM. */
+  decisionOutcomeDms: Schema.optional(Schema.Boolean),
+};
+
+type DispatchConnections = Schema.Struct.Type<
+  typeof agentDispatchConnections
+> & {
+  enabled: boolean;
+};
+
+function needsDispatchApi(config: DispatchConnections): boolean {
+  return (
+    config.enabled ||
+    Boolean(config.decisionOutcomeDms && !config.decisionRelay)
+  );
+}
+
+export const checkAgentDispatchConnections = settingsCheck<DispatchConnections>(
+  (config, context) => {
+    if (needsDispatchApi(config) && !config.api) {
+      context.addIssue({
+        code: "custom",
+        path: ["api"],
+        message:
+          "Issue dispatch or decision outcomes without a relay require an API connection",
+      });
+    }
+  },
+);
+
+/** The connection for issues and for decisions without a separate relay. */
+export function dispatchPrimaryApi(config: DispatchConnections | undefined) {
+  return config && needsDispatchApi(config) ? config.api : undefined;
+}
+
+/** An ordinary local signing socket must belong to the dispatching rear admiral. */
 export function dispatchTargetIssue(
   target: string | { registration: { id: string; account: string } },
-  api: typeof agentDispatchApiSchema.Type,
+  api: typeof agentDispatchApiSchema.Type | undefined,
   officers: readonly {
     rank: string;
     socketPath?: string | undefined;
@@ -374,7 +432,7 @@ export function dispatchTargetIssue(
     };
   }
 
-  if (!("socketPath" in api)) {
+  if (!api || !("socketPath" in api)) {
     return;
   }
 
@@ -400,3 +458,244 @@ export function dispatchTargetIssue(
 
   return undefined;
 }
+
+export const monitoringName = Schema.String.check(
+  settingsPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/),
+);
+
+const sentrySourceSchema = settingsStruct({
+  type: Schema.Literal("sentry"),
+  organization: Schema.String.check(
+    settingsPattern(/^[a-z0-9][a-z0-9-]{0,62}$/),
+  ),
+  project: monitoringName,
+  tokenEnv: envName,
+  region: Schema.Literals(["us", "de"]).pipe(settingsDefault("us")),
+});
+
+const failureThreshold = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: 1_000_000 }),
+).pipe(settingsDefault(10));
+
+const appInsightsSourceSchema = settingsStruct({
+  type: Schema.Literal("application-insights"),
+  workspaceId: settingsUUID,
+  applicationResourceId: Schema.String.check(
+    settingsPattern(
+      /^\/subscriptions\/[0-9a-f-]{36}\/resourceGroups\/[A-Za-z0-9_.()-]{1,90}\/providers\/Microsoft\.Insights\/components\/[A-Za-z0-9_.()-]{1,100}$/i,
+    ),
+  ),
+  tenantId: settingsUUID,
+  clientId: settingsUUID,
+  clientSecretEnv: envName,
+  failureThreshold,
+});
+
+const supabaseSourceSchema = settingsStruct({
+  type: Schema.Literal("supabase"),
+  projectRef: Schema.String.check(settingsPattern(/^[a-z0-9]{20}$/)),
+  tokenEnv: envName,
+  failureThreshold,
+});
+
+const datadogSourceSchema = settingsStruct({
+  type: Schema.Literal("datadog"),
+  site: Schema.Literals([
+    "datadoghq.com",
+    "us3.datadoghq.com",
+    "us5.datadoghq.com",
+    "datadoghq.eu",
+    "ap1.datadoghq.com",
+    "ap2.datadoghq.com",
+    "uk1.datadoghq.com",
+    "ddog-gov.com",
+    "us2.ddog-gov.com",
+  ]).pipe(settingsDefault("datadoghq.com")),
+  tokenEnv: envName,
+  index: Schema.optional(monitoringName),
+  statusAttribute: Schema.String.check(
+    settingsPattern(/^@[A-Za-z0-9_.-]{1,80}$/),
+  ).pipe(settingsDefault("@http.status_code")),
+  failureThreshold,
+});
+
+const moduleSourceSchema = settingsStruct({
+  type: Schema.Literal("module"),
+  path: normalisedPath,
+  options: Schema.optional(Schema.Unknown),
+});
+
+const incidentMonitoringSchema = settingsStruct({
+  id: monitoringName,
+  mode: Schema.Literals(["observe", "file-only", "dispatch"]).pipe(
+    settingsDefault("observe"),
+  ),
+  service: monitoringName,
+  environment: monitoringName,
+  source: Schema.Union([
+    sentrySourceSchema,
+    appInsightsSourceSchema,
+    supabaseSourceSchema,
+    datadogSourceSchema,
+    moduleSourceSchema,
+  ]),
+  pollIntervalSeconds: Schema.Int.check(
+    Schema.isBetween({ minimum: 30, maximum: 900 }),
+  ).pipe(settingsDefault(120)),
+  subspace: Schema.optional(
+    settingsStruct({
+      api: agentDispatchApiSchema,
+      fleet: monitoringName,
+      projectId: settingsUUID,
+      tracker: monitoringName,
+    }),
+  ),
+});
+
+export type IncidentMonitoringConfig = typeof incidentMonitoringSchema.Type;
+
+export function monitoringCredential(
+  source: IncidentMonitoringConfig["source"],
+) {
+  switch (source.type) {
+    case "sentry":
+    case "supabase":
+    case "datadog":
+      return source.tokenEnv;
+    case "application-insights":
+      return source.clientSecretEnv;
+    case "module":
+      return;
+  }
+}
+
+export const incidentMonitoringFields = {
+  incidentMonitoring: Schema.optional(
+    Schema.Array(incidentMonitoringSchema).check(Schema.isMaxLength(20)),
+  ),
+};
+
+export function checkIncidentMonitoring(
+  watches: readonly IncidentMonitoringConfig[] | undefined,
+  dispatch:
+    | {
+        fleet: string;
+        api?: typeof agentDispatchApiSchema.Type | undefined;
+        enabled: boolean;
+        readyOffers?: boolean | undefined;
+      }
+    | undefined,
+  context: {
+    addIssue(issue: {
+      code: "custom";
+      path: PropertyKey[];
+      message: string;
+    }): void;
+  },
+) {
+  const watchIds = new Set<string>();
+
+  for (const [index, watch] of (watches ?? []).entries()) {
+    const path = ["incidentMonitoring", index];
+
+    if (watchIds.has(watch.id)) {
+      context.addIssue({
+        code: "custom",
+        path: [...path, "id"],
+        message: "Incident watch IDs must be unique",
+      });
+    }
+
+    watchIds.add(watch.id);
+
+    if (watch.mode === "observe") {
+      continue;
+    }
+
+    const target = watch.subspace;
+
+    if (!target) {
+      context.addIssue({
+        code: "custom",
+        path: [...path, "subspace"],
+        message: "Filing incidents requires a Subspace connection and tracker",
+      });
+    } else if (
+      watch.mode === "dispatch" &&
+      (!dispatch?.enabled ||
+        dispatch.readyOffers === false ||
+        dispatch.fleet !== target.fleet ||
+        !isDeepStrictEqual(dispatch.api, target.api))
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: [...path, "mode"],
+        message:
+          "Dispatch requires Ready for agents offers using the same Subspace API and fleet",
+      });
+    }
+  }
+}
+
+export const dispatchSeconds = (minimum: number, maximum: number) =>
+  Schema.Finite.check(Schema.isInt())
+    .check(Schema.isGreaterThanOrEqualTo(minimum))
+    .check(Schema.isLessThanOrEqualTo(maximum));
+
+/** Unlisted Subspace agent names match their IRC account. */
+export const dispatchCaptainAccounts = (account: typeof Schema.String) =>
+  settingsRecord(
+    Schema.String.check(settingsPattern(/^[A-Za-z0-9-]{1,64}$/)),
+    account,
+  ).pipe(settingsDefault({}));
+
+export const teamsDesignReview = {
+  schema: settingsStruct({
+    fleetId: settingsUUID,
+    conversation: Schema.String.check(Schema.isBetweenCodePoints(1, 500)),
+    relaySocket: absolutePath,
+    approvalCards: Schema.optional(Schema.Boolean),
+    previewHost: Schema.optional(
+      Schema.String.check(
+        settingsPattern(/^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$/u),
+      ),
+    ),
+  }),
+  check(
+    value: {
+      designReviews?: unknown;
+      fleetPolicy?: { role: string } | undefined;
+      access: { allowInstalledConversations?: boolean | undefined };
+    },
+    context: {
+      addIssue(issue: {
+        code: "custom";
+        path: PropertyKey[];
+        message: string;
+      }): void;
+    },
+  ) {
+    if (
+      value.access.allowInstalledConversations &&
+      value.fleetPolicy?.role !== "rear_admiral"
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["access", "allowInstalledConversations"],
+        message:
+          "Installed Teams conversations require a rear admiral registration",
+      });
+    }
+
+    if (
+      value.designReviews !== undefined &&
+      value.fleetPolicy?.role !== "rear_admiral"
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["designReviews"],
+        message: "Design reviews require a rear admiral registration",
+      });
+    }
+  },
+};

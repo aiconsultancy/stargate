@@ -1,4 +1,8 @@
-import { type TeamsActivity, activitySchema } from "./activity";
+import {
+  type TeamsActivity,
+  activitySchema,
+  designCardInvokeSchema,
+} from "./activity";
 import { TeamsDocuments, isDocumentRef } from "./inbound-documents";
 import { downloadImages, incomingImageRefs } from "./inbound-images";
 import { Database } from "bun:sqlite";
@@ -29,8 +33,9 @@ import {
   verifyBotFrameworkToken,
 } from "./botframework-auth";
 import { ConnectorClient, ManagedIdentityTokenProvider } from "./connector";
-import { createTeamsListener } from "./http";
+import { RetryTeamsActivity, createTeamsListener } from "./http";
 import { teamsImageTransport } from "./images";
+import { TeamsDesignReviews } from "./design-reviews";
 import { TeamsPresence } from "./presence";
 import {
   TEAMS_MESSAGE_BYTE_BUDGET,
@@ -48,7 +53,20 @@ import {
 
 export { type TeamsActivity, activitySchema } from "./activity";
 
-function activityTenantMatches(activity: TeamsActivity, expected: string) {
+type ActivityIdentity = Pick<
+  TeamsActivity,
+  "conversation" | "channelData" | "from" | "recipient"
+>;
+
+function cardMessage(value: string) {
+  return {
+    statusCode: 200 as const,
+    type: "application/vnd.microsoft.activity.message" as const,
+    value,
+  };
+}
+
+function activityTenantMatches(activity: ActivityIdentity, expected: string) {
   const conversation = activity.conversation.tenantId;
   const channel = activity.channelData?.tenant?.id;
   const tenant = expected.toLowerCase();
@@ -60,27 +78,70 @@ function activityTenantMatches(activity: TeamsActivity, expected: string) {
   );
 }
 
-export function allowedActivity(config: TeamsConfig, activity: TeamsActivity) {
-  const user = activity.from.aadObjectId?.toLowerCase();
-  const channel = activity.channelData?.channel?.id ?? activity.conversation.id;
+function conversationAccess(
+  config: TeamsConfig,
+  scope: string,
+  personal: boolean,
+) {
+  const { access } = config;
 
-  return Boolean(
-    user &&
-    (!config.fleetPolicy ||
-      fleetAuthority(config.fleetPolicy, user) === "human") &&
+  if (access.deniedChannels.includes(scope)) {
+    return;
+  }
+
+  if (personal) {
+    return "personal";
+  }
+
+  if (access.channels.includes(scope)) {
+    return "listed";
+  }
+
+  return config.fleetPolicy?.role === "rear_admiral" &&
+    access.allowInstalledConversations === true
+    ? "installed"
+    : undefined;
+}
+
+function hasHumanAuthority(config: TeamsConfig, user: string) {
+  return (
+    !config.fleetPolicy || fleetAuthority(config.fleetPolicy, user) === "human"
+  );
+}
+
+function allowedHuman(config: TeamsConfig, activity: ActivityIdentity) {
+  const user = activity.from.aadObjectId?.toLowerCase();
+
+  return user &&
+    hasHumanAuthority(config, user) &&
     activityTenantMatches(activity, config.tenantId) &&
     activity.recipient.id.toLowerCase() ===
       `28:${config.botClientId.toLowerCase()}` &&
     activity.from.id.toLowerCase() !== activity.recipient.id.toLowerCase() &&
     activity.from.role !== "bot" &&
     config.access.users.some((id) => id.toLowerCase() === user) &&
-    !config.access.deniedUsers.some((id) => id.toLowerCase() === user) &&
-    !config.access.deniedChannels.includes(channel) &&
-    (activity.conversation.conversationType === "personal" ||
-      (config.access.channels.includes(channel) &&
-        (hasBotMention(activity) ||
-          (config.access.allowUnmentionedConversations === true &&
-            !mentionsAnyBot(activity))))),
+    !config.access.deniedUsers.some((id) => id.toLowerCase() === user)
+    ? user
+    : undefined;
+}
+
+export function allowedActivity(config: TeamsConfig, activity: TeamsActivity) {
+  const channel = activity.channelData?.channel?.id ?? activity.conversation.id;
+
+  const conversation = conversationAccess(
+    config,
+    channel,
+    activity.conversation.conversationType === "personal",
+  );
+
+  return Boolean(
+    allowedHuman(config, activity) &&
+    conversation &&
+    (conversation === "personal" ||
+      hasBotMention(activity) ||
+      (conversation === "listed" &&
+        config.access.allowUnmentionedConversations === true &&
+        !mentionsAnyBot(activity))),
   );
 }
 
@@ -121,10 +182,12 @@ export class TeamsRegistration {
   private readonly db: Database;
   private readonly documents: TeamsDocuments;
   private readonly connector: TeamsConnector;
+  private readonly designReviews: TeamsDesignReviews | undefined;
   private server: Server | undefined;
   private socketIdentity: SocketIdentity | undefined;
   private readonly abort = new AbortController();
   private loop: Promise<void> | undefined;
+  private designLoop: Promise<void> | undefined;
   public constructor(
     public readonly config: TeamsConfig,
     path: string,
@@ -143,6 +206,14 @@ export class TeamsRegistration {
     ]);
     this.db = new Database(path, { create: true });
     chmodSync(path, 0o600);
+
+    if (config.designReviews) {
+      this.designReviews = new TeamsDesignReviews(this.db, {
+        ...config.designReviews,
+        tenant: config.tenantId,
+      });
+    }
+
     this.db.run(
       "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS conversations(conversation TEXT PRIMARY KEY, service TEXT NOT NULL, recipient TEXT NOT NULL, user TEXT NOT NULL, personal INTEGER NOT NULL, scope TEXT NOT NULL); CREATE TABLE IF NOT EXISTS approvals(token TEXT PRIMARY KEY, request TEXT NOT NULL UNIQUE, session TEXT NOT NULL, conversation TEXT NOT NULL, user TEXT NOT NULL, input TEXT NOT NULL, expires INTEGER NOT NULL, fingerprint TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0, notified INTEGER NOT NULL DEFAULT 0);",
     );
@@ -190,6 +261,31 @@ export class TeamsRegistration {
       key: this.key,
       allowed: (user, channel) => this.allowed(user, channel),
       source: (job) => {
+        if (job.fleet?.kind === "timer") {
+          const original = this.store.jobByEvent(
+            this.key,
+            job.fleet.originEvent,
+          );
+
+          return {
+            transport: "teams",
+            channel: job.channel,
+            thread: job.thread,
+            message: job.eventId,
+            user: config.id,
+            authority: "agent",
+            ...(original &&
+              this.sourceRecorder && {
+                reference: fleetSourceReference(
+                  "teams",
+                  this.key,
+                  job.channel,
+                  original.thread,
+                ),
+              }),
+          };
+        }
+
         const resultSource = fleetResultSource(job);
 
         if (resultSource) {
@@ -372,15 +468,17 @@ export class TeamsRegistration {
 
     return Boolean(
       reference &&
-      (reference.personal ||
-        this.config.access.channels.includes(reference.scope)) &&
+      conversationAccess(
+        this.config,
+        reference.scope,
+        reference.personal !== 0,
+      ) &&
       this.config.access.users.some(
         (id) => id.toLowerCase() === user.toLowerCase(),
       ) &&
       !this.config.access.deniedUsers.some(
         (id) => id.toLowerCase() === user.toLowerCase(),
-      ) &&
-      !this.config.access.deniedChannels.includes(reference.scope),
+      ),
     );
   }
   private async send(conversation: string, text: string, replyToId?: string) {
@@ -399,17 +497,126 @@ export class TeamsRegistration {
 
     return response.id;
   }
+  private designReviewer(activity: ActivityIdentity) {
+    const route = this.config.designReviews;
+    const user = allowedHuman(this.config, activity);
+
+    if (
+      !this.designReviews ||
+      !route ||
+      !user ||
+      activity.conversation.conversationType !== "groupChat" ||
+      activity.conversation.id !== route.conversation ||
+      !this.designReviews.group() ||
+      !this.allowed(user, route.conversation)
+    ) {
+      return;
+    }
+
+    return { reviews: this.designReviews, route, user };
+  }
+
+  private async designCard(raw: Record<string, unknown>) {
+    const parsed = Schema.decodeUnknownResult(designCardInvokeSchema)(raw);
+
+    if (Result.isFailure(parsed)) {
+      return cardMessage("This approval control is unavailable.");
+    }
+
+    const reviewer = this.designReviewer(parsed.success);
+
+    if (!reviewer?.route.approvalCards) {
+      return cardMessage("You cannot use this approval control.");
+    }
+
+    const outcome = await reviewer.reviews.answerCard(
+      parsed.success,
+      reviewer.user,
+      this.abort.signal,
+    );
+
+    const feedback = {
+      recorded: "Your decision is recorded in Subspace.",
+      received:
+        "Your response was received. Check the decision in Subspace for the result.",
+      stale:
+        "This card no longer matches an open proposal. Check the current decision in Subspace.",
+      waiting:
+        "Teams is still confirming delivery. Wait a moment and try again.",
+      useText:
+        "Use the versioned Approve or Request changes command shown with the screenshots.",
+      useTracker:
+        "Teams could not verify this card's message. Open the decision in your tracker to respond.",
+      notesRequired:
+        "Enter feedback of up to 2,000 characters, then select Request changes.",
+      duplicate:
+        "This action has already been received. Check the decision in Subspace.",
+      failed:
+        "The result could not be confirmed. Check the decision in Subspace before trying again.",
+    };
+
+    return cardMessage(
+      outcome ? feedback[outcome] : "This approval control is unavailable.",
+    );
+  }
+
+  private async designAnswer(activity: TeamsActivity) {
+    const reviewer = this.designReviewer(activity);
+
+    if (!reviewer) {
+      return false;
+    }
+
+    const { reviews, route, user } = reviewer;
+
+    const outcome = await reviews.answer(activity, user, this.abort.signal);
+
+    if (!outcome) {
+      return false;
+    }
+
+    if (outcome === "retry") {
+      throw new RetryTeamsActivity("Teams design opening receipt is pending");
+    }
+
+    if (outcome !== "duplicate") {
+      const replies = {
+        recorded: "Your decision is recorded in Subspace.",
+        stale:
+          "I couldn't match this reply to a current review. Open the decision in Subspace and check the current revision.",
+        waiting:
+          "Teams has not confirmed this request yet. Try again once it arrives, or open the decision in Subspace.",
+        failed:
+          "I couldn't confirm this reply was recorded. Check the decision in Subspace.",
+      };
+
+      await this.send(route.conversation, replies[outcome], activity.id).catch(
+        () => {
+          this.log("Teams design reply acknowledgement unavailable");
+        },
+      );
+    }
+
+    return true;
+  }
+
   public async accept(raw: unknown): Promise<boolean> {
     const parsed = Schema.decodeUnknownResult(activitySchema)(raw);
 
-    if (
-      Result.isFailure(parsed) ||
-      !allowedActivity(this.config, parsed.success)
-    ) {
+    if (Result.isFailure(parsed)) {
       return false;
     }
 
     const activity = parsed.success;
+
+    if (await this.designAnswer(activity)) {
+      return true;
+    }
+
+    if (!allowedActivity(this.config, activity)) {
+      return false;
+    }
+
     const user = activity.from.aadObjectId?.toLowerCase() ?? "";
     const conversation = activity.conversation.id;
 
@@ -448,6 +655,8 @@ export class TeamsRegistration {
         activity.channelData?.channel?.id ?? conversation,
       );
 
+    this.designReviews?.rememberGroup(activity, user);
+
     if (/^\/?(?:approve|deny)\b/i.test(body)) {
       await this.approve(activity, body);
 
@@ -479,7 +688,7 @@ export class TeamsRegistration {
         ? "Inspect the attached file."
         : "Inspect the attached screenshot.");
 
-    const queued = this.store.enqueue({
+    const incoming = {
       eventId,
       botKey: this.key,
       conversation: JSON.stringify([this.key, conversation]),
@@ -493,7 +702,18 @@ export class TeamsRegistration {
       user,
       text: [request, quote.context].filter(Boolean).join("\n\n"),
       files,
-    });
+    };
+
+    const scope = JSON.stringify([
+      conversation,
+      activity.conversation.conversationType === "channel"
+        ? (activity.replyToId ?? activity.id)
+        : null,
+    ]);
+
+    const queued = this.config.followUpTimers
+      ? this.store.teamsTimers.admitHuman(incoming, scope)
+      : this.store.enqueue(incoming);
 
     if (queued) {
       prepared.remember?.();
@@ -607,7 +827,7 @@ export class TeamsRegistration {
 
     if (
       owner?.status !== "running" ||
-      owner.fleet?.kind === "result" ||
+      owner.fleet !== undefined ||
       owner.user !== row.user ||
       owner.channel !== row.conversation ||
       !currentReference?.personal ||
@@ -648,7 +868,7 @@ export class TeamsRegistration {
       for (const candidate of this.store.permissionCandidates(this.key)) {
         if (
           candidate.input &&
-          candidate.fleet?.kind !== "result" &&
+          !candidate.fleet &&
           this.config.approvalUsers.some(
             (id) => id.toLowerCase() === candidate.user,
           ) &&
@@ -778,6 +998,56 @@ export class TeamsRegistration {
         .run(row.token);
     }
   }
+  private startDesignReviews(open: () => boolean) {
+    const chat = this.config.designReviews?.conversation;
+    const reviews = this.designReviews;
+
+    if (!chat || !reviews) {
+      return;
+    }
+
+    const allowed = (user: string) => this.allowed(user, chat);
+    this.designLoop = reviews.run(
+      () => {
+        const group = reviews.group();
+
+        return open() && group !== null && allowed(group.user);
+      },
+      (user) => hasHumanAuthority(this.config, user) && allowed(user),
+      async (activity) => {
+        const group = reviews.group();
+
+        if (!group || !allowed(group.user) || !open()) {
+          return null;
+        }
+
+        const result = await this.connector.sendToConversation(
+          group.service,
+          chat,
+          activity,
+          { signal: this.abort.signal, retryServerErrors: false },
+        );
+
+        return result.id;
+      },
+      this.abort.signal,
+      this.log,
+    );
+  }
+
+  public async acceptAuthenticatedActivity(activity: Record<string, unknown>) {
+    if (
+      activity["type"] === "invoke" &&
+      activity["name"] === "adaptiveCard/action"
+    ) {
+      return this.designCard(activity);
+    }
+
+    await this.accept(activity);
+
+    return;
+  }
+
   public async start(open: () => boolean) {
     const keyStore = new BotFrameworkKeyStore();
     this.server = createTeamsListener({
@@ -797,7 +1067,7 @@ export class TeamsRegistration {
           throw new Error("Teams intake stopped");
         }
 
-        await this.accept(activity);
+        return this.acceptAuthenticatedActivity(activity);
       },
       log: this.log,
     });
@@ -806,11 +1076,23 @@ export class TeamsRegistration {
       this.config.socketPath,
       { signal: this.abort.signal },
     );
+    this.startDesignReviews(open);
     this.loop = (async () => {
       while (!this.abort.signal.aborted) {
+        const pin = this.backend.sessionID;
+
+        if (open() && this.config.followUpTimers && pin) {
+          try {
+            this.store.teamsTimers.releaseDue(this.key, pin);
+          } catch {
+            this.log("Teams follow-up timer check unavailable");
+          }
+        }
+
         await this.pollApprovals().catch(() => {
           this.log("Teams permission check unavailable");
         });
+
         await delay(1000, undefined, { signal: this.abort.signal }).catch(
           () => {},
         );
@@ -830,7 +1112,7 @@ export class TeamsRegistration {
     }
 
     unlinkOwnSocket(this.config.socketPath, this.socketIdentity);
-    await this.loop;
+    await Promise.all([this.loop, this.designLoop]);
     this.db.close();
   }
 }

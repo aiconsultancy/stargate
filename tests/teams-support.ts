@@ -107,6 +107,7 @@ export function registrationFixture(
     attachmentFileHosts?: readonly string[];
     botClientId?: string;
     documents?: TeamsDocuments;
+    beforeSend?: (message: OutgoingActivity) => Promise<void>;
     agent?: string;
     displayName?: string;
   } = {},
@@ -160,8 +161,10 @@ export function registrationFixture(
   const connector: Pick<ConnectorClient, "sendToConversation"> = {
     async sendToConversation(service, conversation, message) {
       sent.push({ service, conversation, activity: message });
+      const id = `reply-${sent.length}`;
+      await options.beforeSend?.(message);
 
-      return { id: `reply-${sent.length}` };
+      return { id };
     },
   };
 

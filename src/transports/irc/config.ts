@@ -7,6 +7,7 @@ import { fold, widestFold } from "./protocol";
 import {
   absolutePath,
   envName,
+  officerModelSchema,
   settingsCheck,
   settingsDefault,
   settingsPattern,
@@ -164,7 +165,15 @@ type IrcBackend =
       sessionID?: string | undefined;
       permissions: FleetPermission[];
     }
-  | { type: "pi-durable" | "claude" | "codex" | "module" };
+  | {
+      type:
+        | "pi-durable"
+        | "claude"
+        | "codex"
+        | "acp"
+        | "antigravity"
+        | "module";
+    };
 
 type RequiredCodec<T, E> = Schema.Codec<T, E> & {
   readonly "~type.optionality": "required";
@@ -399,6 +408,7 @@ export function createIrcConfig<
       ircCopies: Schema.Boolean.pipe(settingsDefault(false)),
     }).pipe(settingsDefault({ sessions: false, ircCopies: false })),
     backend: backendSchema,
+    officerModel: Schema.optional(officerModelSchema),
     fleetPolicy: Schema.optional(fleetPolicySchema),
     fleetControl: Schema.optional(fleetControlSchema),
     concurrency: Schema.Finite.check(Schema.isInt())

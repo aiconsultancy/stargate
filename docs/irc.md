@@ -929,6 +929,29 @@ offer is recorded only in `fleetChannels.command` when that is set. The
 same marker from any other account is an ordinary peer message. See that
 page for the markers, the answer tool and the limits.
 
+## Decision questions
+
+A captain can record a multiple-choice proposal in the Subspace tracker and
+start the reply with `Decision requested: D-00042-EXA`, using its actual
+reference. Put the question, recommendation and choices after that line so
+any IRC client can read them. Stargate tags the reply when the server supports
+IRCv3 message tags. Subspace Desktop can then read the proposal under the
+person's own account and show the answer controls. When the chat answer
+window expires, the proposal is still open in Decisions. Decision outcome
+dispatch can notify the recording captain.
+
+For Slack, set `STARGATE_SLACK_DECISION_API` to the private HTTPS Subspace API
+origin and `STARGATE_SLACK_DECISION_RELAY_TOKEN` to the shared relay credential.
+The API must have a matching workspace and mappings for the bot and the
+requester. Optional `STARGATE_SLACK_DECISION_LINK_BASE` names an HTTPS Decisions
+web path that accepts the decision reference as its last segment. Without it
+the card gives the reference to open in Subspace Decisions. Give this
+credential to the gateway process only. Slack shows the card for a
+single-message reply whose requester the gateway can identify. Other replies
+carry the decision reference in plain text. The gateway refreshes the card
+through its recorded Slack message ID when the decision is resolved or the
+window expires.
+
 ## Native clarification questions
 
 OpenCode clarification forms can be answered from the original IRC conversation.

@@ -5,5 +5,9 @@
   "github": 1,
   "preview": 1,
   "mockupPreviews": 1,
-  "teamsAttachmentFiles": 1
+  "mockupPreviewsHttp": 1,
+  "teamsAttachmentFiles": 1,
+  "teamsDesignReviews": 1,
+  "teamsDesignApprovalCards": 1,
+  "decisionOutcomeDms": 1
 }

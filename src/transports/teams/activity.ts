@@ -18,11 +18,13 @@ const timestamp = Schema.String.check(
   ),
 ).annotate({ format: "date-time" });
 
-export const activitySchema = Schema.Struct({
-  type: Schema.Literal("message"),
+const activityIdentity = {
   id: Schema.String.check(
     Schema.isMinCodePoints(1),
     Schema.isMaxCodePoints(512),
+  ),
+  replyToId: Schema.optional(
+    Schema.String.check(Schema.isBetweenCodePoints(1, 512)),
   ),
   channelId: Schema.Literal("msteams"),
   serviceUrl: Schema.String.check(Schema.makeFilter(isAllowedServiceUrl)),
@@ -42,6 +44,12 @@ export const activitySchema = Schema.Struct({
       channel: Schema.optional(Schema.Struct({ id: Schema.String })),
     }),
   ),
+  timestamp: Schema.optional(timestamp),
+};
+
+export const activitySchema = Schema.Struct({
+  type: Schema.Literal("message"),
+  ...activityIdentity,
   attachments: Schema.optional(
     Schema.Array(
       Schema.Struct({
@@ -54,7 +62,6 @@ export const activitySchema = Schema.Struct({
   text: Schema.String.check(Schema.isMaxCodePoints(40_000)).pipe(
     settingsDefault(""),
   ),
-  timestamp: Schema.optional(timestamp),
   entities: Schema.optional(
     Schema.mutable(
       Schema.Array(
@@ -70,3 +77,24 @@ export const activitySchema = Schema.Struct({
 });
 
 export type TeamsActivity = typeof activitySchema.Type;
+
+const revisionNotes = Schema.String.check(Schema.isMaxCodePoints(2000));
+
+export const designCardInvokeSchema = Schema.Struct({
+  ...activityIdentity,
+  type: Schema.Literal("invoke"),
+  name: Schema.Literal("adaptiveCard/action"),
+  value: Schema.Struct({
+    trigger: Schema.Literal("manual"),
+    action: Schema.Struct({
+      type: Schema.Literal("Action.Execute"),
+      verb: Schema.Literals(["approveDesign", "requestDesignChanges"]),
+      data: Schema.Struct({
+        reviewToken: settingsUUID,
+        revisionNotes: Schema.optional(revisionNotes),
+      }),
+    }),
+  }),
+});
+
+export type DesignCardInvoke = typeof designCardInvokeSchema.Type;

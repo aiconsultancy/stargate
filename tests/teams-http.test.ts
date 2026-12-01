@@ -9,6 +9,7 @@ import {
   HEADERS_TIMEOUT_MS,
   MAX_ACTIVITY_BYTES,
   REQUEST_TIMEOUT_MS,
+  RetryTeamsActivity,
   type TeamsListenerOptions,
 } from "../src/transports/teams/http";
 import { close } from "../src/lib/http-util";
@@ -256,6 +257,38 @@ describe("Teams HTTP authentication boundary", () => {
       expect((await post(persistence.server, { headers })).status).toBe(500);
     } finally {
       await close(persistence.server);
+    }
+  });
+
+  test("Teams intake requests redelivery while a design receipt is pending", async () => {
+    const pending = await serve({
+      onActivity: async () => {
+        throw new RetryTeamsActivity("Teams design opening receipt is pending");
+      },
+    });
+
+    try {
+      expect((await post(pending.server, { headers })).status).toBe(503);
+    } finally {
+      await close(pending.server);
+    }
+  });
+
+  test("authenticated Teams card invokes return the Adaptive Card response envelope", async () => {
+    const feedback = {
+      statusCode: 200,
+      type: "application/vnd.microsoft.activity.message",
+      value: "Decision recorded.",
+    } as const;
+
+    const fixture = await serve({ onActivity: async () => feedback });
+
+    try {
+      const result = await post(fixture.server, { headers });
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.body)).toEqual(feedback);
+    } finally {
+      await close(fixture.server);
     }
   });
 });

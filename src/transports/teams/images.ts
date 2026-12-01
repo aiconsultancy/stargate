@@ -243,11 +243,13 @@ const MAX_PREVIEW_BYTES = 22_000;
 let activePreviews = 0;
 
 /** Validate original PNG/JPEG framing before allowing pass-through. Other formats always become still previews. */
-async function inlineScreenshot(
+export async function inlineScreenshot(
   file: Attachment,
   signal: AbortSignal,
+  byteBudget = MAX_PREVIEW_BYTES,
 ): Promise<Screenshot> {
   signal.throwIfAborted();
+  const maxBytes = Math.min(byteBudget, MAX_PREVIEW_BYTES);
 
   if (!file.data.byteLength || file.data.byteLength > MAX_SOURCE_BYTES) {
     throw new Error("Teams screenshot source must contain 1 byte to 10 MiB");
@@ -273,7 +275,7 @@ async function inlineScreenshot(
     if (
       original.width <= MAX_IMAGE_DIMENSION &&
       original.height <= MAX_IMAGE_DIMENSION &&
-      bytes.length <= MAX_PREVIEW_BYTES
+      bytes.length <= maxBytes
     ) {
       return original;
     }
@@ -309,7 +311,12 @@ async function inlineScreenshot(
     dimensions(info.width, info.height, MAX_SOURCE_EDGE);
     let image = source;
 
-    for (const edge of [1024, 768, 512, 384, 256]) {
+    const edges =
+      maxBytes < MAX_PREVIEW_BYTES
+        ? [1024, 768, 512, 384, 256, 192, 128, 96, 64]
+        : [1024, 768, 512, 384, 256];
+
+    for (const edge of edges) {
       signal.throwIfAborted();
 
       const preview = await image
@@ -319,7 +326,7 @@ async function inlineScreenshot(
 
       signal.throwIfAborted();
 
-      if (preview.byteLength <= MAX_PREVIEW_BYTES) {
+      if (preview.byteLength <= maxBytes) {
         return inspectScreenshot(Buffer.from(preview));
       }
 

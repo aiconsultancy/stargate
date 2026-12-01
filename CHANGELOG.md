@@ -2,22 +2,56 @@
 
 ## Unreleased
 
+### Feature flags
+
+- New flags: Teams `designReviews.approvalCards` adds interactive design approval controls.
+  The default is off.
+- Default changes: none.
+- Enabled by default: none.
+
+### Changes
+
+- Teams design approval cards include screenshot previews and the mock-up
+  link in one message. The feedback field opens when requesting changes.
+
+- Fleet Audit links to confirmed ship-channel assignment requests from the
+  rear admiral. The audit entry carries no captain mention.
+
+- Crew diff lists retain about one page of patch text at a time. Unreadable
+  untracked files stay visible, and the ship event's Git fingerprint matches
+  the diff fingerprint for the same checkout state in each mode.
+  A missing target for `origin/HEAD` no longer hides the checkout's Git state.
+
+## 0.53.0
+
 The shared officer file, repository refresh and GitHub tools run on Bun. Update
 existing file registrations to `scripts/officer-files.ts` after installing the
 reviewed Stargate dependencies. See [attachments](docs/attachments.md).
 
 The optional `stargate_serve` officer MCP server publishes and withdraws static
 mockups from a fleet's preview service. Standalone Stargate leaves it off.
+It accepts a dedicated HTTP origin for fleets that serve previews over a
+private network. Existing HTTPS and loopback origins remain supported.
 
 ### Feature flags
 
+- New off-by-default follow-up flags: the crew plugin's `completionWake`
+  wakes pinned captains on verified crew results, and the fleet plugin's
+  `deferredResults` enables deferred fleet replies. Teams `followUpTimers`
+  and fleet plugin `timers` enable one-shot follow-ups.
+
 - `agentDispatch.decisionOutcomeDms` enables decision-outcome DMs to recording
   captains when Subspace serves the outcome feed. The default is off.
+- `agentDispatch.decisionRelay` optionally gives those DMs a separate Unix
+  relay. When omitted, decision delivery uses the usual connection. The
+  officer-tools contract advertises `decisionOutcomeDms: 1` for installers.
 
 - New off-by-default Teams options: `attachmentFileHosts` enables document
   receipt from exact tenant SharePoint hosts in personal chats.
   `access.allowUnmentionedConversations` allows messages without a bot mention in explicitly
   listed conversations.
+- `access.allowInstalledConversations`, off by default, lets a rear admiral
+  answer verified mentions in Teams conversations where the bot is installed.
 - Default change: channel and group-chat messages require this bot's @mention.
   Incoming activities must identify this registration's Teams bot recipient.
   Teams quoted previews provide untrusted context for admitted requests.

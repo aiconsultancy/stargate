@@ -1184,6 +1184,7 @@
         "irc",
         "lib",
         "maintenance",
+        "monitoring",
         "notifications/ingest",
         "quota",
         "shared",
@@ -1197,6 +1198,7 @@
         "src/cli.ts",
         "src/config-reload.ts",
         "src/app/irc-reload.ts",
+        "src/app/incident-monitoring.ts",
         "src/app/notification-shutdown.ts",
         "src/app/reload-transaction.ts",
         "src/app/usage-guard.ts",
@@ -1222,6 +1224,7 @@
         "irc",
         "lib",
         "maintenance",
+        "monitoring",
         "notifications/ingest",
         "notifications/preferences",
         "quota",
@@ -1248,9 +1251,11 @@
         "src/gateway/irc-admission.ts",
         "src/gateway/job-status.ts",
         "src/gateway/ports.ts",
+        "src/gateway/queue-admission.ts",
         "src/gateway/store-types.ts",
         "src/gateway/row-codec.ts",
         "src/gateway/store-schema.ts",
+        "src/gateway/teams-timers.ts",
         "src/gateway/thread-followup-store.ts",
         "src/gateway/transcript-store.ts",
         "src/peers.ts",
@@ -1328,21 +1333,28 @@
         "src/background-questions.ts",
         "src/question-settings.ts",
         "src/questions.ts",
+        "src/chat/questions/decision-reference.ts",
         "src/questions/native-question.ts",
         "src/questions/store.ts",
         "src/questions/text-controls.ts",
+        "src/chat/questions/slack-decision-questions.ts",
+        "src/chat/questions/slack-decision-store.ts",
         "src/slack-questions.ts"
       ],
       "public": [
         "src/question-settings.ts",
         "src/questions.ts",
+        "src/chat/questions/decision-reference.ts",
         "src/questions/native-question.ts",
         "src/questions/store.ts",
         "src/questions/text-controls.ts",
+        "src/chat/questions/slack-decision-questions.ts",
+        "src/chat/questions/slack-decision-store.ts",
         "src/slack-questions.ts"
       ],
       "contracts": [
         "src/question-settings.ts",
+        "src/chat/questions/decision-reference.ts",
         "src/questions/native-question.ts"
       ],
       "neighbours": ["backends", "config", "gateway", "lib", "shared", "slack"],
@@ -1629,6 +1641,7 @@
         "src/dispatch/polling.ts"
       ],
       "public": [
+        "src/dispatch/api.ts",
         "src/dispatch/protocol.ts",
         "src/dispatch/start.ts",
         "src/fleet-irc.ts",
@@ -1657,6 +1670,22 @@
         "src/fleet/results.ts": "service",
         "src/dispatch/irc.ts": "service"
       }
+    },
+    "monitoring": {
+      "layer": "slices",
+      "files": [
+        "src/automation/monitoring/application-insights.ts",
+        "src/automation/monitoring/datadog.ts",
+        "src/automation/monitoring/http-failures.ts",
+        "src/automation/monitoring/http.ts",
+        "src/automation/monitoring/index.ts",
+        "src/automation/monitoring/model.ts",
+        "src/automation/monitoring/sentry.ts",
+        "src/automation/monitoring/source.ts",
+        "src/automation/monitoring/supabase.ts"
+      ],
+      "public": ["src/automation/monitoring/index.ts"],
+      "neighbours": ["config"]
     },
     "dashboard": {
       "layer": "slices",
@@ -1790,9 +1819,17 @@
         "src/backends/claude/activity.ts",
         "src/backends/claude/activity-thread.ts",
         "src/backends/claude/executable.ts",
+        "src/backends/claude/history.ts",
         "src/backends/claude/turn.ts",
         "src/backends/codex/config.ts",
-        "src/backends/codex/preflight.ts"
+        "src/backends/codex/preflight.ts",
+        "src/backends/codex/app-server.ts",
+        "src/backends/acp.ts",
+        "src/backends/acp/policy.ts",
+        "src/backends/acp/protocol.ts",
+        "src/backends/acp/runtime.ts",
+        "src/backends/antigravity.ts",
+        "src/backends/antigravity/support.ts"
       ],
       "public": [
         "src/backend.ts",
@@ -1886,6 +1923,7 @@
         "src/crew/waiting.ts",
         "src/crew/workspace.ts",
         "src/coordination/crew/workspace/checkout-diff.ts",
+        "src/coordination/crew/workspace/diff-output.ts",
         "src/coordination/crew/workspace/git-runner.ts",
         "src/coordination/crew/workspace/git-state.ts",
         "src/coordination/crew/workspace/git-status.ts"
@@ -1991,6 +2029,8 @@
         "src/teams/http.ts",
         "src/teams/images.ts",
         "src/transports/teams/activity.ts",
+        "src/transports/teams/design-approval-card.ts",
+        "src/transports/teams/design-reviews.ts",
         "src/transports/teams/inbound-documents.ts",
         "src/transports/teams/inbound-body.ts",
         "src/transports/teams/inbound-images.ts",

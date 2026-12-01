@@ -23,6 +23,7 @@ import {
   sendDispatchAnswer,
 } from "../src/coordination/fleet/dispatch/irc";
 import { UndeliverableIssue } from "../src/coordination/fleet/dispatch/dispatcher";
+import { SubspaceApi } from "../src/coordination/fleet/dispatch/api";
 import { DispatchLedger } from "../src/coordination/fleet/dispatch/ledger";
 import {
   dispatchTag,
@@ -41,6 +42,7 @@ import { formatMessage, parseMessage } from "../src/transports/irc/protocol";
 import { ircResultJobAllowed } from "../src/transports/irc/routing";
 import { IrcShip } from "../src/transports/irc/ship";
 import { serve } from "../src/app/runtime";
+import { startIncidentMonitoring } from "../src/app/incident-monitoring";
 import { decodeSettings } from "../src/config/settings-errors";
 import { checkCredentials } from "../src/app/setup";
 import { openStore } from "../src/app/open-store";
@@ -52,6 +54,8 @@ import {
   capturedLog,
   FakeApi,
   FakeSubspaceHttp,
+  FLEET,
+  PROJECT,
   removeDirectories,
   silent,
   TOKEN,
@@ -176,6 +180,33 @@ test("configuration: signed dispatch requires this gateway's enrolled rear admir
     "enrolled rear admiral's signing socket",
   );
   expect(refusal({ irc, agentDispatch, subspaceAgents })).toBe("accepted");
+});
+
+test("configuration: decision delivery can share the issue connection or use a separate relay", () => {
+  const irc = [admiralIrc()];
+  const decisionRelay = { socketPath: "/run/example/decision-relay/api.sock" };
+
+  const both = { ...dispatchRaw, decisionOutcomeDms: true, decisionRelay };
+  expect(refusal({ irc, agentDispatch: both })).toBe("accepted");
+  expect(
+    refusal({
+      irc,
+      agentDispatch: {
+        ...both,
+        decisionRelay: {
+          socketPath: "/run/example/../api.sock",
+        },
+      },
+    }),
+  ).toContain("An absolute normalised path is required");
+  expect(
+    refusal({ irc, agentDispatch: { ...both, api: undefined } }),
+  ).toContain("require an API connection");
+  const decisions = { ...both, enabled: false, api: undefined };
+  expect(refusal({ irc, agentDispatch: decisions })).toBe("accepted");
+  expect(refusal({ agentDispatch: decisions })).toContain(
+    "must name an IRC registration",
+  );
 });
 
 test("configuration: enabled dispatch needs the rear admiral's own IRC registration and channel", () => {
@@ -320,6 +351,32 @@ test("startAgentDispatch: absent or disabled opens, listens to and contacts noth
   expect(existsSync(join(directory, "agent-dispatch.sqlite"))).toBe(false);
 });
 
+test("startAgentDispatch: issue dispatch needs its own connection when there is a decision relay", async () => {
+  const dataDirectory = await tempDirectory();
+
+  const config = Schema.decodeUnknownSync(agentDispatchSchema)({
+    ...dispatchRaw,
+    enabled: false,
+    decisionOutcomeDms: true,
+    api: undefined,
+    decisionRelay: { socketPath: "/run/example/decisions/api.sock" },
+  });
+
+  expect(() =>
+    startAgentDispatch({
+      config: { ...config, enabled: true },
+      irc: [],
+      ship: () => {
+        throw new Error("Unexpected ship lookup");
+      },
+      dataDirectory,
+      allowed: () => true,
+      log: silent,
+    }),
+  ).toThrow("Agent dispatch requires an API connection");
+  expect(existsSync(join(dataDirectory, "agent-dispatch.sqlite"))).toBe(false);
+});
+
 function fakeBackend(pinned: string): AgentBackend {
   return {
     sessionID: pinned,
@@ -337,6 +394,10 @@ function fakeBackend(pinned: string): AgentBackend {
 async function serveAdmiral(
   agentDispatch: Record<string, unknown> | undefined,
   prepare: (api: FakeApi, fake: FakeIrcServer) => void = () => {},
+  beforeStart?: (
+    http: FakeSubspaceHttp,
+    dataDirectory: string,
+  ) => Promise<void>,
 ) {
   const fake = new FakeIrcServer({
     accounts: { "rear-admiral": "admiral-pass" },
@@ -348,6 +409,7 @@ async function serveAdmiral(
   const api = new FakeApi(clock);
   const http = new FakeSubspaceHttp(api);
   prepare(api, fake);
+  await beforeStart?.(http, dataDirectory);
 
   const irc: IrcConfig = Schema.decodeUnknownSync(ircSchema)(
     admiralIrc(fake.port),
@@ -382,7 +444,10 @@ async function serveAdmiral(
             timing: { reconnectMinMs: 20, intervalMs: 5, burst: 10 },
           }),
         agentDispatch: {
-          fetch: http.fetch,
+          fetch: ((input, init) =>
+            init && "unix" in init
+              ? fetch(input, init)
+              : http.fetch(input, init)) as typeof fetch,
           env: { DISPATCH_TOKEN: TOKEN, DISPATCH_ACCESS: ACCESS },
         },
       },
@@ -474,6 +539,64 @@ test("runtime: decision outcome DMs work with issue dispatch off", async () => {
   ).toBe(false);
   await admiral.stop();
 });
+
+for (const enabled of [false, true]) {
+  test(`runtime: the dedicated decision relay works with issue dispatch ${enabled ? "on" : "off"}`, async () => {
+    const directory = await realpath(await tempDirectory());
+    const socketPath = join(directory, "relay.sock");
+    const api = new FakeApi(new Clock());
+    const paths: string[] = [];
+    const outcomePath = `/api/v1/fleets/${FLEET}/decision-outcomes`;
+
+    const server = Bun.serve({
+      unix: socketPath,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        paths.push(path);
+
+        if (path === "/api/v1/me") {
+          return Response.json(await api.me());
+        }
+
+        if (path === "/api/v1/fleets/example-fleet") {
+          return Response.json(
+            await api.fleet("example-fleet", request.signal),
+          );
+        }
+
+        if (path === outcomePath) {
+          return Response.json(await api.decisionOutcomes(FLEET));
+        }
+
+        return new Response(null, { status: 404 });
+      },
+    });
+
+    cleanup.push(() => server.stop(true));
+    await chmod(socketPath, 0o660);
+
+    const admiral = await serveAdmiral({
+      ...dispatchRaw,
+      enabled,
+      api: enabled ? dispatchRaw.api : undefined,
+      decisionOutcomeDms: true,
+      decisionRelay: { socketPath },
+    });
+
+    await until(() => paths.includes(outcomePath), 5000, "relay feed read");
+    expect(paths).toEqual(
+      enabled
+        ? ["/api/v1/me", outcomePath]
+        : ["/api/v1/fleets/example-fleet", "/api/v1/me", outcomePath],
+    );
+    const primaryPaths = admiral.http.requests.map(({ path }) => path);
+    expect(primaryPaths.some((path) => path.includes("/issues"))).toBe(enabled);
+    expect(
+      primaryPaths.some((path) => path.includes("decision-outcomes")),
+    ).toBe(false);
+    await admiral.stop();
+  });
+}
 
 test("runtime end to end: an offer in the command channel, an answer reply from the asked account, one assignment", async () => {
   const admiral = await serveAdmiral(
@@ -610,6 +733,166 @@ test("runtime end to end: an offer in the command channel, an answer reply from 
   await admiral.stop();
 }, 30_000);
 
+test("file-only monitoring does not send a dispatch field to Subspace", async () => {
+  const bodies: unknown[] = [];
+
+  const api = new SubspaceApi({
+    ...dispatchRaw.api,
+    env: { DISPATCH_TOKEN: TOKEN, DISPATCH_ACCESS: ACCESS },
+    fetch: ((_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+
+      return Promise.resolve(new Response(null, { status: 201 }));
+    }) as typeof fetch,
+  });
+
+  await api.createIdempotentIssue(
+    {
+      projectId: PROJECT,
+      parentId: "WEB-1",
+      idempotencyKey: "monitoring:example",
+      title: "Example production error",
+      summary: "Investigate the production error.",
+      description: "See the provider for details.",
+      readyForAgents: false,
+    },
+    new AbortController().signal,
+  );
+
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).not.toHaveProperty("readyForAgents");
+});
+
+test("a new monitored issue is offered and assigned by the existing rear admiral dispatcher", async () => {
+  const admiral = await serveAdmiral(
+    dispatchRaw,
+    (api, fake) => {
+      fake.setUser("example-captain-a", "example-captain-a");
+      api.add({
+        id: "WEB-1",
+        identifier: "WEB-1",
+        title: "Website production failures",
+        type: "tracker",
+      });
+      api.add({ id: "earlier", identifier: "WEB-2", readyForAgents: false });
+    },
+    async (http, directory) => {
+      const config = decodeConfig({
+        irc: [admiralIrc()],
+        agentDispatch: dispatchRaw,
+        incidentMonitoring: [
+          {
+            id: "website",
+            mode: "dispatch",
+            service: "website",
+            environment: "production",
+            source: {
+              type: "sentry",
+              organization: "example-org",
+              project: "website",
+              tokenEnv: "SENTRY_TOKEN",
+            },
+            subspace: {
+              api: dispatchRaw.api,
+              fleet: dispatchRaw.fleet,
+              projectId: PROJECT,
+              tracker: "WEB-1",
+            },
+          },
+        ],
+      });
+
+      const watch = config.incidentMonitoring?.[0];
+
+      if (!watch) {
+        throw new Error("Expected the watch configuration");
+      }
+
+      const monitor = await startIncidentMonitoring(watch, directory, silent, {
+        env: {
+          DISPATCH_TOKEN: TOKEN,
+          DISPATCH_ACCESS: ACCESS,
+          SENTRY_TOKEN: "synthetic-sentry-token",
+        },
+        fetch: ((input, init) => {
+          if (new URL(String(input)).hostname === "us.sentry.io") {
+            const time = new Date(Date.now() - 3000).toISOString();
+
+            return Promise.resolve(
+              Response.json([
+                {
+                  id: "1",
+                  shortId: "WEB-42",
+                  firstSeen: time,
+                  lastSeen: time,
+                  count: "10",
+                  level: "error",
+                },
+              ]),
+            );
+          }
+
+          return http.fetch(input, init);
+        }) as typeof fetch,
+      });
+
+      try {
+        await monitor.poll(new AbortController().signal);
+      } finally {
+        monitor.close();
+      }
+    },
+  );
+
+  const request = () =>
+    lineOf(admiral.fake.received("rear-admiral"), "PRIVMSG").find((message) =>
+      message.tags.get(dispatchTag)?.startsWith("offer,"),
+    );
+
+  await until(() => request() !== undefined, 10_000, "monitored issue offer");
+  const marker = parseDispatchMarker(request()?.tags.get(dispatchTag));
+  expect(marker).toMatchObject({ kind: "offer", issue: "PRJ-1" });
+
+  if (marker?.kind !== "offer") {
+    throw new Error("Expected a monitored issue offer");
+  }
+
+  const ledger = new DispatchLedger(
+    join(admiral.dataDirectory, "agent-dispatch.sqlite"),
+  );
+
+  try {
+    const messageId = () =>
+      ledger.tracked("monitoring-issue-1")?.offer?.messageID;
+
+    await until(
+      () => messageId() !== undefined,
+      5000,
+      "monitored issue receipt",
+    );
+    admiral.fake.say(
+      { nick: "example-captain-a", account: "example-captain-a" },
+      "#fleet-command",
+      "Accepting the monitored issue.",
+      {
+        [dispatchTag]: `accept,${marker.offerID}`,
+        "+draft/reply": messageId() ?? "",
+      },
+      "NOTICE",
+    );
+    await until(
+      () =>
+        admiral.api.issues.get("monitoring-issue-1")?.assigneeId === CAPTAIN_A,
+      5000,
+      "monitored issue assignment",
+    );
+    expect(admiral.api.edits).toHaveLength(1);
+    expect(admiral.api.issues.get("earlier")?.assigneeId).toBeNull();
+  } finally {
+    ledger.close();
+  }
+}, 25_000);
+
 /** A captain whose fleet configuration names the rear admiral. */
 function captainIrc(port: number, raw: Record<string, unknown> = {}) {
   return {
@@ -651,7 +934,7 @@ function captainIrc(port: number, raw: Record<string, unknown> = {}) {
   };
 }
 
-test("an authenticated capacity probe is passive and the resulting request opens a turn in the ship channel", async () => {
+test("a ship assignment opens one turn and posts a link to Fleet Audit", async () => {
   const fake = new FakeIrcServer({
     accounts: {
       "rear-admiral": "admiral-pass",
@@ -665,6 +948,7 @@ test("an authenticated capacity probe is passive and the resulting request opens
   cleanup.push(() => store.close());
   const command = "#fleet-command";
   const home = "#example-captain-a";
+  const audit = "#fleet-audit";
 
   const timing = {
     reconnectMinMs: 20,
@@ -678,6 +962,7 @@ test("an authenticated capacity probe is passive and the resulting request opens
       ...admiralIrc(fake.port),
       channels: [command, home],
       fleetPolicy: policy("rear_admiral", ["example-captain-a"]),
+      audit: { channel: audit },
     }),
     store,
     silent,
@@ -685,7 +970,9 @@ test("an authenticated capacity probe is passive and the resulting request opens
   );
 
   const captainShip = await IrcShip.create(
-    Schema.decodeUnknownSync(ircSchema)(captainIrc(fake.port)),
+    Schema.decodeUnknownSync(ircSchema)(
+      captainIrc(fake.port, { audit: { channel: audit } }),
+    ),
     store,
     silent,
     { env: { STARGATE_IRC_CAPTAIN: "captain-pass" }, timing },
@@ -719,6 +1006,7 @@ test("an authenticated capacity probe is passive and the resulting request opens
     command,
     () => true,
     silent,
+    admiralShip.audit?.recordLine.bind(admiralShip.audit),
   );
 
   const requests = new IrcAssignmentRequests(
@@ -734,8 +1022,8 @@ test("an authenticated capacity probe is passive and the resulting request opens
 
   await until(
     () =>
-      [admiral, captain].every(
-        ({ client }) => client.inChannel(command) && client.inChannel(home),
+      [admiral, captain].every(({ client }) =>
+        [command, home, audit].every((channel) => client.inChannel(channel)),
       ),
     5000,
     "officers joined",
@@ -774,11 +1062,28 @@ test("an authenticated capacity probe is passive and the resulting request opens
   expect(notice?.tags.get(assignmentCapacityTag)).toBeUndefined();
   expect(notice?.tags.get(dispatchTag)).toBe("assignment,EX-1");
   expect(notice?.params[1]).toContain("Reply in this thread");
+
+  const auditLines = () =>
+    lineOf(fake.received("rear-admiral"), "PRIVMSG").filter(
+      (line) => line.params[0] === audit,
+    );
+
+  await until(() => auditLines().length === 1, 5000, "assignment was audited");
+  const [receipt] = auditLines();
+  const text = receipt?.params[1] ?? "";
+  const prefix = `[dispatch] EX-1 was assigned and the captain was notified. subspace-irc:thread/${encodeURIComponent(home)}/`;
+  expect(text).toStartWith(prefix);
+  expect(text).not.toContain("@");
+  expect(receipt?.tags.has(dispatchTag)).toBe(false);
+  const original = text.slice(prefix.length);
+
+  expect(original).toMatch(/^[A-Za-z0-9_-]+$/);
   await until(
-    () => store.queueCounts(captain.key).queued === 1,
+    () => store.jobByEvent(captain.key, `${home}:${original}`) !== null,
     5000,
-    "assignment turn admitted",
+    "the audit link names the captain's assignment turn",
   );
+  expect(store.queueCounts(captain.key).queued).toBe(1);
 
   const threaded = fake.say(
     { nick: "rear-admiral", account: "rear-admiral" },
@@ -810,6 +1115,7 @@ test("an authenticated capacity probe is passive and the resulting request opens
     5000,
     "unconfirmed assignment was admitted",
   );
+  expect(auditLines()).toHaveLength(1);
 }, 15_000);
 
 test("rear admiral intake: an answer reaches the dispatcher only past the registration's account and channel rules", async () => {
@@ -951,7 +1257,7 @@ test("captain intake admits a marked outcome DM from the rear admiral in redirec
     ...raw,
     dmPolicy: "redirect",
     decisionOutcomeSender: "rear-admiral",
-    access: { ...raw.access, peerTurnsPerHour: 1 },
+    access: { ...raw.access, peerTurnsPerHour: 2 },
     fleetControl: { ...raw.fleetControl, results: true },
   });
 
@@ -989,7 +1295,25 @@ test("captain intake admits a marked outcome DM from the rear admiral in redirec
   const job = () => store.jobByEvent(captain.key, `rear-admiral:${id}`);
   await until(() => job() !== null, 5000, "decision outcome queued");
   expect(job()?.text).toContain("D-00042-NAV was accepted.");
-  expect(store.queueCounts(captain.key).queued).toBe(1);
+
+  const design = { ...marker, "+draft/fleet-decision-design": "NAV-DOC-2/7" };
+  const request = `${nick}: D-00043-NAV was rejected.`;
+  fake.say(peer, nick, request, design);
+
+  const requestId = fake.say(admiral, nick, request, design);
+
+  const requestJob = () =>
+    store.jobByEvent(captain.key, `rear-admiral:${requestId}`);
+
+  await until(
+    () => requestJob() !== null,
+    5000,
+    "design revision request queued",
+  );
+  expect(requestJob()?.text).toContain(
+    "Changes requested to NAV-DOC-2 revision 7.",
+  );
+  expect(store.queueCounts(captain.key).queued).toBe(2);
 });
 
 test("captain intake: only the rear admiral's request passes the peer limit and records an offer, in the command channel, as a turn without the title", async () => {
@@ -1425,7 +1749,12 @@ test("IRC answer intake: only an authenticated reply with an answer marker in th
 test("IRC decision outcome goes only to the captain's verified current nick", async () => {
   let messageId: string | undefined = "verified-msgid";
   let sameRecipient = true;
-  const messages: { target: string; text: string }[] = [];
+
+  const messages: {
+    target: string;
+    text: string;
+    tags: Record<string, string>;
+  }[] = [];
 
   const messenger = new IrcDispatchMessenger(
     {
@@ -1442,12 +1771,12 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
       },
       hasCap: (cap) => cap === "echo-message" || cap === "message-tags",
       budget: () => 400,
-      async publish(target, text, _tags, guard) {
+      async publish(target, text, tags, guard) {
         if (!guard?.()) {
           return;
         }
 
-        messages.push({ target, text });
+        messages.push({ target, text, tags: tags ?? {} });
 
         return messageId;
       },
@@ -1480,12 +1809,24 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
     {
       target: "Captain-A-Current",
       text: "Captain-A-Current: D-00042-NAV was rejected.",
+      tags: { "+draft/fleet-decision-outcome": "1" },
     },
   ]);
 
+  const design = { ...outcome, designDocument: "NAV-DOC-2", designRevision: 7 };
+  expect(await messenger.decisionOutcome(captain, design, signal)).toBe(true);
+  expect(messages[1]).toEqual({
+    target: "Captain-A-Current",
+    text: "Captain-A-Current: D-00042-NAV was rejected.",
+    tags: {
+      "+draft/fleet-decision-outcome": "1",
+      "+draft/fleet-decision-design": "NAV-DOC-2/7",
+    },
+  });
+
   sameRecipient = false;
-  expect(await messenger.decisionOutcome(captain, outcome, signal)).toBe(false);
-  expect(messages).toHaveLength(1);
+  expect(await messenger.decisionOutcome(captain, design, signal)).toBe(false);
+  expect(messages).toHaveLength(2);
 
   sameRecipient = true;
   messageId = undefined;

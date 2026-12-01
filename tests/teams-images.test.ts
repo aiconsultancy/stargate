@@ -8,6 +8,7 @@ import { crc32, deflateSync } from "node:zlib";
 import type { Attachment } from "../src/chat/attachments/attachments";
 import type { OutgoingActivity } from "../src/transports/teams/connector";
 import {
+  inlineScreenshot,
   inspectScreenshot,
   MAX_IMAGE_BYTES,
   screenshotActivity,
@@ -273,6 +274,16 @@ test("image upload rejects mismatched or unsupported bytes and fits large screen
   await expect(
     adapter.download(["attachment"], "conversation", signal()),
   ).rejects.toThrow("not supported");
+});
+
+test("screenshot previews respect a smaller share of the approval card budget", async () => {
+  const image = png(1024, 768, 14_000);
+  const standalone = await inlineScreenshot(file(image), signal());
+  const inCard = await inlineScreenshot(file(image), signal(), 6500);
+
+  expect(standalone.bytes).toEqual(image);
+  expect(inCard.bytes.length).toBeLessThanOrEqual(6500);
+  expect(inCard.contentType).toBe("image/jpeg");
 });
 
 test("link accepts only validated canonical local receipts and never fetches a URL", async () => {

@@ -36,9 +36,17 @@ import {
 import { decodeSettings } from "./settings-errors";
 import {
   absolutePath,
-  agentDispatchApiSchema,
+  agentDispatchConnections,
+  checkAgentDispatchConnections,
+  checkIncidentMonitoring,
+  dispatchCaptainAccounts,
+  dispatchPrimaryApi,
+  dispatchSeconds,
   dispatchTargetIssue,
   envName,
+  incidentMonitoringFields,
+  normalisedPath,
+  officerModelSchema,
   reservedAuthenticatedRequestHeaders,
   secureLocalOrHttpsURL,
   settingsCheck,
@@ -49,11 +57,14 @@ import {
   settingsStruct,
   settingsURL,
   settingsUUID,
+  teamsDesignReview,
 } from "./settings-schema";
 import { transcriptionSchema } from "../chat/transcription/config";
 import { waitingSchema } from "./waiting";
 
 import { type BackendConfig, backendSchema } from "../backends/config";
+
+export { dispatchPrimaryApi } from "./settings-schema";
 
 const userRule = Schema.Union([
   Schema.Literal("*"),
@@ -235,11 +246,6 @@ export type IrcConfig = typeof ircSchema.Type;
 
 export type EffectiveIrcConfig = ReturnType<typeof effectiveIrcConfig>;
 
-const dispatchSeconds = (minimum: number, maximum: number) =>
-  Schema.Finite.check(Schema.isInt())
-    .check(Schema.isGreaterThanOrEqualTo(minimum))
-    .check(Schema.isLessThanOrEqualTo(maximum));
-
 export const agentDispatchDefaults = {
   pollIntervalSeconds: 120,
   answerTimeoutSeconds: 300,
@@ -253,7 +259,7 @@ export const agentDispatchSchema = settingsStruct({
   fleet: Schema.String.check(
     settingsPattern(/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/),
   ),
-  api: agentDispatchApiSchema,
+  ...agentDispatchConnections,
   readyOffers: Schema.optional(Schema.Boolean),
   messaging: settingsStruct({
     /** IRC is the only messaging system today. */
@@ -276,13 +282,7 @@ export const agentDispatchSchema = settingsStruct({
       }),
     ),
   ),
-  /** Send resolved decision notices to the recording captain by IRC DM. */
-  decisionOutcomeDms: Schema.optional(Schema.Boolean),
-  /** Subspace agent name to chat account; an unlisted name is its own account. */
-  captainAccounts: settingsRecord(
-    Schema.String.check(settingsPattern(/^[A-Za-z0-9-]{1,64}$/)),
-    ircAccount,
-  ).pipe(settingsDefault({})),
+  captainAccounts: dispatchCaptainAccounts(ircAccount),
   pollIntervalSeconds: dispatchSeconds(30, 3600).pipe(
     settingsDefault(agentDispatchDefaults.pollIntervalSeconds),
   ),
@@ -293,7 +293,7 @@ export const agentDispatchSchema = settingsStruct({
   retryLadderSeconds: Schema.mutable(Schema.Array(dispatchSeconds(60, 604_800)))
     .check(Schema.isMaxLength(10))
     .pipe(settingsDefault([...agentDispatchDefaults.retryLadderSeconds])),
-});
+}).check(checkAgentDispatchConnections);
 
 export type AgentDispatchConfig = typeof agentDispatchSchema.Type;
 
@@ -338,12 +338,6 @@ export function agentDispatchTarget(
 
   return { registration, channel: joined };
 }
-
-const normalisedPath = absolutePath.check(
-  settingsRefine((path) => resolve(path) === path, {
-    message: "An absolute normalised path is required",
-  }),
-);
 
 const subspaceLine = (maximum: number) =>
   Schema.Trim.check(Schema.isMinCodePoints(1))
@@ -606,6 +600,8 @@ function subspaceAgentsIssues(
 
 /** Bot Framework transport: exact sender IDs, no credential values in config. */
 export const teamsSchema = settingsStruct({
+  designReviews: Schema.optional(teamsDesignReview.schema),
+  followUpTimers: Schema.optional(Schema.Boolean),
   livePresence: Schema.optional(Schema.Boolean),
   incomingImages: Schema.optional(Schema.Boolean),
   attachmentFileHosts: Schema.optional(
@@ -627,6 +623,7 @@ export const teamsSchema = settingsStruct({
   tenantId: settingsUUID,
   socketPath: absolutePath,
   access: settingsStruct({
+    allowInstalledConversations: Schema.optional(Schema.Boolean),
     allowUnmentionedConversations: Schema.optional(Schema.Boolean),
     users: Schema.mutable(Schema.Array(settingsUUID)).check(
       Schema.isMinLength(1),
@@ -650,6 +647,7 @@ export const teamsSchema = settingsStruct({
     ).pipe(settingsDefault([])),
   }),
   backend: backendSchema,
+  officerModel: Schema.optional(officerModelSchema),
   fleetPolicy: Schema.optional(fleetPolicySchema),
   approvalUsers: Schema.mutable(Schema.Array(settingsUUID)).pipe(
     settingsDefault([]),
@@ -672,6 +670,8 @@ export const teamsSchema = settingsStruct({
     .pipe(settingsDefault(1_800_000)),
 }).check(
   settingsCheck((value, context) => {
+    teamsDesignReview.check(value, context);
+
     if (
       value.approvalUsers.some((user) => !value.access.users.includes(user))
     ) {
@@ -681,10 +681,16 @@ export const teamsSchema = settingsStruct({
       });
     }
 
-    if (value.approvalUsers.length > 0 && value.backend.type !== "opencode") {
+    if (
+      (value.approvalUsers.length > 0 && value.backend.type !== "opencode") ||
+      (value.followUpTimers &&
+        (value.backend.type !== "opencode" || !value.backend.sessionID))
+    ) {
       context.addIssue({
         code: "custom",
-        message: "Teams approvals require OpenCode",
+        message: value.followUpTimers
+          ? "Teams follow-up timers require a pinned OpenCode session"
+          : "Teams approvals require OpenCode",
       });
     }
   }),
@@ -760,6 +766,7 @@ const configFields = settingsStruct({
   usageGuard: Schema.optional(usageGuardSchema),
   /** Rear admiral agent dispatch from Subspace issues; off by default. */
   agentDispatch: Schema.optional(agentDispatchSchema),
+  ...incidentMonitoringFields,
   /** Officers' Subspace API keys and signing proxy; absent by default. */
   subspaceAgents: Schema.optional(subspaceAgentsSection),
 });
@@ -778,6 +785,7 @@ const configCheck = (liveNotificationPolicy = false) =>
         notify,
         api,
         agentDispatch,
+        incidentMonitoring,
         subspaceAgents,
       },
       context,
@@ -786,7 +794,7 @@ const configCheck = (liveNotificationPolicy = false) =>
       if (agentDispatchActive(agentDispatch)) {
         const issue = dispatchTargetIssue(
           agentDispatchTarget(agentDispatch, irc),
-          agentDispatch.api,
+          dispatchPrimaryApi(agentDispatch),
           subspaceAgents?.officers ?? [],
         );
 
@@ -794,6 +802,8 @@ const configCheck = (liveNotificationPolicy = false) =>
           context.addIssue(issue);
         }
       }
+
+      checkIncidentMonitoring(incidentMonitoring, agentDispatch, context);
 
       if (subspaceAgents?.enabled) {
         for (const [path, message] of subspaceAgentsIssues(subspaceAgents, [
