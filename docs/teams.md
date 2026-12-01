@@ -310,25 +310,24 @@ A rear admiral registration can opt in to `designReviews` with `fleetId`,
 chat that the gateway has already learned from an authenticated member. The
 optional `previewHost` limits clickable mock-up links to one HTTPS host.
 
-Set `designReviews.approvalCards` to `true` to publish a Teams Adaptive Card
-after the screenshots arrive. The card identifies the exact revision and
-offers **Approve** and **Request changes**. Request changes requires written
-feedback. The installed bot checks the authenticated Teams user's authority
-and records the action through the protected relay. The versioned text command
-in the opening message is available if a client cannot use the card.
+Set `designReviews.approvalCards` to `true` to publish one Teams Adaptive Card.
+It contains the exact revision, screenshot previews and the mock-up link when
+the relay supplies an allowed URL. **Approve** can be used immediately.
+**Request changes** reveals a field for the required feedback. Open the issue
+for the original screenshots when you need more detail.
 
 The protected relay supplies explicit design review requests and the current
-revision's issue screenshots. Stargate posts the decision reference and design
-revision with the evidence. A permitted human can reply to the opening message
-or the confirmed card with `Approve` or `Request changes: <notes>`. Stargate binds the incoming reply to the
-stored outbound message, the authorised human and the original decision version.
-The relay authenticates to the tracker, which records the outcome and the
-original Teams reply ID. The opening message includes versioned commands for
-clients that omit reply metadata or cannot use the card.
+revision's issue screenshots. With approval cards off, Stargate posts the
+screenshots as messages and includes text instructions. A permitted human can
+reply to the confirmed card or the opening screenshot message with `Approve`
+or `Request changes: <notes>`. Use `Approve <decision> v<version>` or
+`Request changes <decision> v<version>: <notes>` if the client drops the reply
+link. The relay authenticates to the tracker, which records the outcome and
+the original Teams reply ID. If Teams cannot verify the card's message, open
+the decision in the tracker to respond.
 
 A moved decision, stale version or answer from another chat cannot resolve the
 proposal. Open the decision in your tracker if the Teams request is more than
-seven days old. Send a new reply after all screenshots arrive. The gateway discards
-redeliveries of early replies and checks the sender's current authority before
-retrying a saved reply. It resumes a definite refusal at the failed screenshot.
-An uncertain delivery is held for operator inspection.
+seven days old. The gateway discards redeliveries of early replies and checks
+the sender's current authority before retrying a saved reply. A definite refusal
+can be retried. The gateway holds uncertain deliveries to prevent duplicates.

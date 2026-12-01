@@ -11,6 +11,9 @@
 
 ### Changes
 
+- Teams design approval cards include screenshot previews and the mock-up
+  link in one message. The feedback field opens when requesting changes.
+
 - Fleet Audit links to confirmed ship-channel assignment requests from the
   rear admiral. The audit entry carries no captain mention.
 

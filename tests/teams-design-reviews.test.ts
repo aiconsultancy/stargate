@@ -4,6 +4,10 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { expect, test } from "bun:test";
 import {
+  approvalCard,
+  screenshotByteBudget,
+} from "../src/transports/teams/design-approval-card";
+import {
   designAnswer,
   referencedDesignAnswer,
   TeamsDesignReviews,
@@ -363,7 +367,6 @@ test("the Teams registration consumes stale commands and retries only current hu
       fleetId: decision.projectId,
       conversation: conversation.id,
       relaySocket: socket,
-      approvalCards: true,
     };
     config.socketPath = join(
       realpathSync(dirname(config.socketPath)),
@@ -467,6 +470,7 @@ test("the Teams registration consumes stale commands and retries only current hu
     expect(submitted).toEqual([...revokedReplies, HUMAN]);
 
     config.fleetPolicy = { ...policy, humanAccounts: [HUMAN] };
+    config.designReviews = { ...config.designReviews, approvalCards: true };
     await fixture.reopen();
     relayAvailable = true;
     await fixture.registration.start(() => true);
@@ -527,8 +531,8 @@ test("the Teams registration consumes stale commands and retries only current hu
   }
 });
 
-test.each(["delivered", "refused", "unconfirmed"] as const)(
-  "keeps design replies safe when the card is %s",
+test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
+  "keeps design replies safe for %s card delivery",
   async (delivery) => {
     const directory = mkdtempSync(join(homedir(), ".teams-design-card-"));
     const socket = join(directory, "relay");
@@ -580,11 +584,19 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
         () => now,
       );
 
+      if (delivery === "legacy") {
+        const previous = new TeamsDesignReviews(db, options, () => now);
+        let screenshots = 0;
+        await previous.poll(async () => `screenshot-${++screenshots}`, signal);
+        expect(screenshots).toBe(2);
+      }
+
       const messages: OutgoingActivity[] = [];
+      let earlyText: ReturnType<TeamsDesignReviews["answer"]> | undefined;
 
       const earlyClick = (reviewToken: string) =>
         ({
-          ...activity({ id: "early-click", conversation, replyToId: "post-3" }),
+          ...activity({ id: "early-click", conversation, replyToId: "card" }),
           type: "invoke",
           name: "adaptiveCard/action",
           value: {
@@ -600,11 +612,11 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
       await design.poll(async (outgoing) => {
         messages.push(outgoing);
 
-        if (messages.length === 3) {
+        if (messages.length === 1) {
           const card = outgoing.attachments?.[0];
 
           if (card?.contentType !== "application/vnd.microsoft.card.adaptive") {
-            throw new Error("Expected card after screenshots");
+            throw new Error("Expected a design approval card");
           }
 
           const actions = card.content["actions"] as {
@@ -620,42 +632,72 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
           expect(
             await design.answerCard(earlyClick(token), HUMAN, signal),
           ).toBe("waiting");
+
+          if (delivery === "delivered") {
+            earlyText = design.answer(
+              activity({
+                id: "early-text",
+                conversation,
+                replyToId: "card",
+                text: "Approve",
+              }),
+              HUMAN,
+              signal,
+            );
+          }
+
           now += 1000;
 
-          if (delivery !== "delivered") {
+          if (delivery === "refused" || delivery === "unconfirmed") {
             return delivery === "refused" ? null : undefined;
           }
         }
 
-        return `post-${messages.length}`;
+        return "card";
       }, signal);
 
       expect(
         messages.map((message) => message.attachments?.[0]?.contentType),
-      ).toEqual([
-        "image/png",
-        "image/png",
-        "application/vnd.microsoft.card.adaptive",
-      ]);
+      ).toEqual(["application/vnd.microsoft.card.adaptive"]);
+
+      if (delivery === "delivered") {
+        expect(await earlyText).toBe("waiting");
+        expect(received).toEqual([]);
+      }
 
       if (delivery === "refused") {
-        const restarted = new TeamsDesignReviews(db, options, () => now);
-        await restarted.poll(() => {
-          throw new Error("The screenshots were already delivered");
-        }, signal);
+        const restarted = new TeamsDesignReviews(
+          db,
+          { ...options, approvalCards: true },
+          () => now,
+        );
 
         const reply = activity({
           id: "text-fallback",
           conversation,
-          replyToId: "post-1",
-          text: "Approve",
+          text: "Approve D-00042-ABC v6",
           timestamp: new Date(now).toISOString(),
         });
 
-        expect(await restarted.answer(reply, HUMAN, signal)).toBe("recorded");
+        expect(await restarted.answer(reply, HUMAN, signal)).toBe("waiting");
+        expect(received).toEqual([]);
+        const retried: OutgoingActivity[] = [];
+        await restarted.poll(async (outgoing) => {
+          retried.push(outgoing);
+
+          return "card";
+        }, signal);
+        expect(retried).toEqual(messages);
+        expect(
+          await restarted.answer(
+            { ...reply, id: "text-fallback-after-retry" },
+            HUMAN,
+            signal,
+          ),
+        ).toBe("recorded");
         expect(received).toEqual([
           expect.objectContaining({
-            requestMessageId: "post-1",
+            requestMessageId: "card",
             optionId: "approve-design",
           }),
         ]);
@@ -663,7 +705,7 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
         return;
       }
 
-      const attachment = messages[2]?.attachments?.[0];
+      const attachment = messages[0]?.attachments?.[0];
 
       if (
         attachment?.contentType !== "application/vnd.microsoft.card.adaptive"
@@ -673,7 +715,8 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
 
       const actions = attachment.content["actions"] as {
         data: { reviewToken: string };
-        verb: string;
+        type: string;
+        card?: { body: unknown[]; actions: unknown[] };
       }[];
 
       const token = actions[0]?.data.reviewToken;
@@ -698,13 +741,25 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
         expect(sends).toBe(0);
 
         const click = earlyClick(token);
+
+        const earlyReply = activity({
+          id: "before-card-receipt",
+          conversation,
+          replyToId: "card",
+          text: "Approve",
+        });
+
+        expect(await restarted.answer(earlyReply, HUMAN, signal)).toBe(
+          "waiting",
+        );
+        expect(received).toEqual([]);
         expect(
           await restarted.answerCard(
             { ...click, replyToId: undefined },
             HUMAN,
             signal,
           ),
-        ).toBe("useText");
+        ).toBe("useTracker");
         expect(await restarted.answerCard(click, HUMAN, signal)).toBe(
           "recorded",
         );
@@ -712,7 +767,7 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
         const textReply = activity({
           id: "text-to-card",
           conversation,
-          replyToId: "post-3",
+          replyToId: "card",
           text: "Approve",
           timestamp: new Date(now).toISOString(),
         });
@@ -722,11 +777,11 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
         );
         expect(received).toEqual([
           expect.objectContaining({
-            requestMessageId: "post-1",
+            requestMessageId: "card",
             replyMessageId: "early-click",
           }),
           expect.objectContaining({
-            requestMessageId: "post-1",
+            requestMessageId: "card",
             replyMessageId: "text-to-card",
           }),
         ]);
@@ -734,14 +789,56 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
         return;
       }
 
-      expect(actions.map((action) => action.verb)).toEqual([
-        "approveDesign",
-        "requestDesignChanges",
+      expect(actions.map((action) => action.type)).toEqual([
+        "Action.Execute",
+        "Action.ShowCard",
       ]);
+      expect(actions[0]).toMatchObject({
+        verb: "approveDesign",
+        associatedInputs: "none",
+      });
+      expect(actions[1]?.card).toMatchObject({
+        body: [
+          expect.objectContaining({
+            type: "Input.Text",
+            id: "revisionNotes",
+            isRequired: true,
+          }),
+        ],
+        actions: [
+          expect.objectContaining({
+            verb: "requestDesignChanges",
+            associatedInputs: "auto",
+            data: { reviewToken: token },
+          }),
+        ],
+      });
+
+      const body = attachment.content["body"] as {
+        type: string;
+        url?: string;
+        text?: string;
+      }[];
+
+      expect(body.some((element) => element.type === "Input.Text")).toBe(false);
+      expect(
+        body.some((element) =>
+          element.text?.includes("Approve D-00042-ABC v6"),
+        ),
+      ).toBe(true);
+      expect(
+        body
+          .filter((element) => element.type === "Image")
+          .map((image) => image.url),
+      ).toEqual(
+        delivery === "legacy"
+          ? []
+          : Array(2).fill(`data:image/png;base64,${screenshot.base64}`),
+      );
       expect(JSON.stringify(attachment.content)).toContain(decision.previewUrl);
 
       const invoke = {
-        ...activity({ id: "human-invoke", conversation, replyToId: "post-3" }),
+        ...activity({ id: "human-invoke", conversation, replyToId: "card" }),
         type: "invoke",
         name: "adaptiveCard/action",
         value: {
@@ -794,7 +891,7 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
       expect(received).toEqual([
         expect.objectContaining({
           approverObjectId: HUMAN,
-          requestMessageId: "post-1",
+          requestMessageId: delivery === "legacy" ? "screenshot-1" : "card",
           replyMessageId: "human-invoke",
           decisionVersion: 6,
           designRevision: 4,
@@ -809,3 +906,25 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
     }
   },
 );
+
+test("the card reserves space for the actual mock-up URL and four encoded screenshots", () => {
+  const review = {
+    ...decision,
+    issue: "設計".repeat(100),
+    document: "📐".repeat(200),
+    previewUrl: `https://preview.example.com/${"📐".repeat(2000)}`,
+  };
+
+  const budget = screenshotByteBudget(review, "preview.example.com", 4);
+  expect(budget).toBeGreaterThan(0);
+  const source = `data:image/jpeg;base64,${Buffer.alloc(budget).toString("base64")}`;
+
+  const card = approvalCard(
+    review,
+    decision.decisionId,
+    "preview.example.com",
+    [source, source, source, source],
+  );
+
+  expect(JSON.stringify(card).length * 2).toBeLessThan(80_000);
+});

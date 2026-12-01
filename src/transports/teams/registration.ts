@@ -545,6 +545,8 @@ export class TeamsRegistration {
         "Teams is still confirming delivery. Wait a moment and try again.",
       useText:
         "Use the versioned Approve or Request changes command shown with the screenshots.",
+      useTracker:
+        "Teams could not verify this card's message. Open the decision in your tracker to respond.",
       notesRequired:
         "Enter feedback of up to 2,000 characters, then select Request changes.",
       duplicate:
@@ -583,7 +585,7 @@ export class TeamsRegistration {
         stale:
           "I couldn't match this reply to a current review. Open the decision in Subspace and check the current revision.",
         waiting:
-          "This request hasn't finished posting its screenshots. Send a new reply once they all arrive, or open the decision in Subspace.",
+          "Teams has not confirmed this request yet. Try again once it arrives, or open the decision in Subspace.",
         failed:
           "I couldn't confirm this reply was recorded. Check the decision in Subspace.",
       };
