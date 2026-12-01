@@ -52,6 +52,17 @@ export function settingsStruct<const F extends Schema.Struct.Fields>(
   return Schema.flip(Schema.flip(shape.check(exact)).check(exact));
 }
 
+/** Display metadata for a harness whose model is configured outside Stargate. */
+export const officerModelSchema = settingsStruct({
+  model: Schema.String.check(
+    Schema.isMinCodePoints(1),
+    Schema.isMaxCodePoints(200),
+  ),
+  reasoningEffort: Schema.optional(
+    Schema.String.check(Schema.isMinCodePoints(1), Schema.isMaxCodePoints(64)),
+  ),
+});
+
 /** Zod records skip only the outer enumerable __proto__ entry, before checking
  * its key or value. Preserve all other keys and unknown nested values.
  */

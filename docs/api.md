@@ -277,7 +277,7 @@ when it is on a separate device.
 Officer summaries in the fleet overview and ship detail include the
 configured `model` and, when available, `reasoningEffort`. For harnesses that
 configure the model outside Stargate, IRC and Teams registrations can supply
-`fleetPolicy.officerModel` as display metadata.
+`officerModel` as display metadata independent of fleet operating policy.
 
 `GET /api/v1/fleet` gives the overview and enrichment a shared deadline that
 ends one second before the HTTP request deadline (19 seconds by default). If

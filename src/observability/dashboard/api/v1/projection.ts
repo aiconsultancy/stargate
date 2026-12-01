@@ -340,7 +340,7 @@ function officerModel(registration: Registration) {
   const profile =
     registration.kind === "slack"
       ? undefined
-      : registration.config.fleetPolicy?.officerModel;
+      : registration.config.officerModel;
 
   let id;
 

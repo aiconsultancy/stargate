@@ -46,6 +46,7 @@ import {
   envName,
   incidentMonitoringFields,
   normalisedPath,
+  officerModelSchema,
   reservedAuthenticatedRequestHeaders,
   secureLocalOrHttpsURL,
   settingsCheck,
@@ -646,6 +647,7 @@ export const teamsSchema = settingsStruct({
     ).pipe(settingsDefault([])),
   }),
   backend: backendSchema,
+  officerModel: Schema.optional(officerModelSchema),
   fleetPolicy: Schema.optional(fleetPolicySchema),
   approvalUsers: Schema.mutable(Schema.Array(settingsUUID)).pipe(
     settingsDefault([]),

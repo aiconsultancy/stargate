@@ -185,15 +185,9 @@ function fixture(
           directory: "/other",
           url: "https://remote.example.test",
         },
-        fleetPolicy: {
-          role: "captain",
-          humanAccounts: ["operator"],
-          assignedCheckout: "/other",
-          capabilities: ["read_code"],
-          officerModel: {
-            model: "example/review-model",
-            reasoningEffort: "high",
-          },
+        officerModel: {
+          model: "example/review-model",
+          reasoningEffort: "high",
         },
         crew: [
           {
@@ -567,7 +561,7 @@ async function nextEvent(
 }
 
 describe("Fleet API projection", () => {
-  test("reports an OpenCode officer's configured model and reasoning level", async () => {
+  test("reports OpenCode model and reasoning metadata without a fleet policy", async () => {
     const f = fixture();
 
     expect((await f.source.ship("other", signal))?.captain).toMatchObject({
