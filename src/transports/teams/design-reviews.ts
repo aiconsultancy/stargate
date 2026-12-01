@@ -54,7 +54,11 @@ const evidenceSchema = Schema.Struct({
 
 type Review = typeof reviewSchema.Type;
 
-type Prompt = { message: string | null; completedAt: number | null } & Pick<
+type Prompt = {
+  message: string;
+  sentAt: number;
+  completedAt: number | null;
+} & Pick<
   Review,
   | "projectId"
   | "decisionId"
@@ -458,21 +462,19 @@ export class TeamsDesignReviews {
       return;
     }
 
-    const since = this.clock() - sevenDaysMs;
-
-    const select = `SELECT projectId, decisionId, decisionVersion, documentId, designRevision, message, completedAt
-      FROM design_review_prompts WHERE conversation=? AND sentAt>=?`;
+    const select = `SELECT projectId, decisionId, decisionVersion, documentId, designRevision, message, sentAt, completedAt
+      FROM design_review_prompts WHERE conversation=? AND message IS NOT NULL`;
 
     const prompt = referenced
       ? this.db
-          .query<Prompt, [string, number, string, number]>(
+          .query<Prompt, [string, string, number]>(
             `${select} AND identifier=? AND decisionVersion=?`,
           )
-          .get(conversation, since, referenced.identifier, referenced.version)
+          .get(conversation, referenced.identifier, referenced.version)
       : activity.replyToId
         ? this.db
-            .query<Prompt, [string, number, string]>(`${select} AND message=?`)
-            .get(conversation, since, activity.replyToId)
+            .query<Prompt, [string, string]>(`${select} AND message=?`)
+            .get(conversation, activity.replyToId)
         : null;
 
     if (!prompt) {
@@ -481,26 +483,33 @@ export class TeamsDesignReviews {
       }
 
       // Teams can deliver the first post before returning its message ID.
+      const { id, replyToId } = activity;
       const receipt = this.initialReceipt;
 
-      if (
-        activity.replyToId &&
-        receipt &&
-        (await receipt) === activity.replyToId
-      ) {
-        return this.dismissReply(activity.id, user, "waiting");
+      if (replyToId && receipt) {
+        // Keep the rejection on late receipt without holding up unrelated intake.
+        const early = receipt.then((message) =>
+          message === replyToId
+            ? this.dismissReply(id, user, "waiting")
+            : undefined,
+        );
+
+        return Promise.race([early, delay(250, undefined, { signal })]);
       }
 
       return;
     }
 
-    const { message, completedAt, ...target } = prompt;
+    const { message, sentAt, completedAt, ...target } = prompt;
+    const observedAt = this.clock();
 
-    if (!completedAt || !message) {
-      return this.dismissReply(activity.id, user, "waiting");
+    if (sentAt < observedAt - sevenDaysMs) {
+      return this.dismissReply(activity.id, user, "stale");
     }
 
-    const observedAt = this.clock();
+    if (!completedAt) {
+      return this.dismissReply(activity.id, user, "waiting");
+    }
 
     const timestamp = activity.timestamp
       ? Date.parse(activity.timestamp)

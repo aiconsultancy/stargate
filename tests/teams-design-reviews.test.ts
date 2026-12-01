@@ -188,6 +188,10 @@ test.each(["definite", "uncertain"] as const)(
               signal,
             ),
           );
+
+          if (failure === "definite") {
+            await Bun.sleep(300);
+          }
         }
 
         if (sent.length === 2) {
@@ -204,7 +208,7 @@ test.each(["definite", "uncertain"] as const)(
       await design.poll(send, signal);
 
       expect(await Promise.all(beforeReceiptOutcomes)).toEqual([
-        "waiting",
+        failure === "definite" ? undefined : "waiting",
         undefined,
       ]);
       expect(await design.answer(answer, HUMAN, signal)).toBe("waiting");
@@ -265,6 +269,13 @@ test.each(["definite", "uncertain"] as const)(
       ]);
 
       now += 7 * 86_400_000;
+      expect(
+        await design.answer(
+          { ...answer, id: "expired-direct-reply" },
+          HUMAN,
+          signal,
+        ),
+      ).toBe("stale");
       expect(
         await design.answer(
           {
