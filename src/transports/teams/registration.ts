@@ -86,12 +86,17 @@ function conversationAccess(
     : undefined;
 }
 
+function hasHumanAuthority(config: TeamsConfig, user: string) {
+  return (
+    !config.fleetPolicy || fleetAuthority(config.fleetPolicy, user) === "human"
+  );
+}
+
 function allowedHuman(config: TeamsConfig, activity: TeamsActivity) {
   const user = activity.from.aadObjectId?.toLowerCase();
 
   return user &&
-    (!config.fleetPolicy ||
-      fleetAuthority(config.fleetPolicy, user) === "human") &&
+    hasHumanAuthority(config, user) &&
     activityTenantMatches(activity, config.tenantId) &&
     activity.recipient.id.toLowerCase() ===
       `28:${config.botClientId.toLowerCase()}` &&
@@ -935,7 +940,7 @@ export class TeamsRegistration {
 
         return open() && group !== null && allowed(group.user);
       },
-      allowed,
+      (user) => hasHumanAuthority(this.config, user) && allowed(user),
       async (activity) => {
         const group = reviews.group();
 

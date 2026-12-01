@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { expect, test } from "bun:test";
 import {
   designAnswer,
@@ -12,7 +12,32 @@ import {
   ConnectorError,
   type OutgoingActivity,
 } from "../src/transports/teams/connector";
-import { activity, HUMAN, TENANT_ID } from "./teams-support";
+import {
+  activity,
+  APP_ID,
+  HUMAN,
+  OTHER_HUMAN,
+  registrationFixture,
+  TENANT_ID,
+} from "./teams-support";
+
+const decision = {
+  projectId: "00000000-0000-4000-8000-000000000001",
+  decisionId: "00000000-0000-4000-8000-000000000002",
+  documentId: "00000000-0000-4000-8000-000000000003",
+  decisionVersion: 6,
+  designRevision: 4,
+  identifier: "D-00042-ABC",
+  issue: "ABC-17",
+  document: "ABC-DOC-8",
+  previewUrl: "https://preview.example.com/fixture",
+};
+
+const screenshot = {
+  mime: "image/png",
+  base64:
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOY0BQAAAMIAWO04Bz3AAAAAElFTkSuQmCC",
+};
 
 test("reads only an explicit approval or a request with revision notes", () => {
   expect(designAnswer(" Approve  ")).toEqual({
@@ -61,24 +86,6 @@ test.each(["definite", "uncertain"] as const)(
     const directory = mkdtempSync(join(homedir(), ".teams-design-test-"));
     const socket = join(directory, "relay");
     const db = new Database(":memory:");
-
-    const decision = {
-      projectId: "00000000-0000-4000-8000-000000000001",
-      decisionId: "00000000-0000-4000-8000-000000000002",
-      documentId: "00000000-0000-4000-8000-000000000003",
-      decisionVersion: 6,
-      designRevision: 4,
-      identifier: "D-00042-ABC",
-      issue: "ABC-17",
-      document: "ABC-DOC-8",
-      previewUrl: "https://preview.example.com/fixture",
-    };
-
-    const screenshot = {
-      mime: "image/png",
-      base64:
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOY0BQAAAMIAWO04Bz3AAAAAElFTkSuQmCC",
-    };
 
     const received: unknown[] = [];
 
@@ -161,7 +168,7 @@ test.each(["definite", "uncertain"] as const)(
       const answer = activity({
         id: "human-reply",
         replyToId: "post-1",
-        timestamp: new Date(now).toISOString(),
+        timestamp: new Date(now + 20_000).toISOString(),
         text: "Approve",
         conversation: {
           id: conversation,
@@ -173,14 +180,24 @@ test.each(["definite", "uncertain"] as const)(
       await design.poll(send, signal);
 
       expect(await design.answer(answer, HUMAN, signal)).toBe("waiting");
+      expect(await design.answer(answer, HUMAN, signal)).toBe("duplicate");
       expect(received).toHaveLength(0);
 
-      now += 30_001;
+      now += 20_000;
+
+      const skewed = {
+        ...answer,
+        id: "skewed-clock-reply",
+        timestamp: new Date(now + 20_000).toISOString(),
+      };
+
+      expect(await design.answer(skewed, HUMAN, signal)).toBe("waiting");
+      now += 10_001;
       await design.poll(send, signal);
 
       if (failure === "uncertain") {
         expect(sent).toHaveLength(2);
-        expect(await design.answer(answer, HUMAN, signal)).toBe("waiting");
+        expect(await design.answer(answer, HUMAN, signal)).toBe("duplicate");
         expect(received).toHaveLength(0);
 
         return;
@@ -189,7 +206,10 @@ test.each(["definite", "uncertain"] as const)(
       expect(sent).toHaveLength(3);
       expect(sent[0]?.text).toContain("preview.example.com/fixture");
       expect(sent[2]?.replyToId).toBe("post-1");
-      expect(await design.answer(answer, HUMAN, signal)).toBe("stale");
+      expect(
+        await design.answer({ ...answer, id: "stale-reply" }, HUMAN, signal),
+      ).toBe("stale");
+      expect(await design.answer(skewed, HUMAN, signal)).toBe("duplicate");
       expect(received).toHaveLength(0);
       now += 1000;
 
@@ -212,6 +232,19 @@ test.each(["definite", "uncertain"] as const)(
           optionId: "approve-design",
         }),
       ]);
+
+      now += 7 * 86_400_000;
+      expect(
+        await design.answer(
+          {
+            ...answer,
+            id: "expired-version",
+            text: `Request changes ${decision.identifier} v6: Show error state.`,
+          },
+          HUMAN,
+          signal,
+        ),
+      ).toBe("stale");
     } finally {
       await relay.stop(true);
       db.close();
@@ -219,3 +252,147 @@ test.each(["definite", "uncertain"] as const)(
     }
   },
 );
+
+test("the Teams registration consumes stale commands and retries only current humans after restart", async () => {
+  const directory = mkdtempSync(join(homedir(), ".teams-design-test-"));
+  const socket = join(directory, "relay");
+  const fixture = registrationFixture({ fleet: true });
+  const { config } = fixture;
+
+  const conversation = {
+    id: "allowed-channel",
+    conversationType: "groupChat",
+    tenantId: TENANT_ID,
+  } as const;
+
+  const submitted: string[] = [];
+  let relayAvailable = false;
+  const retried = Promise.withResolvers<void>();
+
+  const relay = Bun.serve({
+    unix: socket,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+
+      if (path.endsWith("/teams-design-requests")) {
+        return Response.json({ items: [decision] });
+      }
+
+      if (path.endsWith("/evidence")) {
+        return Response.json({ screenshots: [screenshot] });
+      }
+
+      const payload = (await request.json()) as { approverObjectId: string };
+      submitted.push(payload.approverObjectId);
+
+      if (!relayAvailable) {
+        return new Response(null, { status: 503 });
+      }
+
+      if (payload.approverObjectId === HUMAN) {
+        retried.resolve();
+      }
+
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  try {
+    chmodSync(socket, 0o660);
+    const policy = config.fleetPolicy;
+    expect(policy).toBeDefined();
+
+    if (!policy) {
+      throw new Error("Missing fixture fleet policy");
+    }
+
+    config.fleetPolicy = { ...policy, humanAccounts: [HUMAN, OTHER_HUMAN] };
+    config.designReviews = {
+      fleetId: decision.projectId,
+      conversation: conversation.id,
+      relaySocket: socket,
+    };
+    config.socketPath = join(
+      realpathSync(dirname(config.socketPath)),
+      basename(config.socketPath),
+    );
+    await fixture.reopen();
+
+    const group = activity({
+      conversation,
+      entities: [{ type: "mention", mentioned: { id: `28:${APP_ID}` } }],
+    });
+
+    expect(await fixture.registration.accept(group)).toBe(true);
+
+    const stale = {
+      ...group,
+      id: "missing-version",
+      text: `Request changes ${decision.identifier} v5: Show error state.`,
+    };
+
+    expect(await fixture.registration.accept(stale)).toBe(true);
+    expect(
+      fixture.store.jobByEvent(
+        fixture.registration.key,
+        `${conversation.id}:${stale.id}`,
+      ),
+    ).toBeFalsy();
+    expect(
+      fixture.sent.some(({ activity }) =>
+        activity.text?.includes("design request has changed"),
+      ),
+    ).toBe(true);
+
+    await fixture.registration.start(() => true);
+
+    for (
+      let attempt = 0;
+      attempt < 100 &&
+      !fixture.sent.some(({ activity }) =>
+        activity.text?.includes("version 6"),
+      );
+      attempt++
+    ) {
+      await Bun.sleep(10);
+    }
+
+    expect(
+      fixture.sent.some(({ activity }) => activity.text?.includes("version 6")),
+    ).toBe(true);
+
+    const reply = {
+      ...group,
+      text: `Approve ${decision.identifier} v6`,
+      timestamp: new Date().toISOString(),
+    };
+
+    expect(
+      await fixture.registration.accept({
+        ...reply,
+        id: "revoked-reply",
+        from: { ...group.from, aadObjectId: OTHER_HUMAN },
+      }),
+    ).toBe(true);
+    expect(
+      await fixture.registration.accept({ ...reply, id: "authorised-reply" }),
+    ).toBe(true);
+    expect(submitted).toEqual([OTHER_HUMAN, HUMAN]);
+
+    config.fleetPolicy = { ...policy, humanAccounts: [HUMAN] };
+    await fixture.reopen();
+    relayAvailable = true;
+    await fixture.registration.start(() => true);
+    await Promise.race([
+      retried.promise,
+      Bun.sleep(2000).then(() => {
+        throw new Error("The authorised Teams reply was not retried");
+      }),
+    ]);
+    expect(submitted).toEqual([OTHER_HUMAN, HUMAN, HUMAN]);
+  } finally {
+    await fixture.close();
+    await relay.stop(true);
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

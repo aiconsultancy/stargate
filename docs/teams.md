@@ -320,6 +320,7 @@ original Teams reply ID. The model receives no approval command. The message
 also gives a versioned reference for clients that omit reply metadata.
 
 A moved decision, stale version or answer from another chat cannot resolve the
-proposal. The gateway enables replies after all screenshots have been sent. It resumes a
-definite refusal at the failed screenshot. An uncertain delivery is held for
-operator inspection.
+proposal. Send a new reply after all screenshots arrive. The gateway discards
+redeliveries of early replies and checks the sender's current authority before
+retrying a saved reply. It resumes a definite refusal at the failed screenshot.
+An uncertain delivery is held for operator inspection.

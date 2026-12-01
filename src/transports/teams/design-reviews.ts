@@ -54,7 +54,7 @@ const evidenceSchema = Schema.Struct({
 
 type Review = typeof reviewSchema.Type;
 
-type Prompt = { message: string; completedAt: number | null } & Pick<
+type Prompt = { message: string | null; completedAt: number | null } & Pick<
   Review,
   | "projectId"
   | "decisionId"
@@ -446,7 +446,7 @@ export class TeamsDesignReviews {
     const since = this.clock() - sevenDaysMs;
 
     const select = `SELECT projectId, decisionId, decisionVersion, documentId, designRevision, message, completedAt
-      FROM design_review_prompts WHERE conversation=? AND sentAt>=? AND message IS NOT NULL`;
+      FROM design_review_prompts WHERE conversation=? AND sentAt>=?`;
 
     const prompt = referenced
       ? this.db
@@ -461,13 +461,15 @@ export class TeamsDesignReviews {
         : null;
 
     if (!prompt) {
-      return;
+      return referenced
+        ? this.dismissReply(activity.id, user, "stale")
+        : undefined;
     }
 
     const { message, completedAt, ...target } = prompt;
 
-    if (!completedAt) {
-      return "waiting";
+    if (!completedAt || !message) {
+      return this.dismissReply(activity.id, user, "waiting");
     }
 
     const observedAt = this.clock();
@@ -482,7 +484,7 @@ export class TeamsDesignReviews {
       timestamp < observedAt - 5 * 60_000 ||
       timestamp > observedAt + 30_000
     ) {
-      return "stale";
+      return this.dismissReply(activity.id, user, "stale");
     }
 
     const payload = JSON.stringify({
@@ -512,6 +514,19 @@ export class TeamsDesignReviews {
           signal,
         )
       : "duplicate";
+  }
+
+  private dismissReply(
+    message: string,
+    user: string,
+    outcome: "waiting" | "stale",
+  ) {
+    const claimed = this.db
+      .query(`INSERT OR IGNORE INTO design_review_replies
+      (conversation,message,user,payload,expires,complete) VALUES(?,?,?,'',0,1)`)
+      .run(this.options.conversation, message, user);
+
+    return claimed.changes ? outcome : "duplicate";
   }
 
   private async retryReplies(
