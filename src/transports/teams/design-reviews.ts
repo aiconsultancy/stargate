@@ -148,6 +148,7 @@ function previewLink(
 export class TeamsDesignReviews {
   private nextPoll = 0;
   private offset = 0;
+  private sendingInitialEvidence = false;
   private readonly replying = new Set<string>();
 
   public constructor(
@@ -391,6 +392,7 @@ export class TeamsDesignReviews {
       );
 
       mark.run(1, ...key);
+      this.sendingInitialEvidence = !message;
 
       try {
         const receipt = await send(activity);
@@ -418,6 +420,8 @@ export class TeamsDesignReviews {
         }
 
         throw error;
+      } finally {
+        this.sendingInitialEvidence = false;
       }
     }
   }
@@ -461,9 +465,16 @@ export class TeamsDesignReviews {
         : null;
 
     if (!prompt) {
-      return referenced
-        ? this.dismissReply(activity.id, user, "stale")
-        : undefined;
+      if (referenced) {
+        return this.dismissReply(activity.id, user, "stale");
+      }
+
+      // Teams can deliver the first post before returning its message ID.
+      if (activity.replyToId && this.sendingInitialEvidence) {
+        return this.dismissReply(activity.id, user, "waiting");
+      }
+
+      return;
     }
 
     const { message, completedAt, ...target } = prompt;
@@ -534,11 +545,31 @@ export class TeamsDesignReviews {
     signal: AbortSignal,
   ) {
     const now = this.clock();
+    const { conversation } = this.options;
+
     this.db
       .query(
         "UPDATE design_review_replies SET payload='', complete=1 WHERE complete=0 AND expires<=?",
       )
       .run(now);
+
+    const senders = this.db
+      .query<
+        { user: string },
+        [string]
+      >(`SELECT DISTINCT user FROM design_review_replies
+      WHERE conversation=? AND complete=0`)
+      .all(conversation);
+
+    const dismissSender = this.db
+      .query(`UPDATE design_review_replies SET payload='', complete=1
+      WHERE conversation=? AND user=? AND complete=0`);
+
+    for (const { user } of senders) {
+      if (!allowed(user)) {
+        dismissSender.run(conversation, user);
+      }
+    }
 
     const pending = this.db
       .query<
@@ -546,7 +577,7 @@ export class TeamsDesignReviews {
         [string, number]
       >(`SELECT message,user,payload,expires
       FROM design_review_replies WHERE conversation=? AND complete=0 AND expires>? ORDER BY expires LIMIT 4`)
-      .all(this.options.conversation, now);
+      .all(conversation, now);
 
     for (const reply of pending) {
       if (allowed(reply.user)) {

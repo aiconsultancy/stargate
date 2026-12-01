@@ -151,20 +151,6 @@ test.each(["definite", "uncertain"] as const)(
       const signal = new AbortController().signal;
       const sent: OutgoingActivity[] = [];
 
-      const send = async (item: OutgoingActivity) => {
-        sent.push(item);
-
-        if (sent.length === 2) {
-          if (failure === "definite") {
-            throw new ConnectorError("Fixture refusal", 429);
-          }
-
-          return;
-        }
-
-        return `post-${sent.length}`;
-      };
-
       const answer = activity({
         id: "human-reply",
         replyToId: "post-1",
@@ -177,13 +163,43 @@ test.each(["definite", "uncertain"] as const)(
         },
       });
 
+      const beforeReceipt = {
+        ...answer,
+        id: "before-first-receipt",
+        timestamp: new Date(now + 35_000).toISOString(),
+      };
+
+      const beforeReceiptOutcomes: (string | undefined)[] = [];
+
+      const send = async (item: OutgoingActivity) => {
+        sent.push(item);
+
+        if (sent.length === 1) {
+          now += 10_000;
+          beforeReceiptOutcomes.push(
+            await design.answer(beforeReceipt, HUMAN, signal),
+          );
+        }
+
+        if (sent.length === 2) {
+          if (failure === "definite") {
+            throw new ConnectorError("Fixture refusal", 429);
+          }
+
+          return;
+        }
+
+        return `post-${sent.length}`;
+      };
+
       await design.poll(send, signal);
 
+      expect(beforeReceiptOutcomes).toEqual(["waiting"]);
       expect(await design.answer(answer, HUMAN, signal)).toBe("waiting");
       expect(await design.answer(answer, HUMAN, signal)).toBe("duplicate");
       expect(received).toHaveLength(0);
 
-      now += 20_000;
+      now += 10_000;
 
       const skewed = {
         ...answer,
@@ -209,6 +225,9 @@ test.each(["definite", "uncertain"] as const)(
       expect(
         await design.answer({ ...answer, id: "stale-reply" }, HUMAN, signal),
       ).toBe("stale");
+      expect(await design.answer(beforeReceipt, HUMAN, signal)).toBe(
+        "duplicate",
+      );
       expect(await design.answer(skewed, HUMAN, signal)).toBe("duplicate");
       expect(received).toHaveLength(0);
       now += 1000;
@@ -367,17 +386,22 @@ test("the Teams registration consumes stale commands and retries only current hu
       timestamp: new Date().toISOString(),
     };
 
-    expect(
-      await fixture.registration.accept({
-        ...reply,
-        id: "revoked-reply",
-        from: { ...group.from, aadObjectId: OTHER_HUMAN },
-      }),
-    ).toBe(true);
+    for (let index = 0; index < 4; index++) {
+      expect(
+        await fixture.registration.accept({
+          ...reply,
+          id: `revoked-reply-${index}`,
+          from: { ...group.from, aadObjectId: OTHER_HUMAN },
+        }),
+      ).toBe(true);
+    }
+
+    const revokedReplies = Array.from({ length: 4 }, () => OTHER_HUMAN);
+
     expect(
       await fixture.registration.accept({ ...reply, id: "authorised-reply" }),
     ).toBe(true);
-    expect(submitted).toEqual([OTHER_HUMAN, HUMAN]);
+    expect(submitted).toEqual([...revokedReplies, HUMAN]);
 
     config.fleetPolicy = { ...policy, humanAccounts: [HUMAN] };
     await fixture.reopen();
@@ -389,7 +413,7 @@ test("the Teams registration consumes stale commands and retries only current hu
         throw new Error("The authorised Teams reply was not retried");
       }),
     ]);
-    expect(submitted).toEqual([OTHER_HUMAN, HUMAN, HUMAN]);
+    expect(submitted).toEqual([...revokedReplies, HUMAN, HUMAN]);
   } finally {
     await fixture.close();
     await relay.stop(true);
