@@ -637,3 +637,53 @@ export const dispatchCaptainAccounts = (account: typeof Schema.String) =>
     Schema.String.check(settingsPattern(/^[A-Za-z0-9-]{1,64}$/)),
     account,
   ).pipe(settingsDefault({}));
+
+export const teamsDesignReview = {
+  schema: settingsStruct({
+    fleetId: settingsUUID,
+    conversation: Schema.String.check(Schema.isBetweenCodePoints(1, 500)),
+    relaySocket: absolutePath,
+    previewHost: Schema.optional(
+      Schema.String.check(
+        settingsPattern(/^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$/u),
+      ),
+    ),
+  }),
+  check(
+    value: {
+      designReviews?: unknown;
+      fleetPolicy?: { role: string } | undefined;
+      access: { allowInstalledConversations?: boolean | undefined };
+    },
+    context: {
+      addIssue(issue: {
+        code: "custom";
+        path: PropertyKey[];
+        message: string;
+      }): void;
+    },
+  ) {
+    if (
+      value.access.allowInstalledConversations &&
+      value.fleetPolicy?.role !== "rear_admiral"
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["access", "allowInstalledConversations"],
+        message:
+          "Installed Teams conversations require a rear admiral registration",
+      });
+    }
+
+    if (
+      value.designReviews !== undefined &&
+      value.fleetPolicy?.role !== "rear_admiral"
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["designReviews"],
+        message: "Design reviews require a rear admiral registration",
+      });
+    }
+  },
+};

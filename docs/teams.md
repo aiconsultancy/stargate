@@ -302,3 +302,24 @@ the generic labels. A captain's waiting override applies as it does in Slack,
 and is read when the turn starts. Image-only replies use normal attachment delivery. Feedback stops
 when the turn ends or after ten minutes. Where informative updates are unavailable, Teams receives a typing
 activity while the turn runs.
+
+## Design review replies
+
+A rear admiral registration can opt in to `designReviews` with `fleetId`,
+`conversation` and `relaySocket`. The conversation must be an installed group
+chat that the gateway has already learned from an authenticated member. The
+optional `previewHost` limits clickable mock-up links to one HTTPS host.
+
+The protected relay supplies explicit design review requests and the current
+revision's issue screenshots. Stargate posts the decision reference and design
+revision with the evidence. A permitted human replies directly to that post with
+`Approve` or `Request changes: <notes>`. Stargate binds the incoming reply to the
+stored outbound message, the authorised human and the original decision version.
+The relay authenticates to the tracker, which records the outcome and the
+original Teams reply ID. The model receives no approval command. The message
+also gives a versioned reference for clients that omit reply metadata.
+
+A moved decision, stale version or answer from another chat cannot resolve the
+proposal. The gateway enables replies after all screenshots have been sent. It resumes a
+definite refusal at the failed screenshot. An uncertain delivery is held for
+operator inspection.

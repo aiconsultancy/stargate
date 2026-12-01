@@ -56,6 +56,7 @@ import {
   settingsStruct,
   settingsURL,
   settingsUUID,
+  teamsDesignReview,
 } from "./settings-schema";
 import { transcriptionSchema } from "../chat/transcription/config";
 import { waitingSchema } from "./waiting";
@@ -598,6 +599,7 @@ function subspaceAgentsIssues(
 
 /** Bot Framework transport: exact sender IDs, no credential values in config. */
 export const teamsSchema = settingsStruct({
+  designReviews: Schema.optional(teamsDesignReview.schema),
   followUpTimers: Schema.optional(Schema.Boolean),
   livePresence: Schema.optional(Schema.Boolean),
   incomingImages: Schema.optional(Schema.Boolean),
@@ -666,17 +668,7 @@ export const teamsSchema = settingsStruct({
     .pipe(settingsDefault(1_800_000)),
 }).check(
   settingsCheck((value, context) => {
-    if (
-      value.access.allowInstalledConversations &&
-      value.fleetPolicy?.role !== "rear_admiral"
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["access", "allowInstalledConversations"],
-        message:
-          "Installed Teams conversations require a rear admiral registration",
-      });
-    }
+    teamsDesignReview.check(value, context);
 
     if (
       value.approvalUsers.some((user) => !value.access.users.includes(user))

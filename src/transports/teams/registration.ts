@@ -31,6 +31,7 @@ import {
 import { ConnectorClient, ManagedIdentityTokenProvider } from "./connector";
 import { createTeamsListener } from "./http";
 import { teamsImageTransport } from "./images";
+import { TeamsDesignReviews } from "./design-reviews";
 import { TeamsPresence } from "./presence";
 import {
   TEAMS_MESSAGE_BYTE_BUDGET,
@@ -85,8 +86,24 @@ function conversationAccess(
     : undefined;
 }
 
-export function allowedActivity(config: TeamsConfig, activity: TeamsActivity) {
+function allowedHuman(config: TeamsConfig, activity: TeamsActivity) {
   const user = activity.from.aadObjectId?.toLowerCase();
+
+  return user &&
+    (!config.fleetPolicy ||
+      fleetAuthority(config.fleetPolicy, user) === "human") &&
+    activityTenantMatches(activity, config.tenantId) &&
+    activity.recipient.id.toLowerCase() ===
+      `28:${config.botClientId.toLowerCase()}` &&
+    activity.from.id.toLowerCase() !== activity.recipient.id.toLowerCase() &&
+    activity.from.role !== "bot" &&
+    config.access.users.some((id) => id.toLowerCase() === user) &&
+    !config.access.deniedUsers.some((id) => id.toLowerCase() === user)
+    ? user
+    : undefined;
+}
+
+export function allowedActivity(config: TeamsConfig, activity: TeamsActivity) {
   const channel = activity.channelData?.channel?.id ?? activity.conversation.id;
 
   const conversation = conversationAccess(
@@ -96,16 +113,7 @@ export function allowedActivity(config: TeamsConfig, activity: TeamsActivity) {
   );
 
   return Boolean(
-    user &&
-    (!config.fleetPolicy ||
-      fleetAuthority(config.fleetPolicy, user) === "human") &&
-    activityTenantMatches(activity, config.tenantId) &&
-    activity.recipient.id.toLowerCase() ===
-      `28:${config.botClientId.toLowerCase()}` &&
-    activity.from.id.toLowerCase() !== activity.recipient.id.toLowerCase() &&
-    activity.from.role !== "bot" &&
-    config.access.users.some((id) => id.toLowerCase() === user) &&
-    !config.access.deniedUsers.some((id) => id.toLowerCase() === user) &&
+    allowedHuman(config, activity) &&
     conversation &&
     (conversation === "personal" ||
       hasBotMention(activity) ||
@@ -152,10 +160,12 @@ export class TeamsRegistration {
   private readonly db: Database;
   private readonly documents: TeamsDocuments;
   private readonly connector: TeamsConnector;
+  private readonly designReviews: TeamsDesignReviews | undefined;
   private server: Server | undefined;
   private socketIdentity: SocketIdentity | undefined;
   private readonly abort = new AbortController();
   private loop: Promise<void> | undefined;
+  private designLoop: Promise<void> | undefined;
   public constructor(
     public readonly config: TeamsConfig,
     path: string,
@@ -174,6 +184,14 @@ export class TeamsRegistration {
     ]);
     this.db = new Database(path, { create: true });
     chmodSync(path, 0o600);
+
+    if (config.designReviews) {
+      this.designReviews = new TeamsDesignReviews(this.db, {
+        ...config.designReviews,
+        tenant: config.tenantId,
+      });
+    }
+
     this.db.run(
       "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS conversations(conversation TEXT PRIMARY KEY, service TEXT NOT NULL, recipient TEXT NOT NULL, user TEXT NOT NULL, personal INTEGER NOT NULL, scope TEXT NOT NULL); CREATE TABLE IF NOT EXISTS approvals(token TEXT PRIMARY KEY, request TEXT NOT NULL UNIQUE, session TEXT NOT NULL, conversation TEXT NOT NULL, user TEXT NOT NULL, input TEXT NOT NULL, expires INTEGER NOT NULL, fingerprint TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0, notified INTEGER NOT NULL DEFAULT 0);",
     );
@@ -457,17 +475,70 @@ export class TeamsRegistration {
 
     return response.id;
   }
-  public async accept(raw: unknown): Promise<boolean> {
-    const parsed = Schema.decodeUnknownResult(activitySchema)(raw);
+  private async designAnswer(activity: TeamsActivity) {
+    const route = this.config.designReviews;
+    const user = allowedHuman(this.config, activity);
 
     if (
-      Result.isFailure(parsed) ||
-      !allowedActivity(this.config, parsed.success)
+      !this.designReviews ||
+      !route ||
+      !user ||
+      activity.conversation.conversationType !== "groupChat" ||
+      activity.conversation.id !== route.conversation ||
+      !this.designReviews.group() ||
+      !this.allowed(user, route.conversation)
     ) {
       return false;
     }
 
+    const outcome = await this.designReviews.answer(
+      activity,
+      user,
+      this.abort.signal,
+    );
+
+    if (!outcome) {
+      return false;
+    }
+
+    if (outcome !== "duplicate") {
+      const replies = {
+        recorded: "Your decision is recorded in Subspace.",
+        stale:
+          "This design request has changed. Open the decision in Subspace and check the current revision.",
+        waiting:
+          "The design screenshots are still being delivered. Reply after all of them arrive.",
+        failed:
+          "I couldn't confirm this reply was recorded. Check the decision in Subspace.",
+      };
+
+      await this.send(route.conversation, replies[outcome], activity.id).catch(
+        () => {
+          this.log("Teams design reply acknowledgement unavailable");
+        },
+      );
+    }
+
+    return true;
+  }
+
+  public async accept(raw: unknown): Promise<boolean> {
+    const parsed = Schema.decodeUnknownResult(activitySchema)(raw);
+
+    if (Result.isFailure(parsed)) {
+      return false;
+    }
+
     const activity = parsed.success;
+
+    if (await this.designAnswer(activity)) {
+      return true;
+    }
+
+    if (!allowedActivity(this.config, activity)) {
+      return false;
+    }
+
     const user = activity.from.aadObjectId?.toLowerCase() ?? "";
     const conversation = activity.conversation.id;
 
@@ -505,6 +576,8 @@ export class TeamsRegistration {
         Number(personal),
         activity.channelData?.channel?.id ?? conversation,
       );
+
+    this.designReviews?.rememberGroup(activity, user);
 
     if (/^\/?(?:approve|deny)\b/i.test(body)) {
       await this.approve(activity, body);
@@ -847,6 +920,43 @@ export class TeamsRegistration {
         .run(row.token);
     }
   }
+  private startDesignReviews(open: () => boolean) {
+    const chat = this.config.designReviews?.conversation;
+    const reviews = this.designReviews;
+
+    if (!chat || !reviews) {
+      return;
+    }
+
+    const allowed = (user: string) => this.allowed(user, chat);
+    this.designLoop = reviews.run(
+      () => {
+        const group = reviews.group();
+
+        return open() && group !== null && allowed(group.user);
+      },
+      allowed,
+      async (activity) => {
+        const group = reviews.group();
+
+        if (!group || !allowed(group.user) || !open()) {
+          return null;
+        }
+
+        const result = await this.connector.sendToConversation(
+          group.service,
+          chat,
+          activity,
+          { signal: this.abort.signal, retryServerErrors: false },
+        );
+
+        return result.id;
+      },
+      this.abort.signal,
+      this.log,
+    );
+  }
+
   public async start(open: () => boolean) {
     const keyStore = new BotFrameworkKeyStore();
     this.server = createTeamsListener({
@@ -875,6 +985,7 @@ export class TeamsRegistration {
       this.config.socketPath,
       { signal: this.abort.signal },
     );
+    this.startDesignReviews(open);
     this.loop = (async () => {
       while (!this.abort.signal.aborted) {
         const pin = this.backend.sessionID;
@@ -890,6 +1001,7 @@ export class TeamsRegistration {
         await this.pollApprovals().catch(() => {
           this.log("Teams permission check unavailable");
         });
+
         await delay(1000, undefined, { signal: this.abort.signal }).catch(
           () => {},
         );
@@ -909,7 +1021,7 @@ export class TeamsRegistration {
     }
 
     unlinkOwnSocket(this.config.socketPath, this.socketIdentity);
-    await this.loop;
+    await Promise.all([this.loop, this.designLoop]);
     this.db.close();
   }
 }

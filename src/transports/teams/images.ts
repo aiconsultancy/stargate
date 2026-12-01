@@ -243,7 +243,7 @@ const MAX_PREVIEW_BYTES = 22_000;
 let activePreviews = 0;
 
 /** Validate original PNG/JPEG framing before allowing pass-through. Other formats always become still previews. */
-async function inlineScreenshot(
+export async function inlineScreenshot(
   file: Attachment,
   signal: AbortSignal,
 ): Promise<Screenshot> {
