@@ -27,6 +27,21 @@ export const fleetPolicySchema = settingsStruct({
   assignedCheckout: Schema.String.check(
     settingsRefine(isAbsolute, { message: "Invalid input" }),
   ),
+  // Display metadata for a harness whose model is configured outside Stargate.
+  officerModel: Schema.optional(
+    settingsStruct({
+      model: Schema.String.check(
+        Schema.isMinCodePoints(1),
+        Schema.isMaxCodePoints(200),
+      ),
+      reasoningEffort: Schema.optional(
+        Schema.String.check(
+          Schema.isMinCodePoints(1),
+          Schema.isMaxCodePoints(64),
+        ),
+      ),
+    }),
+  ),
   capabilities: Schema.mutable(
     Schema.Array(
       Schema.Literals(["read_code", "subspace", "dispatch", "implement"]),

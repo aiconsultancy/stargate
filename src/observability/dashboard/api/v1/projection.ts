@@ -332,8 +332,15 @@ const role = (registration: Registration) =>
     ? "rear_admiral"
     : "captain";
 
-function model({ config }: Registration) {
+function officerModel(registration: Registration) {
+  const { config } = registration;
+
   const backend = config.backend;
+
+  const profile =
+    registration.kind === "slack"
+      ? undefined
+      : registration.config.fleetPolicy?.officerModel;
 
   let id;
 
@@ -348,7 +355,24 @@ function model({ config }: Registration) {
       id = backend.model;
   }
 
-  return id ? redactCredentials(id, 200) : null;
+  const model = id ?? profile?.model;
+
+  const profileEffort =
+    model === profile?.model ? profile?.reasoningEffort : undefined;
+
+  const effort =
+    (backend.type === "claude"
+      ? backend.effort
+      : "reasoningEffort" in backend
+        ? backend.reasoningEffort
+        : "thinkingLevel" in backend
+          ? backend.thinkingLevel
+          : undefined) ?? profileEffort;
+
+  return {
+    model: model ? redactCredentials(model, 200) : null,
+    ...(effort && { reasoningEffort: redactCredentials(effort, 64) }),
+  };
 }
 
 function timeState(
@@ -523,7 +547,7 @@ export function createApiV1Source(deps: ApiV1Deps): ApiV1Source {
       role: role(registration),
       transport: registration.kind,
       backend: backend.type,
-      model: model(registration),
+      ...officerModel(registration),
       queue,
       activity,
       since: timeState(captains, id, activity, at, null),
