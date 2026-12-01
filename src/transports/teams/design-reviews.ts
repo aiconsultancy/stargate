@@ -86,6 +86,13 @@ type PendingReply = {
   expires: number;
 };
 
+type EarlyReply = {
+  message: string;
+  replyTo: string;
+  user: string;
+  outcome?: "waiting" | "duplicate";
+};
+
 const sevenDaysMs = 7 * 86_400_000;
 
 export function designAnswer(text: string) {
@@ -152,7 +159,9 @@ function previewLink(
 export class TeamsDesignReviews {
   private nextPoll = 0;
   private offset = 0;
-  private initialReceipt: Promise<string | undefined> | undefined;
+  private openingPost:
+    | { settled: Promise<void>; earlyReplies: EarlyReply[] }
+    | undefined;
   private readonly replying = new Set<string>();
 
   public constructor(
@@ -397,12 +406,11 @@ export class TeamsDesignReviews {
 
       mark.run(1, ...key);
 
-      const initial = message
-        ? undefined
-        : Promise.withResolvers<string | undefined>();
+      const initial = message ? undefined : Promise.withResolvers<void>();
+      const earlyReplies: EarlyReply[] = [];
 
       if (initial) {
-        this.initialReceipt = initial.promise;
+        this.openingPost = { settled: initial.promise, earlyReplies };
       }
 
       try {
@@ -418,6 +426,17 @@ export class TeamsDesignReviews {
           return;
         }
 
+        // Save early matches before the receipt can make the review answerable.
+        for (const early of earlyReplies) {
+          if (early.replyTo === receipt) {
+            early.outcome = this.dismissReply(
+              early.message,
+              early.user,
+              "waiting",
+            );
+          }
+        }
+
         message ??= receipt;
         delivered.run(
           message,
@@ -425,7 +444,6 @@ export class TeamsDesignReviews {
           index + 1 === images.length ? this.clock() : null,
           ...key,
         );
-        initial?.resolve(message);
       } catch (error) {
         if (isDefiniteRefusal(error)) {
           mark.run(0, ...key);
@@ -434,8 +452,8 @@ export class TeamsDesignReviews {
         throw error;
       } finally {
         if (initial) {
-          initial.resolve(undefined);
-          this.initialReceipt = undefined;
+          initial.resolve();
+          this.openingPost = undefined;
         }
       }
     }
@@ -484,17 +502,16 @@ export class TeamsDesignReviews {
 
       // Teams can deliver the first post before returning its message ID.
       const { id, replyToId } = activity;
-      const receipt = this.initialReceipt;
+      const post = this.openingPost;
 
-      if (replyToId && receipt) {
-        // Keep the rejection on late receipt without holding up unrelated intake.
-        const early = receipt.then((message) =>
-          message === replyToId
-            ? this.dismissReply(id, user, "waiting")
-            : undefined,
-        );
+      if (replyToId && post) {
+        const early: EarlyReply = { message: id, replyTo: replyToId, user };
+        post.earlyReplies.push(early);
 
-        return Promise.race([early, delay(250, "retry" as const, { signal })]);
+        return Promise.race([
+          post.settled.then(() => early.outcome),
+          delay(250, "retry" as const, { signal }),
+        ]);
       }
 
       return;
@@ -553,10 +570,10 @@ export class TeamsDesignReviews {
       : "duplicate";
   }
 
-  private dismissReply(
+  private dismissReply<Outcome extends "waiting" | "stale">(
     message: string,
     user: string,
-    outcome: "waiting" | "stale",
+    outcome: Outcome,
   ) {
     const claimed = this.db
       .query(`INSERT OR IGNORE INTO design_review_replies
