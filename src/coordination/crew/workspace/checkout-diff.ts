@@ -162,6 +162,22 @@ function patchPage(entry: DiffEntry, offset: number, limit: number) {
 const inlinePatch = (entry: DiffEntry) =>
   entry.size > 0 ? patchPage(entry, 0, diffLimits.inlinePatch) : undefined;
 
+/**
+ * A list page's patch budget: each call spends an entry's inline patch and
+ * says whether the patches spent so far still fit. Git writes files in byte
+ * order, the page's order, so the parser stopping Git and the page listed
+ * from what it read spend the budget alike.
+ */
+function pageBudget() {
+  let used = 0;
+
+  return (patch: string | undefined) => {
+    used += Buffer.byteLength(patch ?? "");
+
+    return used <= diffLimits.listPatches;
+  };
+}
+
 /** Byte order, as Git sorts paths. */
 const byPath = (entries: DiffEntry[]) =>
   entries
@@ -267,6 +283,16 @@ class IntentFailed extends Error {
   }
 }
 
+/**
+ * An untracked file Git could read when indexed became unreadable before
+ * `git diff` read it. Retry from a fresh snapshot without the unreadable file.
+ */
+class AccessLost extends Error {
+  public constructor() {
+    super("Untracked file became unreadable");
+  }
+}
+
 /** Untracked files Git can read, in batches like the fingerprint's. */
 async function readable(directory: string, untracked: Snapshot["untracked"]) {
   const files = [...untracked].flatMap(([bytes, { nested }]) =>
@@ -349,6 +375,7 @@ async function intentIndex(
 
   const unindexed = (indexed: Set<string>) => ({
     env,
+    files,
     unindexed: refused(untracked, indexed, checkout.format),
   });
 
@@ -510,9 +537,9 @@ async function diffPass<T>(
     const worktree = mode !== "committed";
     const old = mode === "working" ? (head ?? empty) : (base?.commit ?? empty);
 
-    const { env, unindexed } = worktree
+    const { env, files, unindexed } = worktree
       ? await intentIndex(directory, checkout, stream, state.untracked)
-      : { env: {}, unindexed: [] };
+      : { env: {}, files: new Set<string>(), unindexed: [] };
 
     // Git's entries, then the untracked paths outside its index.
     const all = (entries: DiffEntry[]): PassEntry[] => [
@@ -559,7 +586,11 @@ async function diffPass<T>(
     );
 
     if (!parser.done && code !== 0) {
-      throw new Error(gitUnavailable);
+      const now = await readable(directory, state.untracked);
+
+      throw [...files].some((bytes) => !now.has(bytes))
+        ? new AccessLost()
+        : new Error(gitUnavailable);
     }
 
     parser.end();
@@ -585,7 +616,7 @@ async function listPage(
   const { entries, snapshot: state } = pass;
   const page = order.slice(start, start + diffLimits.files);
   const files: { entry: DiffEntry; file: CheckoutDiffFile }[] = [];
-  let used = 0;
+  const spend = pageBudget();
 
   for (const index of page) {
     const entry = entries[index];
@@ -599,19 +630,19 @@ async function listPage(
       break;
     }
 
+    // End the page before the file that would pass its budget.
     const patch = inlinePatch(entry);
 
-    const bytes = Buffer.byteLength(patch?.patch ?? "");
-
-    // End the page before the file that would pass its budget.
-    if (files.length > 0 && used + bytes > diffLimits.listPatches) {
+    if (!spend(patch?.patch) && files.length > 0) {
       break;
     }
 
-    used += bytes;
     files.push({
       entry,
-      file: { ...describe(entry, state.untracked, undefined), ...patch },
+      file: {
+        ...describe(entry, state.untracked, undefined),
+        ...patch,
+      },
     });
   }
 
@@ -746,9 +777,9 @@ function computeDiff(
 
   if (request.kind === "list") {
     const window = { from: 0, to: diffLimits.inlinePatch + 4 };
+    const spend = pageBudget();
     let first: number | undefined;
     let firstRead = false;
-    let used = 0;
 
     return diffPass(
       git,
@@ -771,15 +802,13 @@ function computeDiff(
           return new Map(page.map((index) => [index, window]));
         },
         /*
-         * Git writes files in byte order, the page's order. Once the page's
-         * first file is read and the patches read pass its budget, no later
-         * file is on this page: Git stops, and the next page starts there.
+         * Once the page's first file is read and its budget is spent, no
+         * later file is on it: Git stops, and the next page starts there.
          */
         settle: (index, entry) => {
           firstRead ||= index === first;
-          used += Buffer.byteLength(inlinePatch(entry)?.patch ?? "");
 
-          return !firstRead || used <= diffLimits.listPatches;
+          return spend(inlinePatch(entry)?.patch) || !firstRead;
         },
       },
     );
@@ -914,11 +943,13 @@ export function createCheckoutDiffReader(
 
       // A file that shrank while read, or one gone before the intent-to-add
       // Step, is a change like any other: the next snapshot shows it.
+      // An access change also retries, including when the path metadata is unchanged.
       const result = await computeDiff(git, directory, input, state).catch(
         (error: unknown) => {
           if (
             error instanceof WorktreeChanged ||
-            error instanceof IntentFailed
+            error instanceof IntentFailed ||
+            error instanceof AccessLost
           ) {
             return error;
           }
@@ -934,7 +965,9 @@ export function createCheckoutDiffReader(
           throw result;
         }
 
-        if (!(result instanceof WorktreeChanged)) {
+        if (
+          !(result instanceof WorktreeChanged || result instanceof AccessLost)
+        ) {
           return result;
         }
       }

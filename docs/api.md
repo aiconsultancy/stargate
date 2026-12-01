@@ -336,6 +336,11 @@ existing ones:
 | `source`      | `captain` (the crew plugin) or `gateway` (the Fleet API process itself)     |
 | `fingerprint` | Crew members only: the [crew diff](#crew-diffs) `fingerprint` of this state |
 
+`base` is the branch's upstream or, without one, the branch `origin/HEAD`
+points to. When the branch has no upstream and `origin/HEAD` is absent, not a
+symbolic ref or points to a missing ref, `base`, `ahead` and `behind` are null
+and `error` is absent; both readers agree on this.
+
 Without a captain report, the gateway's own reader below applies.
 Checkout Git status counts changed gitlinks and skips worktree dirt inside
 submodules. Status runs in a private Git directory with snapshots of the
@@ -418,9 +423,9 @@ A crew member's `git` also carries `fingerprint`, the checkout state its
 diff's `fingerprint` for the same state in every mode, and the `ship` event
 carries each new value. The captain computes it in the poll that reads the
 rest of the crew member's Git state. That poll reads `origin/HEAD` with one
-`git for-each-ref`, which also names the base when the branch has no
-upstream, so the fingerprint costs one Git process for a branch with an
-upstream and none without. It also reads the size and modification time of
+`git for-each-ref`, which also names the base, if any, when the branch has
+no upstream, so the fingerprint costs one Git process for a branch with an
+upstream and none without. It also reads the mode, size and modification time of
 the index and of each path status names.
 
 ### Crew diffs
@@ -493,16 +498,17 @@ untracked nested repository, with or without commits, is listed as a
 content. It is never indexed and Git never runs inside it, on every Git
 version. An untracked path that Git will not index, such as a file under
 `.GIT/`, or an untracked file that the captain's user may not read, such as
-one with mode 000, is listed the same way, without `kind` or `size`.
+one with mode 000 or one in a directory that user may not search, is listed
+the same way, without `kind` or `size`.
 
 `path` is decoded as UTF-8, with U+FFFD for each byte that is not valid
 UTF-8. Such a file is still read, sized and fingerprinted by the bytes of
 its name. Two names that decode alike are listed as two entries, but the
 file route's `path` reaches only one of them: an entry with a Git diff
 before an untracked path outside Git's index (a nested repository, a
-file Git refused or a file it could not read), then the first in byte order. So with a nested
-repository `n\xE8` and a file `n\xE9`, a request for `n\uFFFD` returns the
-file.
+file Git refused or a file it could not read), then the first in byte
+order. So with a nested repository `n\xE8` and a file `n\xE9`, a request
+for `n\uFFFD` returns the file.
 
 Paging limits:
 
@@ -533,7 +539,7 @@ old side of an added file, the new side of a removed one) returns 404. File
 pages carry no `unstable`.
 
 `fingerprint` identifies the checkout state: it changes with HEAD, the
-`origin/HEAD` commit, the index, or the size or modification time of any
+`origin/HEAD` commit, the index, or the mode, size or modification time of any
 changed or untracked file. It is the same in every mode and equals the
 crew member's `git.fingerprint` in ship detail, the crew member route and
 the `ship` event, so a console can refresh its diff when the event shows a
@@ -543,7 +549,8 @@ fingerprint returns 409: start again from the list. A list whose fingerprint
 moves while it is computed is computed once more; if it moves again, the
 answer carries `unstable: true`. A file page is computed once more too,
 including when a file shrinks while it is read, and returns 409 if the
-fingerprint moves again.
+fingerprint moves again. If an untracked file becomes unreadable before Git reads it, the
+computation retries and lists the file without a patch or size.
 
 | Status | Meaning                                                                        |
 | ------ | ------------------------------------------------------------------------------ |
