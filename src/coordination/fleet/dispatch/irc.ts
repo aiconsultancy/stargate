@@ -49,6 +49,7 @@ type DispatchClient = Pick<
 
 const joinWaitMs = 10_000;
 const decisionOutcomeTag = "+draft/fleet-decision-outcome";
+const decisionDesignTag = "+draft/fleet-decision-design";
 
 export function isDecisionOutcomeDm(
   message: IrcMessage,
@@ -81,6 +82,22 @@ export function isDecisionOutcomeDm(
     );
 
   return !!match?.[1] && caseFold(match[1]) === caseFold(nick);
+}
+
+/** Details from a decision outcome DM after the sender and recipient have been authenticated. */
+export function decisionDesignInstructions(message: IrcMessage) {
+  if (!message.params[1]?.endsWith(" was rejected.")) {
+    return;
+  }
+
+  const target =
+    /^([A-Z][A-Z0-9]{1,9}-DOC-[1-9][0-9]{0,9})\/([1-9][0-9]{0,9})$/u.exec(
+      message.tags.get(decisionDesignTag) ?? "",
+    );
+
+  return target
+    ? `Changes requested to ${target[1]} revision ${target[2]}. Read the recorded request on the decision.`
+    : undefined;
 }
 
 /** Cut text to at most `bytes` UTF-8 bytes on a code point boundary. */
@@ -185,13 +202,26 @@ export class IrcDispatchMessenger implements DispatchMessenger {
     }
 
     signal.throwIfAborted();
+
+    // Keep the legacy DM body so older captains still wake and read the decision.
     const text = `${nick}: ${outcome.identifier} was ${outcome.status}.`;
+    const tags = { [decisionOutcomeTag]: "1" } as Record<string, string>;
+
+    if (
+      outcome.status === "rejected" &&
+      outcome.designDocument &&
+      outcome.designRevision
+    ) {
+      tags[decisionDesignTag] =
+        `${outcome.designDocument}/${outcome.designRevision}`;
+    }
+
     const sameRecipient = this.client.recipientGuard(captain.account, nick);
 
     const messageId = await this.client.publish(
       nick,
       text,
-      { [decisionOutcomeTag]: "1" },
+      tags,
       () => !signal.aborted && this.allowed() && sameRecipient(),
     );
 

@@ -456,3 +456,12 @@ against a fake API with injected failures. `tests/agent-dispatch-wiring.test.ts`
 covers configuration, the off switch, the captain's recognition of its rear
 admiral, the captain's answer tool and an end to end run over a local IRC
 fixture. No test contacts a real service.
+
+### Design approval outcomes
+
+When a person requests changes to a design approval, the decision outcome wakes
+the recording captain. The private message retains the decision reference and
+outcome so earlier gateways can still wake the captain. An authenticated
+message tag supplies the document and exact revision to updated captains.
+The captain reads the full revision notes on the decision and prepares a
+revised design for a new approval.

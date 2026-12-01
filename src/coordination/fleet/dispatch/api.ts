@@ -63,6 +63,20 @@ const decisionOutcomeSchema = Schema.Struct({
   ),
   recordedByUserId: Schema.String.check(Schema.isUUID()),
   status: Schema.Literals(["accepted", "rejected"]),
+  designDocument: Schema.optional(
+    Schema.NullOr(
+      Schema.String.check(
+        Schema.isPattern(/^[A-Z][A-Z0-9]{1,9}-DOC-[1-9][0-9]{0,9}$/u),
+      ),
+    ),
+  ),
+  designRevision: Schema.optional(
+    Schema.NullOr(
+      Schema.Int.check(
+        Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 }),
+      ),
+    ),
+  ),
 });
 
 export type DecisionOutcome = typeof decisionOutcomeSchema.Type;

@@ -1257,7 +1257,7 @@ test("captain intake admits a marked outcome DM from the rear admiral in redirec
     ...raw,
     dmPolicy: "redirect",
     decisionOutcomeSender: "rear-admiral",
-    access: { ...raw.access, peerTurnsPerHour: 1 },
+    access: { ...raw.access, peerTurnsPerHour: 2 },
     fleetControl: { ...raw.fleetControl, results: true },
   });
 
@@ -1295,7 +1295,25 @@ test("captain intake admits a marked outcome DM from the rear admiral in redirec
   const job = () => store.jobByEvent(captain.key, `rear-admiral:${id}`);
   await until(() => job() !== null, 5000, "decision outcome queued");
   expect(job()?.text).toContain("D-00042-NAV was accepted.");
-  expect(store.queueCounts(captain.key).queued).toBe(1);
+
+  const design = { ...marker, "+draft/fleet-decision-design": "NAV-DOC-2/7" };
+  const request = `${nick}: D-00043-NAV was rejected.`;
+  fake.say(peer, nick, request, design);
+
+  const requestId = fake.say(admiral, nick, request, design);
+
+  const requestJob = () =>
+    store.jobByEvent(captain.key, `rear-admiral:${requestId}`);
+
+  await until(
+    () => requestJob() !== null,
+    5000,
+    "design revision request queued",
+  );
+  expect(requestJob()?.text).toContain(
+    "Changes requested to NAV-DOC-2 revision 7.",
+  );
+  expect(store.queueCounts(captain.key).queued).toBe(2);
 });
 
 test("captain intake: only the rear admiral's request passes the peer limit and records an offer, in the command channel, as a turn without the title", async () => {
@@ -1731,7 +1749,12 @@ test("IRC answer intake: only an authenticated reply with an answer marker in th
 test("IRC decision outcome goes only to the captain's verified current nick", async () => {
   let messageId: string | undefined = "verified-msgid";
   let sameRecipient = true;
-  const messages: { target: string; text: string }[] = [];
+
+  const messages: {
+    target: string;
+    text: string;
+    tags: Record<string, string>;
+  }[] = [];
 
   const messenger = new IrcDispatchMessenger(
     {
@@ -1748,12 +1771,12 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
       },
       hasCap: (cap) => cap === "echo-message" || cap === "message-tags",
       budget: () => 400,
-      async publish(target, text, _tags, guard) {
+      async publish(target, text, tags, guard) {
         if (!guard?.()) {
           return;
         }
 
-        messages.push({ target, text });
+        messages.push({ target, text, tags: tags ?? {} });
 
         return messageId;
       },
@@ -1786,12 +1809,24 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
     {
       target: "Captain-A-Current",
       text: "Captain-A-Current: D-00042-NAV was rejected.",
+      tags: { "+draft/fleet-decision-outcome": "1" },
     },
   ]);
 
+  const design = { ...outcome, designDocument: "NAV-DOC-2", designRevision: 7 };
+  expect(await messenger.decisionOutcome(captain, design, signal)).toBe(true);
+  expect(messages[1]).toEqual({
+    target: "Captain-A-Current",
+    text: "Captain-A-Current: D-00042-NAV was rejected.",
+    tags: {
+      "+draft/fleet-decision-outcome": "1",
+      "+draft/fleet-decision-design": "NAV-DOC-2/7",
+    },
+  });
+
   sameRecipient = false;
-  expect(await messenger.decisionOutcome(captain, outcome, signal)).toBe(false);
-  expect(messages).toHaveLength(1);
+  expect(await messenger.decisionOutcome(captain, design, signal)).toBe(false);
+  expect(messages).toHaveLength(2);
 
   sameRecipient = true;
   messageId = undefined;
