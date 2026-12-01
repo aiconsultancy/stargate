@@ -273,4 +273,22 @@ describe("Teams HTTP authentication boundary", () => {
       await close(pending.server);
     }
   });
+
+  test("authenticated Teams card invokes return the Adaptive Card response envelope", async () => {
+    const feedback = {
+      statusCode: 200,
+      type: "application/vnd.microsoft.activity.message",
+      value: "Decision recorded.",
+    } as const;
+
+    const fixture = await serve({ onActivity: async () => feedback });
+
+    try {
+      const result = await post(fixture.server, { headers });
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.body)).toEqual(feedback);
+    } finally {
+      await close(fixture.server);
+    }
+  });
 });

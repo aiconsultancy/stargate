@@ -310,6 +310,13 @@ A rear admiral registration can opt in to `designReviews` with `fleetId`,
 chat that the gateway has already learned from an authenticated member. The
 optional `previewHost` limits clickable mock-up links to one HTTPS host.
 
+Set `designReviews.approvalCards` to `true` to publish a Teams Adaptive Card
+after the screenshots arrive. The card identifies the exact revision and
+offers **Approve** and **Request changes**. Request changes requires written
+feedback. The installed bot checks the authenticated Teams user's authority
+and records the action through the protected relay. The versioned text command
+in the opening message is available if a client cannot use the card.
+
 The protected relay supplies explicit design review requests and the current
 revision's issue screenshots. Stargate posts the decision reference and design
 revision with the evidence. A permitted human replies directly to that post with

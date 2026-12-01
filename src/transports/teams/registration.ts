@@ -1,4 +1,8 @@
-import { type TeamsActivity, activitySchema } from "./activity";
+import {
+  type TeamsActivity,
+  activitySchema,
+  designCardInvokeSchema,
+} from "./activity";
 import { TeamsDocuments, isDocumentRef } from "./inbound-documents";
 import { downloadImages, incomingImageRefs } from "./inbound-images";
 import { Database } from "bun:sqlite";
@@ -49,7 +53,20 @@ import {
 
 export { type TeamsActivity, activitySchema } from "./activity";
 
-function activityTenantMatches(activity: TeamsActivity, expected: string) {
+type ActivityIdentity = Pick<
+  TeamsActivity,
+  "conversation" | "channelData" | "from" | "recipient"
+>;
+
+function cardMessage(value: string) {
+  return {
+    statusCode: 200 as const,
+    type: "application/vnd.microsoft.activity.message" as const,
+    value,
+  };
+}
+
+function activityTenantMatches(activity: ActivityIdentity, expected: string) {
   const conversation = activity.conversation.tenantId;
   const channel = activity.channelData?.tenant?.id;
   const tenant = expected.toLowerCase();
@@ -92,7 +109,7 @@ function hasHumanAuthority(config: TeamsConfig, user: string) {
   );
 }
 
-function allowedHuman(config: TeamsConfig, activity: TeamsActivity) {
+function allowedHuman(config: TeamsConfig, activity: ActivityIdentity) {
   const user = activity.from.aadObjectId?.toLowerCase();
 
   return user &&
@@ -480,7 +497,7 @@ export class TeamsRegistration {
 
     return response.id;
   }
-  private async designAnswer(activity: TeamsActivity) {
+  private designReviewer(activity: ActivityIdentity) {
     const route = this.config.designReviews;
     const user = allowedHuman(this.config, activity);
 
@@ -493,14 +510,62 @@ export class TeamsRegistration {
       !this.designReviews.group() ||
       !this.allowed(user, route.conversation)
     ) {
+      return;
+    }
+
+    return { reviews: this.designReviews, route, user };
+  }
+
+  private async designCard(raw: Record<string, unknown>) {
+    const parsed = Schema.decodeUnknownResult(designCardInvokeSchema)(raw);
+
+    if (Result.isFailure(parsed)) {
+      return cardMessage("This approval control is unavailable.");
+    }
+
+    const reviewer = this.designReviewer(parsed.success);
+
+    if (!reviewer?.route.approvalCards) {
+      return cardMessage("You cannot use this approval control.");
+    }
+
+    const outcome = await reviewer.reviews.answerCard(
+      parsed.success,
+      reviewer.user,
+      this.abort.signal,
+    );
+
+    const feedback = {
+      recorded: "Your decision is recorded in Subspace.",
+      received:
+        "Your response was received. Check the decision in Subspace for the result.",
+      stale:
+        "This card no longer matches an open proposal. Check the current decision in Subspace.",
+      waiting:
+        "Teams is still confirming delivery. Wait a moment and try again.",
+      notesRequired:
+        "Enter feedback of up to 2,000 characters, then select Request changes.",
+      duplicate:
+        "This action has already been received. Check the decision in Subspace.",
+      failed:
+        "The result could not be confirmed. Check the decision in Subspace before trying again.",
+    };
+
+    return cardMessage(
+      outcome ? feedback[outcome] : "This approval control is unavailable.",
+    );
+  }
+
+  private async designAnswer(activity: TeamsActivity) {
+    const reviewer = this.designReviewer(activity);
+
+    if (!reviewer) {
       return false;
     }
 
-    const outcome = await this.designReviews.answer(
-      activity,
-      user,
-      this.abort.signal,
-    );
+    const { reviews, route, user } = reviewer;
+
+    const outcome = await reviews.answer(activity, user, this.abort.signal);
 
     if (!outcome) {
       return false;
@@ -985,7 +1050,16 @@ export class TeamsRegistration {
           throw new Error("Teams intake stopped");
         }
 
+        if (
+          activity["type"] === "invoke" &&
+          activity["name"] === "adaptiveCard/action"
+        ) {
+          return this.designCard(activity);
+        }
+
         await this.accept(activity);
+
+        return;
       },
       log: this.log,
     });

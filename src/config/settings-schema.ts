@@ -643,6 +643,7 @@ export const teamsDesignReview = {
     fleetId: settingsUUID,
     conversation: Schema.String.check(Schema.isBetweenCodePoints(1, 500)),
     relaySocket: absolutePath,
+    approvalCards: Schema.optional(Schema.Boolean),
     previewHost: Schema.optional(
       Schema.String.check(
         settingsPattern(/^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$/u),
