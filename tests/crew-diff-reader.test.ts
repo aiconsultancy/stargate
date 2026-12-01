@@ -1,6 +1,8 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import {
   appendFile,
+  chmod,
   mkdir,
   mkdtemp,
   open,
@@ -17,13 +19,17 @@ import { join } from "node:path";
 import {
   type CheckoutDiff,
   type CheckoutDiffInput,
-  DiffOutputParser,
   diffLimits,
   statusEntries,
   utf8Prefix,
 } from "../src/coordination/crew/reporting/fleet-status";
 import { createCheckoutDiffReader } from "../src/coordination/crew/workspace/checkout-diff";
-import { createCrewGitReader } from "../src/coordination/crew/workspace/git-state";
+import { DiffOutputParser } from "../src/coordination/crew/workspace/diff-output";
+import {
+  type CheckoutGit,
+  createCrewGitReader,
+  readOriginHead,
+} from "../src/coordination/crew/workspace/git-state";
 import {
   spawnGit,
   streamGit,
@@ -32,6 +38,7 @@ import {
   type IsolatedCheckout,
   type IsolatedStream,
   liveFleetGit,
+  openable,
   readWorktree,
 } from "../src/coordination/crew/workspace/git-status";
 
@@ -371,31 +378,61 @@ test("committed and working modes split the branch at HEAD", async () => {
   expect(bytesOf(await content(directory, "file.txt")).toString()).toBe("c\n");
 });
 
-test("the fingerprint moves with HEAD, the index, origin and any changed file", async () => {
+/** Each mode's fingerprint and crew Git state's, which must be one value. */
+async function fingerprints(directory: string) {
+  const modes = await Promise.all(
+    (["branch", "committed", "working"] as const).map(
+      async (mode) => (await listed(directory, { mode })).fingerprint,
+    ),
+  );
+
+  // A new reader each time: a poll's answer is cached for 15 seconds.
+  const state = await createCrewGitReader(checkoutGit)(directory, signal);
+
+  return [...modes, state?.fingerprint];
+}
+
+test("the fingerprint is one value for crew Git state and every mode, and moves with each change", async () => {
   const directory = await checkout({ "file.txt": "a\n" });
   await mkdir(join(directory, "dir"));
   await writeFile(join(directory, "dir", "untracked"), "1\n");
   const seen = new Set<string>();
 
   const next = async () => {
-    const { fingerprint } = await listed(directory);
-    expect(seen.has(fingerprint)).toBe(false);
-    seen.add(fingerprint);
+    const [fingerprint, ...rest] = await fingerprints(directory);
+    expect(rest).toEqual([fingerprint, fingerprint, fingerprint]);
+    expect(seen.has(fingerprint ?? "")).toBe(false);
+    seen.add(fingerprint ?? "");
 
-    return fingerprint;
+    return fingerprint ?? "";
   };
 
   const first = await next();
-  expect((await listed(directory)).fingerprint).toBe(first);
+  expect(await fingerprints(directory)).toEqual(Array(4).fill(first));
 
-  // The same size: only the modification time differs.
-  await writeFile(join(directory, "dir", "untracked"), "2\n");
+  // A tracked file's size, then only its modification time.
+  await writeFile(join(directory, "file.txt"), "ab\n");
+  await next();
+  await writeFile(join(directory, "file.txt"), "ba\n");
+  await utimes(join(directory, "file.txt"), 1, 1);
+  await next();
+
+  // An untracked file's size, then only its modification time.
+  await writeFile(join(directory, "dir", "untracked"), "12\n");
+  await next();
+  await writeFile(join(directory, "dir", "untracked"), "21\n");
   await utimes(join(directory, "dir", "untracked"), 1, 1);
   await next();
+
+  // The index, HEAD's commit, then HEAD's branch at the same commit.
   await git(directory, "add", "dir/untracked");
   await next();
   await git(directory, "commit", "-qm", "c");
   await next();
+  await git(directory, "checkout", "-q", "-b", "other");
+  await next();
+
+  // The origin/HEAD commit.
   await git(directory, "update-ref", "refs/remotes/origin/main", "HEAD");
   await next();
 
@@ -404,6 +441,60 @@ test("the fingerprint moves with HEAD, the index, origin and any changed file", 
     kind: "stale",
     fingerprint: [...seen].at(-1) ?? "",
   });
+});
+
+test("a crew Git poll reads origin/HEAD once, for its base and the fingerprint", async () => {
+  const directory = await checkout({ "file.txt": "a\n" });
+  const main = await git(directory, "rev-parse", "origin/main");
+  const commands: string[] = [];
+
+  const counted: CheckoutGit = (path, reading) => {
+    const opened = checkoutGit(path, reading);
+
+    return {
+      ...opened,
+      command: (args) => {
+        commands.push(args[0] ?? "");
+
+        return opened.command(args);
+      },
+    };
+  };
+
+  // Without an upstream, the base is origin/HEAD's branch.
+  expect(await createCrewGitReader(counted)(directory, signal)).toMatchObject({
+    base: "origin/main",
+    ahead: 0,
+    behind: 0,
+  });
+  expect(commands).toEqual([
+    "rev-parse",
+    "rev-parse",
+    "for-each-ref",
+    "remote",
+    "rev-list",
+  ]);
+
+  // An annotated tag, and a tag of a tag, peel to the commit.
+  await git(directory, "tag", "-a", "-m", "one", "one", "origin/main");
+  await git(directory, "tag", "-a", "-m", "two", "two", "one");
+
+  for (const tag of ["one", "two"]) {
+    await git(
+      directory,
+      "update-ref",
+      "--no-deref",
+      "refs/remotes/origin/HEAD",
+      `refs/tags/${tag}`,
+    );
+
+    const [fingerprint, ...rest] = await fingerprints(directory);
+    expect(rest).toEqual([fingerprint, fingerprint, fingerprint]);
+    expect((await listed(directory)).base).toEqual({
+      ref: "origin/HEAD",
+      commit: main,
+    });
+  }
 });
 
 test("a checkout that keeps changing is retried once, then marked unstable or stale", async () => {
@@ -639,6 +730,128 @@ test("an untracked path Git will not index is listed without bytes; the rest kee
   expect(bytesOf(await content(directory, "a*")).toString()).toBe("star\n");
 });
 
+// Root reads a file of any mode.
+test.skipIf(process.getuid?.() === 0)(
+  "an untracked file Git cannot read is listed without bytes; the rest keep patches",
+  async () => {
+    const directory = await checkout();
+    await writeFile(join(directory, "locked"), "secret\n", { mode: 0o000 });
+    await writeFile(join(directory, "other"), "ok\n");
+    await symlink("locked", join(directory, "link"));
+
+    for (const mode of ["branch", "working"] as const) {
+      const result = await listed(directory, { mode });
+
+      expect(result.files).toEqual([
+        {
+          path: "link",
+          previousPath: null,
+          status: "added",
+          additions: 1,
+          deletions: 0,
+          untracked: true,
+          kind: "symlink",
+          size: 6,
+          patch: "@@ -0,0 +1 @@\n+locked\n\\ No newline at end of file\n",
+        },
+        {
+          path: "locked",
+          previousPath: null,
+          status: "added",
+          additions: 0,
+          deletions: 0,
+          untracked: true,
+          patch: null,
+        },
+        {
+          path: "other",
+          previousPath: null,
+          status: "added",
+          additions: 1,
+          deletions: 0,
+          untracked: true,
+          size: 3,
+          patch: "@@ -0,0 +1 @@\n+ok\n",
+        },
+      ]);
+
+      const rest = { mode, at: result.fingerprint };
+
+      expect(
+        await readDiff(
+          directory,
+          input({ kind: "patch", path: "locked", offset: 0 }, rest),
+          signal,
+        ),
+      ).toMatchObject({
+        kind: "patch",
+        file: { path: "locked", patch: null, untracked: true },
+      });
+      expect((await content(directory, "locked", "new", 0, rest)).kind).toBe(
+        "absent",
+      );
+    }
+
+    // Readable again, it has a patch like any other file.
+    await chmod(join(directory, "locked"), 0o644);
+    expect((await listed(directory)).files[1]).toMatchObject({
+      path: "locked",
+      patch: "@@ -0,0 +1 @@\n+secret\n",
+    });
+  },
+);
+
+// Root searches a directory of any mode.
+test.skipIf(process.getuid?.() === 0)(
+  "an untracked file in a directory this user may not search is listed without bytes",
+  async () => {
+    const directory = await checkout();
+    const hidden = join(directory, "hidden");
+    await mkdir(hidden);
+    await writeFile(join(hidden, "file"), "secret\n");
+    await writeFile(join(directory, "other"), "ok\n");
+    // Its names can be listed, so status shows the file, but not reached.
+    await chmod(hidden, 0o600);
+
+    try {
+      for (const mode of ["branch", "working"] as const) {
+        const result = await listed(directory, { mode });
+
+        expect(result.files).toEqual([
+          {
+            path: "hidden/file",
+            previousPath: null,
+            status: "added",
+            additions: 0,
+            deletions: 0,
+            untracked: true,
+            patch: null,
+          },
+          expect.objectContaining({
+            path: "other",
+            patch: "@@ -0,0 +1 @@\n+ok\n",
+          }),
+        ]);
+
+        const rest = { mode, at: result.fingerprint };
+
+        expect(
+          await readDiff(
+            directory,
+            input({ kind: "patch", path: "hidden/file", offset: 0 }, rest),
+            signal,
+          ),
+        ).toMatchObject({ kind: "patch", file: { patch: null } });
+        expect(
+          (await content(directory, "hidden/file", "new", 0, rest)).kind,
+        ).toBe("absent");
+      }
+    } finally {
+      await chmod(hidden, 0o700);
+    }
+  },
+);
+
 test("binary and empty files answer with bytes; each side exists only where the file does", async () => {
   const directory = await checkout({ "old.bin": "\0old" });
   await unlink(join(directory, "old.bin"));
@@ -817,6 +1030,217 @@ test("a list page ends before the file that would pass 4 MiB, and at 1,000 files
   expect(last.kind === "list" && last.files.map(({ path }) => path)).toEqual([
     "f1000",
   ]);
+});
+
+test("a list keeps patch bytes only up to its 4 MiB page, then stops Git", async () => {
+  const directory = await checkout();
+  const big = `${"y".repeat(99)}\n`.repeat(700);
+
+  const names = Array.from(
+    { length: 150 },
+    (_, index) => `big-${String(index).padStart(3, "0")}`,
+  );
+
+  for (const name of names) {
+    await writeFile(join(directory, name), big);
+  }
+
+  const parsers: DiffOutputParser[] = [];
+  const { feed } = DiffOutputParser.prototype;
+
+  const spy = spyOn(DiffOutputParser.prototype, "feed").mockImplementation(
+    function (this: DiffOutputParser, chunk: Buffer) {
+      if (!parsers.includes(this)) {
+        parsers.push(this);
+      }
+
+      return feed.call(this, chunk);
+    },
+  );
+
+  try {
+    const perPage = Math.floor(diffLimits.listPatches / diffLimits.inlinePatch);
+
+    for (const start of [0, perPage]) {
+      parsers.length = 0;
+      const page = await list(directory, {}, start);
+
+      if (page.kind !== "list") {
+        throw new Error(page.kind);
+      }
+
+      // The pages are as before: whole files, each with its first 64 KiB.
+      expect(page.files.map(({ path }) => path)).toEqual(
+        names.slice(start, start + perPage),
+      );
+      expect(page.files.every(({ patchNext }) => patchNext !== undefined)).toBe(
+        true,
+      );
+
+      expect(parsers.length).toBe(1);
+      const [parser] = parsers;
+
+      const kept =
+        parser?.entries.reduce((sum, entry) => sum + entry.keptBytes, 0) ?? 0;
+
+      // About one page, not 64 KiB for each of the 150 files.
+      expect(kept).toBeGreaterThan(
+        diffLimits.listPatches - diffLimits.inlinePatch,
+      );
+      expect(kept).toBeLessThanOrEqual(
+        diffLimits.listPatches + 2 * diffLimits.inlinePatch,
+      );
+
+      // Git stopped one file past the page; later files were never read.
+      expect(parser?.done).toBe(true);
+      expect(parser?.read).toBe(start + perPage + 1);
+    }
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("a list page ends before a file Git never reached, and the next page starts there", async () => {
+  const directory = await checkout();
+  const big = `${"y".repeat(99)}\n`.repeat(700);
+  const perPage = Math.floor(diffLimits.listPatches / diffLimits.inlinePatch);
+
+  const names = Array.from(
+    { length: perPage + 6 },
+    (_, index) => `c${String(index).padStart(3, "0")}`,
+  );
+
+  await writeFile(join(directory, "a"), "a\n");
+  await writeFile(join(directory, "b"), "b\n");
+
+  for (const name of names) {
+    await writeFile(join(directory, name), big);
+  }
+
+  // Git writes `b` last, after the files that fill the page's budget: the
+  // Order Git would use if it ever differed from byte order.
+  const order = join(root, `order-${count++}`);
+  await writeFile(order, "a\nc*\n");
+
+  const reordered = createCheckoutDiffReader((at, reading) => {
+    const live = checkoutGit(at, reading);
+
+    return {
+      ...live,
+      isolated: <T>(
+        head: string | null,
+        use: (checkout: IsolatedCheckout, stream: IsolatedStream) => Promise<T>,
+      ) =>
+        live.isolated(head, (isolated, stream) =>
+          use(isolated, (args, env, onData, input) => {
+            const at = args.indexOf("diff");
+
+            return stream(
+              at < 0 ? args : args.toSpliced(at + 1, 0, `-O${order}`),
+              env,
+              onData,
+              input,
+            );
+          }),
+        ),
+    };
+  });
+
+  const page = async (start: number) => {
+    const result = await reordered(
+      directory,
+      input({ kind: "list", start }),
+      signal,
+    );
+
+    if (result.kind !== "list") {
+      throw new Error(result.kind);
+    }
+
+    return result;
+  };
+
+  // Git stopped before `b`, which has hunks: never listed without them.
+  const first = await page(0);
+  expect(first.files.map(({ path }) => path)).toEqual(["a"]);
+  expect(first.next).toBe(1);
+
+  const second = await page(1);
+  expect(second.files[0]).toMatchObject({
+    path: "b",
+    patch: "@@ -0,0 +1 @@\n+b\n",
+  });
+  expect(second.files.map(({ path }) => path)).toEqual([
+    "b",
+    ...names.slice(0, perPage - 1),
+  ]);
+  expect(second.next).toBe(perPage + 1);
+});
+
+test("origin/HEAD as a tag of a tag is read as its commit", async () => {
+  const directory = await checkout();
+  const main = await git(directory, "rev-parse", "origin/main");
+  await git(directory, "tag", "-a", "-m", "one", "one", "origin/main");
+  await git(directory, "tag", "-a", "-m", "two", "two", "one");
+
+  // Git 2.43 peels `%(*objectname)` one level, to the tag `one`.
+  for (const tag of ["one", "two"]) {
+    await git(
+      directory,
+      "update-ref",
+      "--no-deref",
+      "refs/remotes/origin/HEAD",
+      `refs/tags/${tag}`,
+    );
+
+    expect(await readOriginHead(checkoutGit(directory, signal))).toEqual({
+      target: "",
+      short: "",
+      commit: main,
+    });
+  }
+});
+
+test("only a permission error makes a worktree file unreadable", async () => {
+  const directory = await checkout();
+  await writeFile(join(directory, "file"), "file\n");
+  const path = Buffer.from("file");
+  const real = fs.open;
+
+  // Each error as open raises it after lstat found a file.
+  const failing = (code: string) =>
+    spyOn(fs, "open").mockImplementation((async (target, flags, mode) => {
+      if (String(target).endsWith("/file")) {
+        throw Object.assign(new Error(code), { code });
+      }
+
+      return real(target, flags, mode);
+    }) as typeof fs.open);
+
+  for (const [code, expected] of [
+    ["EACCES", false],
+    ["ENOENT", true],
+    ["ELOOP", true],
+  ] as const) {
+    const spy = failing(code);
+
+    try {
+      expect(await openable(directory, path)).toBe(expected);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  const spy = failing("EMFILE");
+
+  try {
+    await expect(openable(directory, path)).rejects.toThrow("EMFILE");
+  } finally {
+    spy.mockRestore();
+  }
+
+  expect(await openable(directory, path)).toBe(true);
+  expect(await openable(directory, Buffer.from("missing"))).toBe(true);
 });
 
 test("an unborn branch has no head; without origin there is no base", async () => {
@@ -1105,6 +1529,65 @@ test("an untracked path deleted just before git add is computed again", async ()
   expect(stale).toEqual({ kind: "stale", fingerprint: expect.any(String) });
 });
 
+// Root reads a file of any mode.
+test.skipIf(process.getuid?.() === 0)(
+  "an untracked file that becomes unreadable after its check is computed again without bytes",
+  async () => {
+    const directory = await checkout();
+    const locked = join(directory, "locked");
+    await writeFile(locked, "secret\n");
+    await writeFile(join(directory, "other"), "ok\n");
+
+    for (const request of [
+      { kind: "list", start: 0 },
+      { kind: "patch", path: "other", offset: 0 },
+    ] as const) {
+      await chmod(locked, 0o644);
+      let adds = 0;
+
+      // Readable when checked, then not before Git reads it.
+      const readable = await listed(directory);
+
+      const result = await beforeAdd(async () => {
+        if (adds++ === 0) {
+          await chmod(locked, 0o000);
+        }
+      })(directory, input(request), signal);
+
+      const unreadable = await listed(directory);
+
+      expect(unreadable.fingerprint).not.toBe(readable.fingerprint);
+      expect(result).toMatchObject({ fingerprint: unreadable.fingerprint });
+      expect(
+        await readDiff(
+          directory,
+          input(
+            { kind: "patch", path: "other", offset: 0 },
+            { at: readable.fingerprint },
+          ),
+          signal,
+        ),
+      ).toEqual({ kind: "stale", fingerprint: unreadable.fingerprint });
+      expect(adds).toBe(2);
+      expect(result).toMatchObject(
+        request.kind === "list"
+          ? {
+              kind: "list",
+              unstable: false,
+              files: [
+                { path: "locked", untracked: true, patch: null },
+                { path: "other", patch: "@@ -0,0 +1 @@\n+ok\n" },
+              ],
+            }
+          : {
+              kind: "patch",
+              file: { path: "other", patch: "@@ -0,0 +1 @@\n+ok\n" },
+            },
+      );
+    }
+  },
+);
+
 test("git add failing on an unchanged checkout is still a failure", async () => {
   const directory = await checkout();
   await writeFile(join(directory, "new"), "new\n");
@@ -1116,4 +1599,41 @@ test("git add failing on an unchanged checkout is still a failure", async () => 
       signal,
     ),
   ).rejects.toThrow("Untracked files unavailable");
+});
+
+test("git diff failing on an unchanged checkout is still a failure", async () => {
+  const directory = await checkout();
+  await writeFile(join(directory, "new"), "new\n");
+  // Untracked but never indexed, so never checked again.
+  await mkdir(join(directory, "inner"));
+  await git(join(directory, "inner"), "init", "--quiet");
+
+  // Every untracked file stays readable: nothing to compute again.
+  const reader = createCheckoutDiffReader((at, reading) => {
+    const live = checkoutGit(at, reading);
+
+    return {
+      ...live,
+      isolated: <T>(
+        head: string | null,
+        use: (checkout: IsolatedCheckout, stream: IsolatedStream) => Promise<T>,
+      ) =>
+        live.isolated(head, (isolated, stream) =>
+          use(isolated, (args, env, onData, stdin) =>
+            args.includes("diff")
+              ? Promise.resolve(128)
+              : stream(args, env, onData, stdin),
+          ),
+        ),
+    };
+  });
+
+  for (const request of [
+    { kind: "list", start: 0 },
+    { kind: "patch", path: "new", offset: 0 },
+  ] as const) {
+    await expect(reader(directory, input(request), signal)).rejects.toThrow(
+      "Git state unavailable.",
+    );
+  }
 });
