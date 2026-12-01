@@ -34,6 +34,8 @@ export const MAX_ACTIVITY_BYTES = 512 * 1024;
 export const HEADERS_TIMEOUT_MS = 10_000;
 export const REQUEST_TIMEOUT_MS = 30_000;
 
+export class RetryTeamsActivity extends Error {}
+
 export type TeamsListenerOptions = {
   verifyToken: (authorization: string | undefined) => Promise<VerifiedToken>;
   checkActivity: (
@@ -60,6 +62,12 @@ export function createTeamsListener(options: TeamsListenerOptions): Server {
     },
     (req, res) => {
       handle(req, res).catch((err) => {
+        if (err instanceof RetryTeamsActivity) {
+          refuse(req, res, 503);
+
+          return;
+        }
+
         options.log(`failed to handle a Teams activity: ${describeError(err)}`);
         sendJson(res, 500);
       });

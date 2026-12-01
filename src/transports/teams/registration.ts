@@ -29,7 +29,7 @@ import {
   verifyBotFrameworkToken,
 } from "./botframework-auth";
 import { ConnectorClient, ManagedIdentityTokenProvider } from "./connector";
-import { createTeamsListener } from "./http";
+import { RetryTeamsActivity, createTeamsListener } from "./http";
 import { teamsImageTransport } from "./images";
 import { TeamsDesignReviews } from "./design-reviews";
 import { TeamsPresence } from "./presence";
@@ -86,12 +86,17 @@ function conversationAccess(
     : undefined;
 }
 
+function hasHumanAuthority(config: TeamsConfig, user: string) {
+  return (
+    !config.fleetPolicy || fleetAuthority(config.fleetPolicy, user) === "human"
+  );
+}
+
 function allowedHuman(config: TeamsConfig, activity: TeamsActivity) {
   const user = activity.from.aadObjectId?.toLowerCase();
 
   return user &&
-    (!config.fleetPolicy ||
-      fleetAuthority(config.fleetPolicy, user) === "human") &&
+    hasHumanAuthority(config, user) &&
     activityTenantMatches(activity, config.tenantId) &&
     activity.recipient.id.toLowerCase() ===
       `28:${config.botClientId.toLowerCase()}` &&
@@ -501,13 +506,17 @@ export class TeamsRegistration {
       return false;
     }
 
+    if (outcome === "retry") {
+      throw new RetryTeamsActivity("Teams design opening receipt is pending");
+    }
+
     if (outcome !== "duplicate") {
       const replies = {
         recorded: "Your decision is recorded in Subspace.",
         stale:
-          "This design request has changed. Open the decision in Subspace and check the current revision.",
+          "I couldn't match this reply to a current review. Open the decision in Subspace and check the current revision.",
         waiting:
-          "The design screenshots are still being delivered. Reply after all of them arrive.",
+          "This request hasn't finished posting its screenshots. Send a new reply once they all arrive, or open the decision in Subspace.",
         failed:
           "I couldn't confirm this reply was recorded. Check the decision in Subspace.",
       };
@@ -935,7 +944,7 @@ export class TeamsRegistration {
 
         return open() && group !== null && allowed(group.user);
       },
-      allowed,
+      (user) => hasHumanAuthority(this.config, user) && allowed(user),
       async (activity) => {
         const group = reviews.group();
 

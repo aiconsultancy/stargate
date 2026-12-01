@@ -54,7 +54,11 @@ const evidenceSchema = Schema.Struct({
 
 type Review = typeof reviewSchema.Type;
 
-type Prompt = { message: string; completedAt: number | null } & Pick<
+type Prompt = {
+  message: string;
+  sentAt: number;
+  completedAt: number | null;
+} & Pick<
   Review,
   | "projectId"
   | "decisionId"
@@ -80,6 +84,13 @@ type PendingReply = {
   user: string;
   payload: string;
   expires: number;
+};
+
+type EarlyReply = {
+  message: string;
+  replyTo: string;
+  user: string;
+  outcome?: "waiting" | "duplicate";
 };
 
 const sevenDaysMs = 7 * 86_400_000;
@@ -148,6 +159,9 @@ function previewLink(
 export class TeamsDesignReviews {
   private nextPoll = 0;
   private offset = 0;
+  private openingPost:
+    | { settled: Promise<void>; earlyReplies: EarlyReply[] }
+    | undefined;
   private readonly replying = new Set<string>();
 
   public constructor(
@@ -392,6 +406,13 @@ export class TeamsDesignReviews {
 
       mark.run(1, ...key);
 
+      const initial = message ? undefined : Promise.withResolvers<void>();
+      const earlyReplies: EarlyReply[] = [];
+
+      if (initial) {
+        this.openingPost = { settled: initial.promise, earlyReplies };
+      }
+
       try {
         const receipt = await send(activity);
 
@@ -403,6 +424,17 @@ export class TeamsDesignReviews {
 
         if (!receipt) {
           return;
+        }
+
+        // Save early matches before the receipt can make the review answerable.
+        for (const early of earlyReplies) {
+          if (early.replyTo === receipt) {
+            early.outcome = this.dismissReply(
+              early.message,
+              early.user,
+              "waiting",
+            );
+          }
         }
 
         message ??= receipt;
@@ -418,6 +450,11 @@ export class TeamsDesignReviews {
         }
 
         throw error;
+      } finally {
+        if (initial) {
+          initial.resolve();
+          this.openingPost = undefined;
+        }
       }
     }
   }
@@ -443,34 +480,53 @@ export class TeamsDesignReviews {
       return;
     }
 
-    const since = this.clock() - sevenDaysMs;
-
-    const select = `SELECT projectId, decisionId, decisionVersion, documentId, designRevision, message, completedAt
-      FROM design_review_prompts WHERE conversation=? AND sentAt>=? AND message IS NOT NULL`;
+    const select = `SELECT projectId, decisionId, decisionVersion, documentId, designRevision, message, sentAt, completedAt
+      FROM design_review_prompts WHERE conversation=? AND message IS NOT NULL`;
 
     const prompt = referenced
       ? this.db
-          .query<Prompt, [string, number, string, number]>(
+          .query<Prompt, [string, string, number]>(
             `${select} AND identifier=? AND decisionVersion=?`,
           )
-          .get(conversation, since, referenced.identifier, referenced.version)
+          .get(conversation, referenced.identifier, referenced.version)
       : activity.replyToId
         ? this.db
-            .query<Prompt, [string, number, string]>(`${select} AND message=?`)
-            .get(conversation, since, activity.replyToId)
+            .query<Prompt, [string, string]>(`${select} AND message=?`)
+            .get(conversation, activity.replyToId)
         : null;
 
     if (!prompt) {
+      if (referenced) {
+        return this.dismissReply(activity.id, user, "stale");
+      }
+
+      // Teams can deliver the first post before returning its message ID.
+      const { id, replyToId } = activity;
+      const post = this.openingPost;
+
+      if (replyToId && post) {
+        const early: EarlyReply = { message: id, replyTo: replyToId, user };
+        post.earlyReplies.push(early);
+
+        return Promise.race([
+          post.settled.then(() => early.outcome),
+          delay(250, "retry" as const, { signal }),
+        ]);
+      }
+
       return;
     }
 
-    const { message, completedAt, ...target } = prompt;
+    const { message, sentAt, completedAt, ...target } = prompt;
+    const observedAt = this.clock();
 
-    if (!completedAt) {
-      return "waiting";
+    if (sentAt < observedAt - sevenDaysMs) {
+      return this.dismissReply(activity.id, user, "stale");
     }
 
-    const observedAt = this.clock();
+    if (!completedAt) {
+      return this.dismissReply(activity.id, user, "waiting");
+    }
 
     const timestamp = activity.timestamp
       ? Date.parse(activity.timestamp)
@@ -482,7 +538,7 @@ export class TeamsDesignReviews {
       timestamp < observedAt - 5 * 60_000 ||
       timestamp > observedAt + 30_000
     ) {
-      return "stale";
+      return this.dismissReply(activity.id, user, "stale");
     }
 
     const payload = JSON.stringify({
@@ -514,16 +570,52 @@ export class TeamsDesignReviews {
       : "duplicate";
   }
 
+  private dismissReply<Outcome extends "waiting" | "stale">(
+    message: string,
+    user: string,
+    outcome: Outcome,
+  ) {
+    const claimed = this.db
+      .query(`INSERT OR IGNORE INTO design_review_replies
+      (conversation,message,user,payload,expires,complete) VALUES(?,?,?,'',?,1)`)
+      .run(this.options.conversation, message, user, this.clock());
+
+    return claimed.changes ? outcome : "duplicate";
+  }
+
   private async retryReplies(
     allowed: (user: string) => boolean,
     signal: AbortSignal,
   ) {
     const now = this.clock();
+    const { conversation } = this.options;
+
+    this.db
+      .query("DELETE FROM design_review_replies WHERE complete=1 AND expires<?")
+      .run(now - sevenDaysMs);
     this.db
       .query(
         "UPDATE design_review_replies SET payload='', complete=1 WHERE complete=0 AND expires<=?",
       )
       .run(now);
+
+    const senders = this.db
+      .query<
+        { user: string },
+        [string]
+      >(`SELECT DISTINCT user FROM design_review_replies
+      WHERE conversation=? AND complete=0`)
+      .all(conversation);
+
+    const dismissSender = this.db
+      .query(`UPDATE design_review_replies SET payload='', complete=1
+      WHERE conversation=? AND user=? AND complete=0`);
+
+    for (const { user } of senders) {
+      if (!allowed(user)) {
+        dismissSender.run(conversation, user);
+      }
+    }
 
     const pending = this.db
       .query<
@@ -531,7 +623,7 @@ export class TeamsDesignReviews {
         [string, number]
       >(`SELECT message,user,payload,expires
       FROM design_review_replies WHERE conversation=? AND complete=0 AND expires>? ORDER BY expires LIMIT 4`)
-      .all(this.options.conversation, now);
+      .all(conversation, now);
 
     for (const reply of pending) {
       if (allowed(reply.user)) {
