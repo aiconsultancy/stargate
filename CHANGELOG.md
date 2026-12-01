@@ -4,7 +4,8 @@
 
 ### Feature flags
 
-- New flags: none.
+- Teams `designReviews.approvalCards` adds interactive design approval controls.
+  The default is off.
 - Default changes: none.
 - Enabled by default: none.
 

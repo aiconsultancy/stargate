@@ -42,7 +42,11 @@ export type TeamsListenerOptions = {
     token: VerifiedToken,
     activity: Record<string, unknown>,
   ) => void;
-  onActivity: (activity: Record<string, unknown>) => Promise<void>;
+  onActivity: (activity: Record<string, unknown>) => Promise<void | {
+    statusCode: 200;
+    type: "application/vnd.microsoft.activity.message";
+    value: string;
+  }>;
   log: Logger;
   // Overridable so tests can prove the limits without waiting 30 seconds.
   headersTimeoutMs?: number;
@@ -172,7 +176,10 @@ export function createTeamsListener(options: TeamsListenerOptions): Server {
     }
 
     // 3. Tenant, sender allow-list and forwarding happen in the channel.
-    await options.onActivity(activity as Record<string, unknown>);
-    sendJson(res, 200);
+    const result = await options.onActivity(
+      activity as Record<string, unknown>,
+    );
+
+    sendJson(res, 200, result);
   }
 }

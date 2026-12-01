@@ -310,15 +310,21 @@ A rear admiral registration can opt in to `designReviews` with `fleetId`,
 chat that the gateway has already learned from an authenticated member. The
 optional `previewHost` limits clickable mock-up links to one HTTPS host.
 
+Set `designReviews.approvalCards` to `true` to publish a Teams Adaptive Card
+after the screenshots arrive. The card identifies the exact revision and
+offers **Approve** and **Request changes**. Request changes requires written
+feedback. The installed bot checks the authenticated Teams user's authority
+and records the action through the protected relay. The versioned text command
+in the opening message is available if a client cannot use the card.
+
 The protected relay supplies explicit design review requests and the current
 revision's issue screenshots. Stargate posts the decision reference and design
-revision with the evidence. A permitted human replies directly to that post with
-`Approve` or `Request changes: <notes>`. Stargate binds the incoming reply to the
+revision with the evidence. A permitted human can reply to the opening message
+or the confirmed card with `Approve` or `Request changes: <notes>`. Stargate binds the incoming reply to the
 stored outbound message, the authorised human and the original decision version.
 The relay authenticates to the tracker, which records the outcome and the
-original Teams reply ID. Replies to the opening message and commands with an
-explicit version stay in the design review flow. The message includes the
-versioned command for clients that omit reply metadata.
+original Teams reply ID. The opening message includes versioned commands for
+clients that omit reply metadata or cannot use the card.
 
 A moved decision, stale version or answer from another chat cannot resolve the
 proposal. Open the decision in your tracker if the Teams request is more than

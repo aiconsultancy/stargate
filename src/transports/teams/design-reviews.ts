@@ -1,9 +1,10 @@
 import type { Database } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { Result, Schema } from "effect";
 import { settingsUUID } from "../../config/settings-schema";
 import { checkServiceSocket } from "../../lib/unix-socket";
-import type { TeamsActivity } from "./activity";
+import type { DesignCardInvoke, TeamsActivity } from "./activity";
 import { type OutgoingActivity, isDefiniteRefusal } from "./connector";
 import { inlineScreenshot, screenshotActivity } from "./images";
 import { extractText, quotedReplies } from "./teams";
@@ -72,10 +73,13 @@ type Options = {
   tenant: string;
   conversation: string;
   relaySocket: string;
+  approvalCards?: boolean | undefined;
   previewHost?: string | undefined;
 };
 
 type Send = (activity: OutgoingActivity) => Promise<string | null | undefined>;
+
+type RecordedAnswer = "recorded" | "stale" | "failed" | "duplicate";
 
 type Group = { service: string; user: string };
 
@@ -156,6 +160,71 @@ function previewLink(
   return;
 }
 
+function approvalCard(
+  review: Review,
+  reviewToken: string,
+  previewHost: string | undefined,
+): OutgoingActivity {
+  const action = (
+    title: string,
+    verb: string,
+    associatedInputs: "auto" | "none",
+  ) => ({
+    type: "Action.Execute",
+    title,
+    verb,
+    associatedInputs,
+    data: { reviewToken },
+  });
+
+  return {
+    type: "message",
+    attachments: [
+      {
+        contentType: "application/vnd.microsoft.card.adaptive",
+        content: {
+          type: "AdaptiveCard",
+          version: "1.5",
+          body: [
+            {
+              type: "TextBlock",
+              text: `Review ${review.issue} design`,
+              weight: "Bolder",
+              size: "Medium",
+              wrap: true,
+            },
+            {
+              type: "TextBlock",
+              text: `${review.document} revision ${review.designRevision} · Decision ${review.identifier} v${review.decisionVersion}`,
+              wrap: true,
+            },
+            {
+              type: "TextBlock",
+              text:
+                previewLink(review.previewUrl, previewHost) ??
+                "Review the screenshots in this conversation.",
+              wrap: true,
+            },
+            {
+              type: "Input.Text",
+              id: "revisionNotes",
+              label: "Feedback for requested changes",
+              isMultiline: true,
+              isRequired: true,
+              maxLength: 2000,
+              errorMessage: "Describe what needs to change.",
+            },
+          ],
+          actions: [
+            action("Approve", "approveDesign", "none"),
+            action("Request changes", "requestDesignChanges", "auto"),
+          ],
+        },
+      },
+    ],
+  };
+}
+
 export class TeamsDesignReviews {
   private nextPoll = 0;
   private offset = 0;
@@ -163,6 +232,7 @@ export class TeamsDesignReviews {
     | { settled: Promise<void>; earlyReplies: EarlyReply[] }
     | undefined;
   private readonly replying = new Set<string>();
+  private readonly postingCards = new Set<string>();
 
   public constructor(
     private readonly db: Database,
@@ -181,6 +251,10 @@ export class TeamsDesignReviews {
       expires INTEGER NOT NULL, complete INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (conversation, message)
     ); CREATE TABLE IF NOT EXISTS design_review_groups (
       conversation TEXT PRIMARY KEY, service TEXT NOT NULL, user TEXT NOT NULL
+    ); CREATE TABLE IF NOT EXISTS design_review_cards (
+      conversation TEXT NOT NULL, decisionId TEXT NOT NULL, decisionVersion INTEGER NOT NULL,
+      token TEXT NOT NULL UNIQUE, message TEXT, inFlight INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (conversation, decisionId, decisionVersion)
     )`);
   }
 
@@ -317,7 +391,13 @@ export class TeamsDesignReviews {
       WHERE conversation=? AND decisionId=? AND decisionVersion=?`)
       .get(...key);
 
-    if (delivery?.inFlight || delivery?.completedAt) {
+    if (delivery?.inFlight) {
+      return;
+    }
+
+    if (delivery?.completedAt) {
+      await this.postCard(review, key, send);
+
       return;
     }
 
@@ -377,8 +457,10 @@ export class TeamsDesignReviews {
       `Decision ${review.identifier}, version ${review.decisionVersion}.`,
       previewLink(review.previewUrl, previewHost),
       `Review all ${images.length} attached screenshot${images.length === 1 ? "" : "s"} before answering.`,
-      "Reply to this message with **Approve** or **Request changes: ...**.",
-      `If you cannot reply to the message, type **Approve ${review.identifier} v${review.decisionVersion}** or **Request changes ${review.identifier} v${review.decisionVersion}: ...**.`,
+      this.options.approvalCards
+        ? "Use the approval card once all screenshots are in the conversation."
+        : "Reply to this message with **Approve** or **Request changes: ...**.",
+      `You can also type **Approve ${review.identifier} v${review.decisionVersion}** or **Request changes ${review.identifier} v${review.decisionVersion}: ...**.`,
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -393,9 +475,11 @@ export class TeamsDesignReviews {
       .query(`UPDATE design_review_prompts SET inFlight=0, message=?, sentCount=?, completedAt=?
       WHERE conversation=? AND decisionId=? AND decisionVersion=?`);
 
-    for (const [index, image] of images.entries()) {
-      if (index < (delivery?.sentCount ?? 0)) {
-        continue;
+    for (let index = delivery?.sentCount ?? 0; index < images.length; index++) {
+      const image = images[index];
+
+      if (!image) {
+        throw new Error("Teams design screenshot unavailable");
       }
 
       const activity = screenshotActivity(
@@ -438,6 +522,7 @@ export class TeamsDesignReviews {
         }
 
         message ??= receipt;
+
         delivered.run(
           message,
           index + 1,
@@ -457,6 +542,156 @@ export class TeamsDesignReviews {
         }
       }
     }
+
+    await this.postCard(review, key, send);
+  }
+
+  private async postCard(
+    review: Review,
+    key: readonly [string, string, number],
+    send: Send,
+  ) {
+    if (!this.options.approvalCards) {
+      return;
+    }
+
+    this.db
+      .query(
+        "INSERT OR IGNORE INTO design_review_cards(conversation,decisionId,decisionVersion,token) VALUES(?,?,?,?)",
+      )
+      .run(...key, randomUUID());
+
+    const stored = this.db
+      .query<
+        { token: string; message: string | null; inFlight: number },
+        [string, string, number]
+      >(
+        "SELECT token, message, inFlight FROM design_review_cards WHERE conversation=? AND decisionId=? AND decisionVersion=?",
+      )
+      .get(...key);
+
+    if (!stored || stored.message || stored.inFlight) {
+      return;
+    }
+
+    const update = this.db
+      .query(`UPDATE design_review_cards SET inFlight=?, message=?
+      WHERE conversation=? AND decisionId=? AND decisionVersion=?`);
+
+    update.run(1, null, ...key);
+    this.postingCards.add(stored.token);
+
+    try {
+      const receipt = await send(
+        approvalCard(review, stored.token, this.options.previewHost),
+      );
+
+      // An absent receipt leaves the attempt in flight to avoid posting a duplicate card.
+      if (receipt || receipt === null) {
+        update.run(0, receipt, ...key);
+      }
+    } catch (error) {
+      if (isDefiniteRefusal(error)) {
+        update.run(0, null, ...key);
+      }
+
+      throw error;
+    } finally {
+      this.postingCards.delete(stored.token);
+    }
+  }
+
+  public async answerCard(
+    activity: DesignCardInvoke,
+    user: string,
+    signal: AbortSignal,
+  ): Promise<
+    | RecordedAnswer
+    | "waiting"
+    | "received"
+    | "notesRequired"
+    | "useText"
+    | undefined
+  > {
+    const { conversation } = this.options;
+    const action = activity.value.action;
+
+    if (
+      !this.options.approvalCards ||
+      activity.conversation.id !== conversation
+    ) {
+      return;
+    }
+
+    const choice = designAnswer(
+      action.verb === "approveDesign"
+        ? "Approve"
+        : `Request changes: ${action.data.revisionNotes ?? ""}`,
+    );
+
+    if (!choice) {
+      return "notesRequired";
+    }
+
+    const prompt = this.db
+      .query<
+        Prompt & { cardMessage: string | null; inFlight: number },
+        [string, string]
+      >(`SELECT p.projectId, p.decisionId, p.decisionVersion, p.documentId, p.designRevision,
+      p.message, p.sentAt, p.completedAt, c.message AS cardMessage, c.inFlight
+      FROM design_review_cards c JOIN design_review_prompts p USING (conversation,decisionId,decisionVersion)
+      WHERE c.conversation=? AND c.token=?`)
+      .get(conversation, action.data.reviewToken);
+
+    if (!prompt) {
+      return "stale";
+    }
+
+    const { cardMessage, inFlight, ...target } = prompt;
+    let deliveryMessage = cardMessage;
+
+    if (!deliveryMessage) {
+      if (!inFlight) {
+        return "stale";
+      }
+
+      if (this.postingCards.has(action.data.reviewToken)) {
+        return "waiting";
+      }
+
+      if (!activity.replyToId) {
+        return "useText";
+      }
+
+      // Teams verified the action. Its token was sent only on this card.
+      this.db
+        .query(`UPDATE design_review_cards SET message=?, inFlight=0
+        WHERE conversation=? AND token=? AND message IS NULL AND inFlight=1`)
+        .run(activity.replyToId, conversation, action.data.reviewToken);
+      deliveryMessage = activity.replyToId;
+    }
+
+    if (activity.replyToId && activity.replyToId !== deliveryMessage) {
+      return "stale";
+    }
+
+    const submission = this.recordAnswer(
+      target,
+      choice,
+      {
+        id: activity.id,
+        timestamp: activity.timestamp ?? new Date(this.clock()).toISOString(),
+      },
+      user,
+      signal,
+      "card",
+    );
+
+    // The durable reply remains queued if the relay is slower than the Teams invoke.
+    return Promise.race([
+      submission,
+      delay(2500, "received" as const, { signal }),
+    ]);
   }
 
   // Called only for an authenticated platform activity whose human and chat have been checked.
@@ -465,7 +700,7 @@ export class TeamsDesignReviews {
     user: string,
     signal: AbortSignal,
   ) {
-    const { conversation, tenant } = this.options;
+    const { conversation } = this.options;
 
     if (activity.conversation.id !== conversation) {
       return;
@@ -480,18 +715,22 @@ export class TeamsDesignReviews {
       return;
     }
 
-    const select = `SELECT projectId, decisionId, decisionVersion, documentId, designRevision, message, sentAt, completedAt
-      FROM design_review_prompts WHERE conversation=? AND message IS NOT NULL`;
+    const select = `SELECT p.projectId, p.decisionId, p.decisionVersion, p.documentId, p.designRevision,
+      p.message, p.sentAt, p.completedAt FROM design_review_prompts p
+      LEFT JOIN design_review_cards c USING (conversation, decisionId, decisionVersion)
+      WHERE p.conversation=? AND p.message IS NOT NULL`;
 
     const prompt = referenced
       ? this.db
           .query<Prompt, [string, string, number]>(
-            `${select} AND identifier=? AND decisionVersion=?`,
+            `${select} AND p.identifier=? AND p.decisionVersion=?`,
           )
           .get(conversation, referenced.identifier, referenced.version)
       : activity.replyToId
         ? this.db
-            .query<Prompt, [string, string]>(`${select} AND message=?`)
+            .query<Prompt, [string, string]>(
+              `${select} AND (p.message=?2 OR c.message=?2)`,
+            )
             .get(conversation, activity.replyToId)
         : null;
 
@@ -517,28 +756,41 @@ export class TeamsDesignReviews {
       return;
     }
 
+    return this.recordAnswer(prompt, choice, activity, user, signal);
+  }
+
+  private recordAnswer(
+    prompt: Prompt,
+    choice: NonNullable<ReturnType<typeof designAnswer>>,
+    activity: { id: string; timestamp?: string | undefined },
+    user: string,
+    signal: AbortSignal,
+    source: "text" | "card" = "text",
+  ): Promise<RecordedAnswer> | "stale" | "waiting" | "duplicate" {
+    const { conversation, tenant } = this.options;
     const { message, sentAt, completedAt, ...target } = prompt;
+    const { id: replyId, timestamp: activityTimestamp } = activity;
     const observedAt = this.clock();
 
     if (sentAt < observedAt - sevenDaysMs) {
-      return this.dismissReply(activity.id, user, "stale");
+      return this.dismissReply(replyId, user, "stale");
     }
 
     if (!completedAt) {
-      return this.dismissReply(activity.id, user, "waiting");
+      return this.dismissReply(replyId, user, "waiting");
     }
 
-    const timestamp = activity.timestamp
-      ? Date.parse(activity.timestamp)
+    const timestamp = activityTimestamp
+      ? Date.parse(activityTimestamp)
       : Number.NaN;
 
     if (
       !Number.isFinite(timestamp) ||
-      timestamp < completedAt ||
+      timestamp < (source === "card" ? sentAt : completedAt) ||
       timestamp < observedAt - 5 * 60_000 ||
       timestamp > observedAt + 30_000
     ) {
-      return this.dismissReply(activity.id, user, "stale");
+      return this.dismissReply(replyId, user, "stale");
     }
 
     const payload = JSON.stringify({
@@ -548,19 +800,19 @@ export class TeamsDesignReviews {
       conversationId: conversation,
       approverObjectId: user,
       requestMessageId: message,
-      replyMessageId: activity.id,
+      replyMessageId: replyId,
       observedAt: Math.floor(timestamp / 1000),
     });
 
     const claimed = this.db
       .query(`INSERT OR IGNORE INTO design_review_replies
       (conversation,message,user,payload,expires) VALUES(?,?,?,?,?)`)
-      .run(conversation, activity.id, user, payload, observedAt + 5 * 60_000);
+      .run(conversation, replyId, user, payload, observedAt + 5 * 60_000);
 
     return claimed.changes
       ? this.submitReply(
           {
-            message: activity.id,
+            message: replyId,
             user,
             payload,
             expires: observedAt + 5 * 60_000,
@@ -632,7 +884,10 @@ export class TeamsDesignReviews {
     }
   }
 
-  private async submitReply(reply: PendingReply, signal: AbortSignal) {
+  private async submitReply(
+    reply: PendingReply,
+    signal: AbortSignal,
+  ): Promise<RecordedAnswer> {
     if (this.replying.has(reply.message) || reply.expires <= this.clock()) {
       return "duplicate";
     }

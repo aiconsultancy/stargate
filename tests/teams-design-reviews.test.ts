@@ -483,3 +483,286 @@ test("the Teams registration consumes stale commands and retries only current hu
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test.each(["delivered", "refused", "unconfirmed"] as const)(
+  "keeps design replies safe when the card is %s",
+  async (delivery) => {
+    const directory = mkdtempSync(join(homedir(), ".teams-design-card-"));
+    const socket = join(directory, "relay");
+    const db = new Database(":memory:");
+    const received: unknown[] = [];
+
+    const relay = Bun.serve({
+      unix: socket,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+
+        if (path.endsWith("/teams-design-requests")) {
+          return Response.json({ items: [decision] });
+        }
+
+        if (path.endsWith("/evidence")) {
+          return Response.json({ screenshots: [screenshot, screenshot] });
+        }
+
+        received.push(await request.json());
+
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    try {
+      chmodSync(socket, 0o660);
+
+      const conversation = {
+        id: "design-review-group",
+        conversationType: "groupChat",
+        tenantId: TENANT_ID,
+      } as const;
+
+      let now = Date.now();
+      const signal = new AbortController().signal;
+
+      const options = {
+        fleetId: decision.projectId,
+        tenant: TENANT_ID,
+        conversation: conversation.id,
+        relaySocket: socket,
+        previewHost: "preview.example.com",
+      };
+
+      const design = new TeamsDesignReviews(
+        db,
+        { ...options, approvalCards: true },
+        () => now,
+      );
+
+      const messages: OutgoingActivity[] = [];
+
+      const earlyClick = (reviewToken: string) =>
+        ({
+          ...activity({ id: "early-click", conversation, replyToId: "post-3" }),
+          type: "invoke",
+          name: "adaptiveCard/action",
+          value: {
+            trigger: "manual",
+            action: {
+              type: "Action.Execute",
+              verb: "approveDesign",
+              data: { reviewToken },
+            },
+          },
+        }) as const;
+
+      await design.poll(async (outgoing) => {
+        messages.push(outgoing);
+
+        if (messages.length === 3) {
+          const card = outgoing.attachments?.[0];
+
+          if (card?.contentType !== "application/vnd.microsoft.card.adaptive") {
+            throw new Error("Expected card after screenshots");
+          }
+
+          const actions = card.content["actions"] as {
+            data: { reviewToken: string };
+          }[];
+
+          const token = actions[0]?.data.reviewToken;
+
+          if (!token) {
+            throw new Error("Expected a persisted review token");
+          }
+
+          expect(
+            await design.answerCard(earlyClick(token), HUMAN, signal),
+          ).toBe("waiting");
+          now += 1000;
+
+          if (delivery !== "delivered") {
+            return delivery === "refused" ? null : undefined;
+          }
+        }
+
+        return `post-${messages.length}`;
+      }, signal);
+
+      expect(
+        messages.map((message) => message.attachments?.[0]?.contentType),
+      ).toEqual([
+        "image/png",
+        "image/png",
+        "application/vnd.microsoft.card.adaptive",
+      ]);
+
+      if (delivery === "refused") {
+        const restarted = new TeamsDesignReviews(db, options, () => now);
+        await restarted.poll(() => {
+          throw new Error("The screenshots were already delivered");
+        }, signal);
+
+        const reply = activity({
+          id: "text-fallback",
+          conversation,
+          replyToId: "post-1",
+          text: "Approve",
+          timestamp: new Date(now).toISOString(),
+        });
+
+        expect(await restarted.answer(reply, HUMAN, signal)).toBe("recorded");
+        expect(received).toEqual([
+          expect.objectContaining({
+            requestMessageId: "post-1",
+            optionId: "approve-design",
+          }),
+        ]);
+
+        return;
+      }
+
+      const attachment = messages[2]?.attachments?.[0];
+
+      if (
+        attachment?.contentType !== "application/vnd.microsoft.card.adaptive"
+      ) {
+        throw new Error("Expected an approval card");
+      }
+
+      const actions = attachment.content["actions"] as {
+        data: { reviewToken: string };
+        verb: string;
+      }[];
+
+      const token = actions[0]?.data.reviewToken;
+
+      if (!token) {
+        throw new Error("Expected a persisted review token");
+      }
+
+      if (delivery === "unconfirmed") {
+        const restarted = new TeamsDesignReviews(
+          db,
+          { ...options, approvalCards: true },
+          () => now,
+        );
+
+        let sends = 0;
+        await restarted.poll(async () => {
+          sends++;
+
+          return "unexpected-post";
+        }, signal);
+        expect(sends).toBe(0);
+
+        const click = earlyClick(token);
+        expect(
+          await restarted.answerCard(
+            { ...click, replyToId: undefined },
+            HUMAN,
+            signal,
+          ),
+        ).toBe("useText");
+        expect(await restarted.answerCard(click, HUMAN, signal)).toBe(
+          "recorded",
+        );
+
+        const textReply = activity({
+          id: "text-to-card",
+          conversation,
+          replyToId: "post-3",
+          text: "Approve",
+          timestamp: new Date(now).toISOString(),
+        });
+
+        expect(await restarted.answer(textReply, HUMAN, signal)).toBe(
+          "recorded",
+        );
+        expect(received).toEqual([
+          expect.objectContaining({
+            requestMessageId: "post-1",
+            replyMessageId: "early-click",
+          }),
+          expect.objectContaining({
+            requestMessageId: "post-1",
+            replyMessageId: "text-to-card",
+          }),
+        ]);
+
+        return;
+      }
+
+      expect(actions.map((action) => action.verb)).toEqual([
+        "approveDesign",
+        "requestDesignChanges",
+      ]);
+      expect(JSON.stringify(attachment.content)).toContain(decision.previewUrl);
+
+      const invoke = {
+        ...activity({ id: "human-invoke", conversation, replyToId: "post-3" }),
+        type: "invoke",
+        name: "adaptiveCard/action",
+        value: {
+          trigger: "manual",
+          action: {
+            type: "Action.Execute",
+            verb: "requestDesignChanges",
+            data: { reviewToken: token },
+          },
+        },
+      } as const;
+
+      expect(await design.answerCard(invoke, HUMAN, signal)).toBe(
+        "notesRequired",
+      );
+
+      const choice = {
+        ...invoke.value.action,
+        data: {
+          reviewToken: token,
+          revisionNotes: "Show the failed upload state.",
+        },
+      };
+
+      const submitted = {
+        ...invoke,
+        value: { ...invoke.value, action: choice },
+      };
+
+      expect(
+        await design.answerCard(
+          { ...submitted, replyToId: "other-post" },
+          HUMAN,
+          signal,
+        ),
+      ).toBe("stale");
+      expect(
+        await design.answerCard(
+          { ...submitted, conversation: { ...conversation, id: "other-chat" } },
+          HUMAN,
+          signal,
+        ),
+      ).toBeUndefined();
+      expect(await design.answerCard(submitted, HUMAN, signal)).toBe(
+        "recorded",
+      );
+      expect(await design.answerCard(submitted, HUMAN, signal)).toBe(
+        "duplicate",
+      );
+      expect(received).toEqual([
+        expect.objectContaining({
+          approverObjectId: HUMAN,
+          requestMessageId: "post-1",
+          replyMessageId: "human-invoke",
+          decisionVersion: 6,
+          designRevision: 4,
+          optionId: "request-changes",
+          revisionNotes: "Show the failed upload state.",
+        }),
+      ]);
+    } finally {
+      await relay.stop(true);
+      db.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
