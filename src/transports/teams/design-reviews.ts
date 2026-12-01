@@ -534,8 +534,8 @@ export class TeamsDesignReviews {
   ) {
     const claimed = this.db
       .query(`INSERT OR IGNORE INTO design_review_replies
-      (conversation,message,user,payload,expires,complete) VALUES(?,?,?,'',0,1)`)
-      .run(this.options.conversation, message, user);
+      (conversation,message,user,payload,expires,complete) VALUES(?,?,?,'',?,1)`)
+      .run(this.options.conversation, message, user, this.clock());
 
     return claimed.changes ? outcome : "duplicate";
   }
@@ -547,6 +547,9 @@ export class TeamsDesignReviews {
     const now = this.clock();
     const { conversation } = this.options;
 
+    this.db
+      .query("DELETE FROM design_review_replies WHERE complete=1 AND expires<?")
+      .run(now - sevenDaysMs);
     this.db
       .query(
         "UPDATE design_review_replies SET payload='', complete=1 WHERE complete=0 AND expires<=?",

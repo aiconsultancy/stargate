@@ -359,7 +359,9 @@ test("the Teams registration consumes stale commands and retries only current hu
     ).toBeFalsy();
     expect(
       fixture.sent.some(({ activity }) =>
-        activity.text?.includes("design request has changed"),
+        activity.text?.includes(
+          "couldn't match this reply to a current review",
+        ),
       ),
     ).toBe(true);
 

@@ -510,9 +510,9 @@ export class TeamsRegistration {
       const replies = {
         recorded: "Your decision is recorded in Subspace.",
         stale:
-          "This design request has changed. Open the decision in Subspace and check the current revision.",
+          "I couldn't match this reply to a current review. Open the decision in Subspace and check the current revision.",
         waiting:
-          "The design screenshots are still being delivered. Reply after all of them arrive.",
+          "This request hasn't finished posting its screenshots. Send a new reply once they all arrive, or open the decision in Subspace.",
         failed:
           "I couldn't confirm this reply was recorded. Check the decision in Subspace.",
       };
@@ -933,14 +933,16 @@ export class TeamsRegistration {
       return;
     }
 
-    const allowed = (user: string) => this.allowed(user, chat);
+    const allowed = (user: string) =>
+      hasHumanAuthority(this.config, user) && this.allowed(user, chat);
+
     this.designLoop = reviews.run(
       () => {
         const group = reviews.group();
 
         return open() && group !== null && allowed(group.user);
       },
-      (user) => hasHumanAuthority(this.config, user) && allowed(user),
+      allowed,
       async (activity) => {
         const group = reviews.group();
 
