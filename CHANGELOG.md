@@ -13,6 +13,10 @@
 - Fleet Audit links to confirmed ship-channel assignment requests from the
   rear admiral. The audit entry carries no captain mention.
 
+- Crew diff lists retain about one page of patch text at a time. Unreadable
+  untracked files stay visible, and the ship event's Git fingerprint matches
+  the diff fingerprint for the same checkout state in each mode.
+
 ## 0.53.0
 
 The shared officer file, repository refresh and GitHub tools run on Bun. Update
