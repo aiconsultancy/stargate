@@ -169,7 +169,7 @@ test.each(["definite", "uncertain"] as const)(
         timestamp: new Date(now + 35_000).toISOString(),
       };
 
-      const beforeReceiptOutcomes: (string | undefined)[] = [];
+      const beforeReceiptOutcomes: Promise<string | undefined>[] = [];
 
       const send = async (item: OutgoingActivity) => {
         sent.push(item);
@@ -177,7 +177,16 @@ test.each(["definite", "uncertain"] as const)(
         if (sent.length === 1) {
           now += 10_000;
           beforeReceiptOutcomes.push(
-            await design.answer(beforeReceipt, HUMAN, signal),
+            design.answer(beforeReceipt, HUMAN, signal),
+            design.answer(
+              {
+                ...beforeReceipt,
+                id: "unrelated-reply",
+                replyToId: "unrelated-post",
+              },
+              HUMAN,
+              signal,
+            ),
           );
         }
 
@@ -194,7 +203,10 @@ test.each(["definite", "uncertain"] as const)(
 
       await design.poll(send, signal);
 
-      expect(beforeReceiptOutcomes).toEqual(["waiting"]);
+      expect(await Promise.all(beforeReceiptOutcomes)).toEqual([
+        "waiting",
+        undefined,
+      ]);
       expect(await design.answer(answer, HUMAN, signal)).toBe("waiting");
       expect(await design.answer(answer, HUMAN, signal)).toBe("duplicate");
       expect(received).toHaveLength(0);
@@ -339,6 +351,7 @@ test("the Teams registration consumes stale commands and retries only current hu
 
     const group = activity({
       conversation,
+      from: { id: "29:other-human", aadObjectId: OTHER_HUMAN },
       entities: [{ type: "mention", mentioned: { id: `28:${APP_ID}` } }],
     });
 
@@ -384,6 +397,7 @@ test("the Teams registration consumes stale commands and retries only current hu
 
     const reply = {
       ...group,
+      from: { id: "29:human", aadObjectId: HUMAN },
       text: `Approve ${decision.identifier} v6`,
       timestamp: new Date().toISOString(),
     };
@@ -393,7 +407,7 @@ test("the Teams registration consumes stale commands and retries only current hu
         await fixture.registration.accept({
           ...reply,
           id: `revoked-reply-${index}`,
-          from: { ...group.from, aadObjectId: OTHER_HUMAN },
+          from: group.from,
         }),
       ).toBe(true);
     }

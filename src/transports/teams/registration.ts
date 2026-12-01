@@ -933,16 +933,14 @@ export class TeamsRegistration {
       return;
     }
 
-    const allowed = (user: string) =>
-      hasHumanAuthority(this.config, user) && this.allowed(user, chat);
-
+    const allowed = (user: string) => this.allowed(user, chat);
     this.designLoop = reviews.run(
       () => {
         const group = reviews.group();
 
         return open() && group !== null && allowed(group.user);
       },
-      allowed,
+      (user) => hasHumanAuthority(this.config, user) && allowed(user),
       async (activity) => {
         const group = reviews.group();
 

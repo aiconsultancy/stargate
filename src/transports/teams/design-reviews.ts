@@ -148,7 +148,7 @@ function previewLink(
 export class TeamsDesignReviews {
   private nextPoll = 0;
   private offset = 0;
-  private sendingInitialEvidence = false;
+  private initialReceipt: Promise<string | undefined> | undefined;
   private readonly replying = new Set<string>();
 
   public constructor(
@@ -392,7 +392,14 @@ export class TeamsDesignReviews {
       );
 
       mark.run(1, ...key);
-      this.sendingInitialEvidence = !message;
+
+      const initial = message
+        ? undefined
+        : Promise.withResolvers<string | undefined>();
+
+      if (initial) {
+        this.initialReceipt = initial.promise;
+      }
 
       try {
         const receipt = await send(activity);
@@ -414,6 +421,7 @@ export class TeamsDesignReviews {
           index + 1 === images.length ? this.clock() : null,
           ...key,
         );
+        initial?.resolve(message);
       } catch (error) {
         if (isDefiniteRefusal(error)) {
           mark.run(0, ...key);
@@ -421,7 +429,10 @@ export class TeamsDesignReviews {
 
         throw error;
       } finally {
-        this.sendingInitialEvidence = false;
+        if (initial) {
+          initial.resolve(undefined);
+          this.initialReceipt = undefined;
+        }
       }
     }
   }
@@ -470,7 +481,13 @@ export class TeamsDesignReviews {
       }
 
       // Teams can deliver the first post before returning its message ID.
-      if (activity.replyToId && this.sendingInitialEvidence) {
+      const receipt = this.initialReceipt;
+
+      if (
+        activity.replyToId &&
+        receipt &&
+        (await receipt) === activity.replyToId
+      ) {
         return this.dismissReply(activity.id, user, "waiting");
       }
 
