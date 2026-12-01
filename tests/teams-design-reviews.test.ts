@@ -745,13 +745,24 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
         const earlyReply = activity({
           id: "before-card-receipt",
           conversation,
-          replyToId: "card",
+          replyToId: "another-chat-message",
           text: "Approve",
         });
 
-        expect(await restarted.answer(earlyReply, HUMAN, signal)).toBe(
-          "waiting",
-        );
+        expect(
+          await restarted.answer(earlyReply, HUMAN, signal),
+        ).toBeUndefined();
+        expect(
+          await restarted.answer(
+            {
+              ...earlyReply,
+              id: "versioned-before-card-receipt",
+              text: "Approve D-00042-ABC v6",
+            },
+            HUMAN,
+            signal,
+          ),
+        ).toBe("waiting");
         expect(received).toEqual([]);
         expect(
           await restarted.answerCard(

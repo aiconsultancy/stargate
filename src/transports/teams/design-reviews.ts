@@ -774,28 +774,15 @@ export class TeamsDesignReviews {
         post.earlyReplies.push(early);
 
         return Promise.race([
-          post.settled.then(
-            () => early.outcome ?? this.holdUnconfirmedReply(id, user),
-          ),
+          post.settled.then(() => early.outcome),
           delay(250, "retry" as const, { signal }),
         ]);
       }
 
-      return replyToId ? this.holdUnconfirmedReply(id, user) : undefined;
+      return;
     }
 
     return this.recordAnswer(prompt, choice, activity, user, signal);
-  }
-
-  private holdUnconfirmedReply(id: string, user: string) {
-    // The card message ID is unknown. Never pass a possible approval to the agent.
-    const pending = this.db
-      .query<[number], [string, number]>(`SELECT 1
-      FROM design_review_prompts p JOIN design_review_cards c USING (conversation,decisionId,decisionVersion)
-      WHERE p.conversation=? AND p.message IS NULL AND c.inFlight=1 AND p.sentAt>=? LIMIT 1`)
-      .get(this.options.conversation, this.clock() - sevenDaysMs);
-
-    return pending ? this.dismissReply(id, user, "waiting") : undefined;
   }
 
   private recordAnswer(
