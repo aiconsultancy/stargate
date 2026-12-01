@@ -1,0 +1,222 @@
+import { Database } from "bun:sqlite";
+import { expect, spyOn, test } from "bun:test";
+import pino from "pino";
+import { openStore } from "../src/app/open-store";
+import { prepareSlackReply } from "../src/shared/slack-format";
+import type { AgentBackend } from "../src/backends/backend";
+import type { TransportDelivery } from "../src/gateway/ports";
+import { bot, event, identity } from "./fixtures";
+import { SlackGateway } from "./slack-gateway-fixture";
+import { slackDecisionPanel } from "../src/chat/questions/slack-decision-questions";
+import { SlackDecisionRecords } from "../src/chat/questions/slack-decision-store";
+import { initializeStoreSchema } from "../src/gateway/store-schema";
+
+const card = {
+  identifier: "D-00042-NAV",
+  title: "Where should we run the trial?",
+  why: "A pilot has a simple rollback.",
+  status: "proposed" as const,
+  version: 3,
+  chatExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+  selectedOptionId: null,
+  choices: {
+    recommendedOptionId: "pilot",
+    options: [
+      { id: "pilot", label: "Use the pilot site" },
+      { id: "all", label: "Use all sites" },
+    ],
+  },
+};
+
+test("Slack shows the recommendation, a named alternative and Reject", () => {
+  const panel = slackDecisionPanel(card);
+  expect(panel.text).toContain("1. Use the pilot site · Recommended");
+  const actions = panel.blocks.find((block) => block.type === "actions");
+  expect(
+    actions?.elements.map((button) =>
+      "value" in button ? button.value : null,
+    ),
+  ).toEqual(["3:choose:pilot", "3:choose:all", "3:reject"]);
+  expect(
+    new Set(actions?.elements.map(({ action_id }) => action_id)).size,
+  ).toBe(3);
+});
+
+test("expired and resolved chat cards give way to the decision link", () => {
+  const expired = slackDecisionPanel(
+    {
+      ...card,
+      chatExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+    },
+    new URL("https://example.invalid/decisions/"),
+    "Please send feedback tomorrow.",
+  );
+
+  expect(expired.text).toContain("This decision is still open.");
+  expect(expired.blocks).toHaveLength(3);
+  expect(expired.text).toContain("Please send feedback tomorrow.");
+
+  const accepted = slackDecisionPanel({
+    ...card,
+    status: "accepted",
+    selectedOptionId: "all",
+  });
+
+  expect(accepted.text).toContain("Accepted · Use all sites");
+  expect(accepted.blocks).toHaveLength(1);
+});
+
+test("Slack cards keep their confirmed message and deadline across record reloads", () => {
+  using db = new Database(":memory:", { strict: true });
+  initializeStoreSchema(db);
+  const original = new SlackDecisionRecords(db);
+
+  const message = {
+    botKey: "test",
+    channel: "CTEST",
+    thread: "1.000000",
+    message: "2.000000",
+    user: "UREVIEWER",
+    decision: "D-00042-NAV",
+    messageText: "Please send feedback tomorrow.",
+    version: 3,
+    checkAfter: 400,
+  };
+
+  original.save(message);
+  const reloaded = new SlackDecisionRecords(db);
+  expect(reloaded.due("test", 399)).toEqual([]);
+  expect(reloaded.due("other", 400)).toEqual([]);
+  expect(reloaded.find("test", "CTEST", "2.000000")).toEqual(message);
+  expect(reloaded.due("test", 400)).toEqual([message]);
+  reloaded.forget(message);
+  expect(original.due("test", 400)).toEqual([]);
+});
+
+test.each(["prompt", "settled", "pending"] as const)(
+  "an admitted Slack mention preserves decision ownership in a %s reply",
+  async (history) => {
+    const endpoint = "STARGATE_SLACK_DECISION_API";
+    const credential = "STARGATE_SLACK_DECISION_RELAY_TOKEN";
+    const previousEndpoint = process.env[endpoint];
+    const previousCredential = process.env[credential];
+    process.env[endpoint] = "https://api.example.invalid";
+    process.env[credential] = "fixture".repeat(5);
+
+    const relay = spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json(card),
+    );
+
+    const store = openStore(":memory:");
+    const config = bot();
+
+    const announcement =
+      "Decision requested: D-00042-NAV\nPlease send feedback tomorrow. [Guide](https://example.invalid/guide)";
+
+    const backend: AgentBackend = {
+      ...(history === "prompt"
+        ? {}
+        : {
+            async transcript() {
+              return {
+                cursor: "reply",
+                entries: [{ id: "reply", text: announcement, created: 1 }],
+                ...(history === "pending" && { pending: true as const }),
+              };
+            },
+          }),
+      async createSession() {
+        return "fixture-session";
+      },
+      async prompt() {
+        return announcement + "\n";
+      },
+      async close() {},
+    };
+
+    const posts: unknown[] = [];
+
+    const slack: TransportDelivery = {
+      prepareReply: prepareSlackReply,
+      async post(_channel, _thread, _text, _stop, _unit, content) {
+        posts.push(content);
+
+        return "2.000000";
+      },
+      async update() {
+        return true;
+      },
+    };
+
+    const gateway = new SlackGateway(
+      config,
+      identity,
+      store,
+      backend,
+      slack,
+      pino({ enabled: false }),
+      undefined,
+      undefined,
+      undefined,
+      () => ({
+        mode: "normal",
+        channel: { state: "absent", mute_until: null },
+        thread: { state: "absent", mute_until: null },
+      }),
+    );
+
+    try {
+      expect(
+        await gateway.receive(event("<@UBOT> ask for a decision", "1.000000")),
+      ).toBe(true);
+      const job = store.ready(gateway.key, Date.now(), 1)[0];
+
+      if (!job) {
+        throw new Error("Missing admitted Slack request");
+      }
+
+      expect(job.notification?.wake).toBe("direct");
+      await gateway.process(job, AbortSignal.timeout(3000));
+
+      if (history === "pending") {
+        expect(relay).not.toHaveBeenCalled();
+        expect(posts).toHaveLength(1);
+        expect(JSON.stringify(posts[0])).toContain(
+          "https://example.invalid/guide",
+        );
+
+        return;
+      }
+
+      expect(relay).toHaveBeenCalledTimes(1);
+      expect(posts).toHaveLength(1);
+      expect(posts[0]).toMatchObject({
+        text: expect.stringContaining("Please send feedback tomorrow."),
+        blocks: expect.arrayContaining([
+          expect.objectContaining({ type: "actions" }),
+        ]),
+      });
+      expect(
+        store.slackDecisions.find(gateway.key, "C123", "2.000000"),
+      ).toMatchObject({
+        user: "U123",
+        decision: "D-00042-NAV",
+      });
+    } finally {
+      await gateway.close();
+      store.close();
+      relay.mockRestore();
+
+      for (const [key, value] of [
+        [endpoint, previousEndpoint],
+        [credential, previousCredential],
+      ] as const) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    }
+  },
+);

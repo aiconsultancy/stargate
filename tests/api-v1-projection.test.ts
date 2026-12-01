@@ -185,6 +185,10 @@ function fixture(
           directory: "/other",
           url: "https://remote.example.test",
         },
+        officerModel: {
+          model: "example/review-model",
+          reasoningEffort: "high",
+        },
         crew: [
           {
             id: "worker",
@@ -557,6 +561,15 @@ async function nextEvent(
 }
 
 describe("Fleet API projection", () => {
+  test("reports OpenCode model and reasoning metadata without a fleet policy", async () => {
+    const f = fixture();
+
+    expect((await f.source.ship("other", signal))?.captain).toMatchObject({
+      model: "example/review-model",
+      reasoningEffort: "high",
+    });
+  });
+
   test("HTTP fleet returns healthy ships before the host deadline when a cold captain stalls", async () => {
     const shutdown = new AbortController();
     const f = fixture({ fleetSignal: shutdown.signal });

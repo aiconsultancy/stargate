@@ -63,6 +63,20 @@ const decisionOutcomeSchema = Schema.Struct({
   ),
   recordedByUserId: Schema.String.check(Schema.isUUID()),
   status: Schema.Literals(["accepted", "rejected"]),
+  designDocument: Schema.optional(
+    Schema.NullOr(
+      Schema.String.check(
+        Schema.isPattern(/^[A-Z][A-Z0-9]{1,9}-DOC-[1-9][0-9]{0,9}$/u),
+      ),
+    ),
+  ),
+  designRevision: Schema.optional(
+    Schema.NullOr(
+      Schema.Int.check(
+        Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 }),
+      ),
+    ),
+  ),
 });
 
 export type DecisionOutcome = typeof decisionOutcomeSchema.Type;
@@ -662,6 +676,36 @@ export class SubspaceApi implements DispatchApi {
     }
 
     return toDispatchIssue(json(status, text));
+  }
+
+  public async createIdempotentIssue(
+    {
+      readyForAgents,
+      ...body
+    }: {
+      projectId: string;
+      parentId: string;
+      idempotencyKey: string;
+      title: string;
+      summary: string;
+      description: string;
+      readyForAgents: boolean;
+    },
+    signal: AbortSignal,
+  ) {
+    const { status } = await this.request(
+      "POST",
+      dispatchRoutes.createIdempotentIssue(),
+      signal,
+      { ...body, readyForAgents: readyForAgents || undefined },
+    );
+
+    if (status !== 201) {
+      throw new DispatchApiError(
+        status,
+        "Subspace did not accept idempotent issue creation",
+      );
+    }
   }
 
   private async edit(

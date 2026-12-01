@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Feature flags
+
+- New flags: Teams `designReviews.approvalCards` adds interactive design approval controls.
+  The default is off.
+- Default changes: none.
+- Enabled by default: none.
+
+### Changes
+
+- Teams design approval cards include screenshot previews and the mock-up
+  link in one message. The feedback field opens when requesting changes.
+
+- Fleet Audit links to confirmed ship-channel assignment requests from the
+  rear admiral. The audit entry carries no captain mention.
+
+- Crew diff lists retain about one page of patch text at a time. Unreadable
+  untracked files stay visible, and the ship event's Git fingerprint matches
+  the diff fingerprint for the same checkout state in each mode.
+  A missing target for `origin/HEAD` no longer hides the checkout's Git state.
+
+## 0.53.0
+
 The shared officer file, repository refresh and GitHub tools run on Bun. Update
 existing file registrations to `scripts/officer-files.ts` after installing the
 reviewed Stargate dependencies. See [attachments](docs/attachments.md).

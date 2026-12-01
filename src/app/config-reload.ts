@@ -33,6 +33,7 @@ export async function readReloadCandidate(
     config.dataDirectory,
     config.agentDispatch,
     config.subspaceAgents,
+    config.incidentMonitoring,
   );
 
   return {

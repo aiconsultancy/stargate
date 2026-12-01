@@ -16,6 +16,7 @@ import {
 import {
   answerAssignmentCapacity,
   assignmentCapacityTag,
+  decisionDesignInstructions,
   dispatchRequestTurn,
   ircDispatchOffer,
   isDecisionOutcomeDm,
@@ -361,10 +362,10 @@ export class IrcShip {
   private started = false;
   private filehostConflict = false;
   /**
-   * DM audit mirror on the captain connection, shared by every connection
-   * of the ship: crew hand their DMs to it and never join the channel.
+   * Fleet audit on the captain connection, including DMs from the crew,
+   * which never join the channel themselves.
    */
-  private readonly audit: IrcAudit | undefined;
+  public readonly audit: IrcAudit | undefined;
   /** DmPolicy redirect: last answer per connection and sender. */
   private readonly redirected = new Recent<number>(4096);
   /** Recent channel lines per connection and folded channel (all-calls). */
@@ -1282,13 +1283,14 @@ export class IrcShip {
       }
     }
 
+    const decisionOutcome =
+      member.role === "captain" &&
+      isDecisionOutcomeDm(message, this.config, client.nick, client.fold);
+
     if (
       this.config.dmPolicy === "redirect" &&
       !client.isChannel(message.params[0] ?? "") &&
-      !(
-        member.role === "captain" &&
-        isDecisionOutcomeDm(message, this.config, client.nick, client.fold)
-      )
+      !decisionOutcome
     ) {
       // Never a turn: answer with the ship channel, act on nothing.
       this.advance(member, client, message);
@@ -1523,6 +1525,10 @@ export class IrcShip {
 
     const text = dispatchTurn ?? admission.text;
 
+    const details =
+      privateReview ??
+      (decisionOutcome ? decisionDesignInstructions(message) : undefined);
+
     const assignmentParent =
       dispatchRequest &&
       parseDispatchMarker(message.tags.get(dispatchTag))?.kind === "assignment"
@@ -1532,7 +1538,7 @@ export class IrcShip {
     const input = {
       ...admission,
       ...(validMsgid(assignmentParent) && { replyParent: assignmentParent }),
-      text: privateReview ? `${text}\n\n${privateReview}` : text,
+      text: details ? `${text}\n\n${details}` : text,
       ...this.stagger(member, client, admission),
       ...(dispatchID && { fleet: { kind: "assignment" as const, dispatchID } }),
     };

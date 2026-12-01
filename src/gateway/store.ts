@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { ActivityRecords } from "../chat/activity/store";
 import type { PublishedFile } from "../chat/attachments/attachments";
 import { AttachmentRecords } from "../chat/attachments/store";
+import { SlackDecisionRecords } from "../chat/questions/slack-decision-store";
 import { BackgroundCases } from "../chat/questions/background-questions";
 import { cancellationNotice } from "./cancellation";
 import { fleetJobSchema } from "../coordination/fleet/protocol";
@@ -78,6 +79,7 @@ export class JobTransitionRefused extends Error {
 export class Store {
   public readonly backgroundCases: BackgroundCases;
   public readonly questions: QuestionRecords;
+  public readonly slackDecisions: SlackDecisionRecords;
   public readonly meta: MetaRecords;
   public readonly attachmentRecords: AttachmentRecords;
   public readonly activityRecords: ActivityRecords;
@@ -101,6 +103,7 @@ export class Store {
     initializeStoreSchema(this.db);
     this.admission = new QueueAdmission(this.db);
     this.questions = new QuestionRecords(this.db);
+    this.slackDecisions = new SlackDecisionRecords(this.db);
     this.meta = new MetaRecords(this.db);
     this.attachmentRecords = new AttachmentRecords(this.db);
     this.activityRecords = new ActivityRecords(this.db);

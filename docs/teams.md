@@ -302,3 +302,32 @@ the generic labels. A captain's waiting override applies as it does in Slack,
 and is read when the turn starts. Image-only replies use normal attachment delivery. Feedback stops
 when the turn ends or after ten minutes. Where informative updates are unavailable, Teams receives a typing
 activity while the turn runs.
+
+## Design review replies
+
+A rear admiral registration can opt in to `designReviews` with `fleetId`,
+`conversation` and `relaySocket`. The conversation must be an installed group
+chat that the gateway has already learned from an authenticated member. The
+optional `previewHost` limits clickable mock-up links to one HTTPS host.
+
+Set `designReviews.approvalCards` to `true` to publish one Teams Adaptive Card.
+It contains the exact revision, screenshot previews and the mock-up link when
+the relay supplies an allowed URL. **Approve** can be used immediately.
+**Request changes** reveals a field for the required feedback. Open the issue
+for the original screenshots when you need more detail.
+
+The protected relay supplies explicit design review requests and the current
+revision's issue screenshots. With approval cards off, Stargate posts the
+screenshots as messages and includes text instructions. A permitted human can
+reply to the confirmed card or the opening screenshot message with `Approve`
+or `Request changes: <notes>`. Use `Approve <decision> v<version>` or
+`Request changes <decision> v<version>: <notes>` if the client drops the reply
+link. The relay authenticates to the tracker, which records the outcome and
+the original Teams reply ID. If Teams cannot verify the card's message, open
+the decision in the tracker to respond.
+
+A moved decision, stale version or answer from another chat cannot resolve the
+proposal. Open the decision in your tracker if the Teams request is more than
+seven days old. The gateway discards redeliveries of early replies and checks
+the sender's current authority before retrying a saved reply. A definite refusal
+can be retried. The gateway holds uncertain deliveries to prevent duplicates.

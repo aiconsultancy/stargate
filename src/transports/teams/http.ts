@@ -34,13 +34,19 @@ export const MAX_ACTIVITY_BYTES = 512 * 1024;
 export const HEADERS_TIMEOUT_MS = 10_000;
 export const REQUEST_TIMEOUT_MS = 30_000;
 
+export class RetryTeamsActivity extends Error {}
+
 export type TeamsListenerOptions = {
   verifyToken: (authorization: string | undefined) => Promise<VerifiedToken>;
   checkActivity: (
     token: VerifiedToken,
     activity: Record<string, unknown>,
   ) => void;
-  onActivity: (activity: Record<string, unknown>) => Promise<void>;
+  onActivity: (activity: Record<string, unknown>) => Promise<void | {
+    statusCode: 200;
+    type: "application/vnd.microsoft.activity.message";
+    value: string;
+  }>;
   log: Logger;
   // Overridable so tests can prove the limits without waiting 30 seconds.
   headersTimeoutMs?: number;
@@ -60,6 +66,12 @@ export function createTeamsListener(options: TeamsListenerOptions): Server {
     },
     (req, res) => {
       handle(req, res).catch((err) => {
+        if (err instanceof RetryTeamsActivity) {
+          refuse(req, res, 503);
+
+          return;
+        }
+
         options.log(`failed to handle a Teams activity: ${describeError(err)}`);
         sendJson(res, 500);
       });
@@ -164,7 +176,10 @@ export function createTeamsListener(options: TeamsListenerOptions): Server {
     }
 
     // 3. Tenant, sender allow-list and forwarding happen in the channel.
-    await options.onActivity(activity as Record<string, unknown>);
-    sendJson(res, 200);
+    const result = await options.onActivity(
+      activity as Record<string, unknown>,
+    );
+
+    sendJson(res, 200, result);
   }
 }

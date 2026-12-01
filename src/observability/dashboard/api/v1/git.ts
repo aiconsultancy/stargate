@@ -28,7 +28,9 @@ import {
   fleetGitEnv,
   fleetGitOptions,
   guardFleetHead,
+  originHeadArgs,
   outsideCheckout,
+  parseOriginHead,
   removeStatusDirectory,
   statusDirectoryName,
   statusDirectoryPrefix,
@@ -538,6 +540,22 @@ function emptyState(checkedAt: number): V1Git {
   };
 }
 
+const branchField = ["symref:short"];
+
+/**
+ * The branch `origin/HEAD` names, read as the crew plugin's reader reads it,
+ * or null. A dangling `origin/HEAD` has no base rather than a failed
+ * comparison.
+ */
+async function defaultBranch(
+  run: (...args: string[]) => Promise<{ code: number; stdout: string }>,
+) {
+  const result = await run(...originHeadArgs(branchField));
+  const [short] = parseOriginHead(result.stdout, branchField);
+
+  return result.code === 0 && short ? short : null;
+}
+
 async function inspect(
   directory: string,
   now: () => number,
@@ -626,17 +644,11 @@ async function inspect(
             )
           : undefined;
 
-        const base =
+        const baseRef =
           upstream?.code === 0
-            ? upstream
-            : await run(
-                "symbolic-ref",
-                "--short",
-                "-q",
-                "refs/remotes/origin/HEAD",
-              );
+            ? upstream.stdout.trim()
+            : await defaultBranch(run);
 
-        const baseRef = base.code === 0 ? base.stdout.trim() : null;
         deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
 
         const changed = await checkout.read({

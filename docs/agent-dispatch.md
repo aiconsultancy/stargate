@@ -7,6 +7,9 @@ and writes requests to the fleet's command and ship channels on IRC. No model de
 whether a message goes out. It is off unless `agentDispatch.enabled` is
 `true`.
 
+[Incident monitoring](incident-monitoring.md) can optionally file ready
+issues for this dispatcher to offer.
+
 Fleet owns the [dispatch implementation](../src/coordination/fleet/dispatch/start.ts)
 under `src/coordination/fleet/dispatch/`.
 
@@ -312,7 +315,12 @@ and the fleet plugin loaded.
 
 ## Chat format
 
-Every dispatch line but the issue title line carries the client tag
+When the rear admiral's IRC registration has [Fleet Audit](irc.md#dm-audit)
+configured, each confirmed ship-channel assignment request also queues an
+untagged audit entry. It records the issue and links to the original request
+in Subspace Channels. Only the ship-channel request addresses the captain.
+
+Dispatch requests, answers and status lines carry the client tag
 `+stargate/dispatch=<kind>,<value>`.
 The tag is for programs; the text is for people and can change. As with
 [request progress tags](irc.md#request-progress-tags), a client must check
@@ -448,3 +456,12 @@ against a fake API with injected failures. `tests/agent-dispatch-wiring.test.ts`
 covers configuration, the off switch, the captain's recognition of its rear
 admiral, the captain's answer tool and an end to end run over a local IRC
 fixture. No test contacts a real service.
+
+### Design approval outcomes
+
+When a person requests changes to a design approval, the decision outcome wakes
+the recording captain. The private message retains the decision reference and
+outcome so earlier gateways can still wake the captain. An authenticated
+message tag supplies the document and exact revision to updated captains.
+The captain reads the full revision notes on the decision and prepares a
+revised design for a new approval.

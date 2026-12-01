@@ -486,6 +486,7 @@ export function slackContent(
 export type SlackPanelContent = {
   text: string;
   blocks: (
+    | ReturnType<typeof slackContent>["blocks"][number]
     | {
         type: "section";
         block_id?: string;
@@ -501,6 +502,7 @@ export type SlackPanelContent = {
               value: string;
               text: { type: "plain_text"; text: string; emoji?: boolean };
               accessibility_label?: string;
+              url?: string;
             }
           | {
               type: "checkboxes";
@@ -519,7 +521,12 @@ export type SlackContent = ReturnType<typeof slackContent> | SlackPanelContent;
 
 export type ReplyChunk =
   | string
-  | { text: string; content: SlackContent; source?: string };
+  | {
+      text: string;
+      content: SlackContent;
+      source?: string;
+      decisionRequester?: string;
+    };
 
 export function replyText(chunk: ReplyChunk) {
   return typeof chunk === "string" ? chunk : chunk.text;

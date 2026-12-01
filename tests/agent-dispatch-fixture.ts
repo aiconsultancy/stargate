@@ -108,6 +108,7 @@ export type StoredIssue = {
   readyForAgents: boolean;
   stateType: string;
   archived: boolean;
+  type?: "issue" | "tracker";
 };
 
 /** In-memory Subspace API with the server's ready-for-agents rules. */
@@ -273,7 +274,7 @@ export class FakeApi implements DispatchApi {
       id: issue.id,
       identifier: issue.identifier,
       projectId: issue.projectId,
-      type: "issue",
+      type: issue.type ?? "issue",
       title: issue.title,
       state: { id: `${issue.stateType}-state`, type: issue.stateType },
       assignee: assignee
@@ -549,6 +550,7 @@ export type RouteKind =
   | "projects"
   | "assigned"
   | "ready"
+  | "create-idempotent"
   | "issue"
   | "assign"
   | "clear"
@@ -574,6 +576,7 @@ export class FakeSubspaceHttp {
     redirect: RequestRedirect | undefined;
   }[] = [];
   failures = new Map<RouteKind, FetchFailure>();
+  private readonly creationKeys = new Map<string, StoredIssue>();
   /** Every request is refused with this status (a bad or revoked credential). */
   credentialStatus: 401 | 403 | undefined;
   /** An API that predates the filter answers 400 to `readyForAgents`. */
@@ -680,6 +683,10 @@ export class FakeSubspaceHttp {
       return url.searchParams.has("readyForAgents") ? "ready" : "assigned";
     }
 
+    if (path === "/api/v1/issues/idempotent" && method === "POST") {
+      return "create-idempotent";
+    }
+
     if (path.endsWith("/comments")) {
       return "comment";
     }
@@ -759,6 +766,43 @@ export class FakeSubspaceHttp {
         }
 
         return page(api.readyRaw().map((issue) => api.wire(issue)));
+      case "create-idempotent": {
+        const input = JSON.parse(body) as Pick<
+          StoredIssue,
+          "projectId" | "title"
+        > & {
+          idempotencyKey: string;
+          readyForAgents?: boolean;
+        };
+
+        const existing = this.creationKeys.get(input.idempotencyKey);
+
+        if (existing) {
+          return json(api.wire(existing), 201);
+        }
+
+        const number = this.creationKeys.size + 1;
+        const id = `monitoring-issue-${number}`;
+
+        api.add({
+          id,
+          identifier: `PRJ-${number}`,
+          projectId: input.projectId,
+          title: input.title,
+          readyForAgents: input.readyForAgents ?? false,
+        });
+
+        const created = api.issues.get(id);
+
+        if (!created) {
+          throw new Error("Expected a recorded issue");
+        }
+
+        this.creationKeys.set(input.idempotencyKey, created);
+
+        return json(api.wire(created), 201);
+      }
+
       case "issue": {
         const issue = api.issues.get(lastSegment(url));
 

@@ -93,6 +93,7 @@ import {
   transcriptChunks,
 } from "./routing";
 import { type ReplyChunk, replyText } from "../shared/slack-format";
+import { SlackDecisionQuestions } from "../chat/questions/slack-decision-questions";
 import { SlackQuestionControls } from "../chat/questions/slack-questions";
 import {
   type CaptainCursor,
@@ -315,6 +316,7 @@ export class Gateway {
   private questions: Questions | undefined;
   private readonly supportsQuestions: boolean;
   private readonly slackQuestions: SlackQuestionControls | undefined;
+  private readonly slackDecisions: SlackDecisionQuestions | undefined;
   private readonly questionLifetime = new AbortController();
   public constructor(
     private config: GatewayConfig,
@@ -359,6 +361,23 @@ export class Gateway {
 
     this.transport = selected;
     this.key = selected.key;
+    this.slackDecisions =
+      this.bot && slack.update
+        ? SlackDecisionQuestions.create(
+            store.slackDecisions,
+            async (channel, message, content) =>
+              slack.update?.(
+                channel,
+                message,
+                content.text,
+                undefined,
+                content,
+              ),
+            this.key,
+            identity,
+            (job) => this.allowed(job),
+          )
+        : undefined;
 
     if (this.bot && config.backend.type === "opencode") {
       this.slackQuestions = new SlackQuestionControls(
@@ -556,6 +575,39 @@ export class Gateway {
       this.slack.prepareReply?.(text, unbounded) ??
       (unbounded ? transcriptChunks(text) : chunks(text))
     );
+  }
+
+  /** Keep the prompt owner's assent on an unpinned reply when history agrees. */
+  private retainTranscriptReply(
+    output: ReplyChunk[],
+    settled: {
+      transcript: FinalTranscript | undefined;
+      pinned: string | undefined;
+      deferred: boolean | undefined;
+      own: string;
+      answerText: string;
+      user: string;
+    },
+  ) {
+    if (!settled.transcript) {
+      return 0;
+    }
+
+    const [chunk] = output;
+
+    if (
+      this.slackDecisions &&
+      !settled.pinned &&
+      !settled.transcript.pending &&
+      settled.answerText.trimEnd() === settled.own.trimEnd() &&
+      output.length === 1 &&
+      chunk &&
+      typeof chunk !== "string"
+    ) {
+      chunk.decisionRequester = settled.user;
+    }
+
+    return settled.deferred ? 0 : output.length;
   }
 
   private allowed(job: GatewayAccessContext) {
@@ -929,6 +981,17 @@ export class Gateway {
     }
 
     if (
+      await this.slackDecisions?.interactive(
+        body,
+        ack,
+        bot.slack.appId,
+        () => open() && this.bot === bot,
+      )
+    ) {
+      return true;
+    }
+
+    if (
       await this.slackQuestions?.interactive(
         body,
         ack,
@@ -1188,6 +1251,26 @@ export class Gateway {
                 } catch {
                   if (!signal.aborted) {
                     this.log.warn("Native clarification check unavailable");
+                  }
+                }
+
+                await delay(1000, undefined, { signal }).catch(() => {});
+              }
+            }),
+          );
+        }
+
+        const slackDecisions = this.slackDecisions;
+
+        if (slackDecisions) {
+          yield* Effect.forkScoped(
+            abortable(async (signal) => {
+              while (!signal.aborted) {
+                try {
+                  await slackDecisions.poll(signal);
+                } catch {
+                  if (!signal.aborted) {
+                    this.log.warn("Slack decision question check unavailable");
                   }
                 }
 
@@ -2622,9 +2705,14 @@ export class Gateway {
                   : this.prepare(answer);
           }
 
-          if (transcript) {
-            keep = deferred ? 0 : output.length;
-          }
+          keep = this.retainTranscriptReply(output, {
+            transcript,
+            pinned,
+            deferred,
+            own,
+            answerText,
+            user: job.user,
+          });
         } catch (error) {
           const result = this.resolveTurnFailure({
             job: job.id,
@@ -2859,8 +2947,27 @@ export class Gateway {
         }
 
         const text = replyText(chunk);
+
         // Persisted classification is final: never derive it again here.
-        const content = typeof chunk === "string" ? undefined : chunk.content;
+        // Unpinned transcript replies may include a previous requester's
+        // Continuation; splitting also separates the original formatted source.
+        const knownRequester =
+          Boolean(this.backend.sessionID) ||
+          (typeof chunk !== "string" && chunk.decisionRequester === job.user) ||
+          (!this.backend.transcript && !job.eventId.startsWith("transcript:"));
+
+        const source =
+          typeof chunk === "string" ? chunk : (chunk.source ?? text);
+
+        const decision =
+          !failure && knownRequester && output.length === 1
+            ? await this.slackDecisions?.prepare(job, source, shutdown)
+            : undefined;
+
+        const content =
+          decision?.content ??
+          (typeof chunk === "string" ? undefined : chunk.content);
+
         const ts = previews.get(i);
         let posted: string | undefined;
 
@@ -2917,6 +3024,17 @@ export class Gateway {
                 content,
               )) || undefined;
           }
+        }
+
+        const decisionMessage = posted ?? ts;
+
+        if (decision && decisionMessage) {
+          this.slackDecisions?.posted(
+            job,
+            decisionMessage,
+            decision.card,
+            decision.messageText,
+          );
         }
 
         const slackTs = this.bot ? posted : undefined;

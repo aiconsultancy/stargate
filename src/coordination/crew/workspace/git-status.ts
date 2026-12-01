@@ -204,6 +204,31 @@ export const fleetGitOptions = [
   "submodule.recurse=false",
 ];
 
+/** Both Git readers find the default branch through this ref. */
+export const originHeadRef = "refs/remotes/origin/HEAD";
+
+/** The for-each-ref arguments that print `fields` of `origin/HEAD`. */
+export function originHeadArgs(fields: readonly string[]) {
+  const format = ["refname", ...fields].map((field) => `%(${field})`);
+
+  return ["for-each-ref", `--format=${format.join("%00")}`, originHeadRef];
+}
+
+/**
+ * The `fields` of `origin/HEAD` from `originHeadArgs(fields)` output, or none
+ * when it is absent. for-each-ref skips an `origin/HEAD` that points to a
+ * missing ref.
+ */
+export function parseOriginHead(stdout: string, fields: readonly string[]) {
+  // The pattern matches refs below it as well: only origin/HEAD counts.
+  const line = stdout
+    .split("\n")
+    .map((text) => text.split("\0"))
+    .find(([ref]) => ref === originHeadRef);
+
+  return line?.slice(1, fields.length + 1) ?? [];
+}
+
 const statusArgs = [
   "status",
   "--porcelain=v1",
@@ -680,6 +705,17 @@ const absentPath = (error: unknown): undefined => {
   }
 };
 
+/** Null for a path this user may not reach; others as `absentPath`. */
+const deniedPath = (error: unknown) => {
+  if (fileError(error) === "EACCES") {
+    return null;
+  }
+
+  absentPath(error);
+
+  return;
+};
+
 /** A worktree file changed while it was read: the answer is stale. */
 export class WorktreeChanged extends Error {
   public constructor() {
@@ -797,6 +833,36 @@ export const worktreeSize = (root: string, path: Buffer) =>
     path,
     async (target) => (await lstat(target).catch(absentPath))?.size,
   );
+
+/**
+ * False for a worktree file this user may not open, which Git could not
+ * read either, or that sits in a directory this user may not search; true
+ * for anything else, never through a linked directory.
+ */
+export async function openable(root: string, path: Buffer) {
+  const denied = await inWorktree(root, path, async (target) => {
+    const info = await lstat(target).catch(deniedPath);
+
+    if (info === null) {
+      return true;
+    }
+
+    if (!info?.isFile()) {
+      return false;
+    }
+
+    const file = await open(
+      target,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    ).catch(deniedPath);
+
+    await file?.close();
+
+    return file === null;
+  });
+
+  return denied !== true;
+}
 
 /**
  * A worktree file's bytes, or a symbolic link's own text, never through a

@@ -38,10 +38,15 @@ import {
   absolutePath,
   agentDispatchConnections,
   checkAgentDispatchConnections,
+  checkIncidentMonitoring,
+  dispatchCaptainAccounts,
   dispatchPrimaryApi,
+  dispatchSeconds,
   dispatchTargetIssue,
   envName,
+  incidentMonitoringFields,
   normalisedPath,
+  officerModelSchema,
   reservedAuthenticatedRequestHeaders,
   secureLocalOrHttpsURL,
   settingsCheck,
@@ -52,6 +57,7 @@ import {
   settingsStruct,
   settingsURL,
   settingsUUID,
+  teamsDesignReview,
 } from "./settings-schema";
 import { transcriptionSchema } from "../chat/transcription/config";
 import { waitingSchema } from "./waiting";
@@ -240,11 +246,6 @@ export type IrcConfig = typeof ircSchema.Type;
 
 export type EffectiveIrcConfig = ReturnType<typeof effectiveIrcConfig>;
 
-const dispatchSeconds = (minimum: number, maximum: number) =>
-  Schema.Finite.check(Schema.isInt())
-    .check(Schema.isGreaterThanOrEqualTo(minimum))
-    .check(Schema.isLessThanOrEqualTo(maximum));
-
 export const agentDispatchDefaults = {
   pollIntervalSeconds: 120,
   answerTimeoutSeconds: 300,
@@ -281,11 +282,7 @@ export const agentDispatchSchema = settingsStruct({
       }),
     ),
   ),
-  /** Subspace agent name to chat account; an unlisted name is its own account. */
-  captainAccounts: settingsRecord(
-    Schema.String.check(settingsPattern(/^[A-Za-z0-9-]{1,64}$/)),
-    ircAccount,
-  ).pipe(settingsDefault({})),
+  captainAccounts: dispatchCaptainAccounts(ircAccount),
   pollIntervalSeconds: dispatchSeconds(30, 3600).pipe(
     settingsDefault(agentDispatchDefaults.pollIntervalSeconds),
   ),
@@ -603,6 +600,7 @@ function subspaceAgentsIssues(
 
 /** Bot Framework transport: exact sender IDs, no credential values in config. */
 export const teamsSchema = settingsStruct({
+  designReviews: Schema.optional(teamsDesignReview.schema),
   followUpTimers: Schema.optional(Schema.Boolean),
   livePresence: Schema.optional(Schema.Boolean),
   incomingImages: Schema.optional(Schema.Boolean),
@@ -649,6 +647,7 @@ export const teamsSchema = settingsStruct({
     ).pipe(settingsDefault([])),
   }),
   backend: backendSchema,
+  officerModel: Schema.optional(officerModelSchema),
   fleetPolicy: Schema.optional(fleetPolicySchema),
   approvalUsers: Schema.mutable(Schema.Array(settingsUUID)).pipe(
     settingsDefault([]),
@@ -671,17 +670,7 @@ export const teamsSchema = settingsStruct({
     .pipe(settingsDefault(1_800_000)),
 }).check(
   settingsCheck((value, context) => {
-    if (
-      value.access.allowInstalledConversations &&
-      value.fleetPolicy?.role !== "rear_admiral"
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["access", "allowInstalledConversations"],
-        message:
-          "Installed Teams conversations require a rear admiral registration",
-      });
-    }
+    teamsDesignReview.check(value, context);
 
     if (
       value.approvalUsers.some((user) => !value.access.users.includes(user))
@@ -777,6 +766,7 @@ const configFields = settingsStruct({
   usageGuard: Schema.optional(usageGuardSchema),
   /** Rear admiral agent dispatch from Subspace issues; off by default. */
   agentDispatch: Schema.optional(agentDispatchSchema),
+  ...incidentMonitoringFields,
   /** Officers' Subspace API keys and signing proxy; absent by default. */
   subspaceAgents: Schema.optional(subspaceAgentsSection),
 });
@@ -795,6 +785,7 @@ const configCheck = (liveNotificationPolicy = false) =>
         notify,
         api,
         agentDispatch,
+        incidentMonitoring,
         subspaceAgents,
       },
       context,
@@ -811,6 +802,8 @@ const configCheck = (liveNotificationPolicy = false) =>
           context.addIssue(issue);
         }
       }
+
+      checkIncidentMonitoring(incidentMonitoring, agentDispatch, context);
 
       if (subspaceAgents?.enabled) {
         for (const [path, message] of subspaceAgentsIssues(subspaceAgents, [

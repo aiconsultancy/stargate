@@ -264,11 +264,19 @@ export type OutgoingActivity = {
   type: "message" | "typing";
   text?: string;
   textFormat?: "markdown" | "plain" | "xml";
-  attachments?: {
-    contentType: "image/png" | "image/jpeg";
-    contentUrl: string;
-    name: string;
-  }[];
+  attachments?: (
+    | {
+        contentType: "image/png" | "image/jpeg";
+        contentUrl: string;
+        name: string;
+      }
+    | {
+        contentType: "application/vnd.microsoft.card.adaptive";
+        content: Record<string, unknown>;
+        contentUrl?: never;
+        name?: never;
+      }
+  )[];
   replyToId?: string;
   entities?: {
     type: "streamInfo";
