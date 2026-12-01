@@ -1033,6 +1033,19 @@ export class TeamsRegistration {
     );
   }
 
+  public async acceptAuthenticatedActivity(activity: Record<string, unknown>) {
+    if (
+      activity["type"] === "invoke" &&
+      activity["name"] === "adaptiveCard/action"
+    ) {
+      return this.designCard(activity);
+    }
+
+    await this.accept(activity);
+
+    return;
+  }
+
   public async start(open: () => boolean) {
     const keyStore = new BotFrameworkKeyStore();
     this.server = createTeamsListener({
@@ -1052,16 +1065,7 @@ export class TeamsRegistration {
           throw new Error("Teams intake stopped");
         }
 
-        if (
-          activity["type"] === "invoke" &&
-          activity["name"] === "adaptiveCard/action"
-        ) {
-          return this.designCard(activity);
-        }
-
-        await this.accept(activity);
-
-        return;
+        return this.acceptAuthenticatedActivity(activity);
       },
       log: this.log,
     });

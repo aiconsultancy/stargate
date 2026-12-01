@@ -363,6 +363,7 @@ test("the Teams registration consumes stale commands and retries only current hu
       fleetId: decision.projectId,
       conversation: conversation.id,
       relaySocket: socket,
+      approvalCards: true,
     };
     config.socketPath = join(
       realpathSync(dirname(config.socketPath)),
@@ -476,6 +477,48 @@ test("the Teams registration consumes stale commands and retries only current hu
       }),
     ]);
     expect(submitted).toEqual([...revokedReplies, HUMAN, HUMAN]);
+
+    const cardIndex = fixture.sent.findIndex(({ activity }) =>
+      activity.attachments?.some(
+        ({ contentType }) =>
+          contentType === "application/vnd.microsoft.card.adaptive",
+      ),
+    );
+
+    const card = fixture.sent[cardIndex]?.activity.attachments?.[0];
+
+    if (card?.contentType !== "application/vnd.microsoft.card.adaptive") {
+      throw new Error("Expected delivered approval card");
+    }
+
+    const actions = card.content["actions"] as {
+      data: { reviewToken: string };
+    }[];
+
+    const invoke = {
+      ...reply,
+      id: "approval-invoke",
+      type: "invoke",
+      name: "adaptiveCard/action",
+      replyToId: `reply-${cardIndex + 1}`,
+      value: { trigger: "manual", action: { ...actions[0] } },
+    };
+
+    expect(
+      await fixture.registration.acceptAuthenticatedActivity({
+        ...invoke,
+        from: group.from,
+      }),
+    ).toMatchObject({
+      value: "You cannot use this approval control.",
+    });
+    expect(submitted).toEqual([...revokedReplies, HUMAN, HUMAN]);
+    expect(
+      await fixture.registration.acceptAuthenticatedActivity(invoke),
+    ).toMatchObject({
+      value: "Your decision is recorded in Subspace.",
+    });
+    expect(submitted).toEqual([...revokedReplies, HUMAN, HUMAN, HUMAN]);
   } finally {
     openingReceipt.resolve();
     await fixture.close();
