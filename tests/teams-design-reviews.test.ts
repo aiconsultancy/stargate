@@ -595,7 +595,7 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
         "application/vnd.microsoft.card.adaptive",
       ]);
 
-      if (delivery !== "delivered") {
+      if (delivery === "refused") {
         const restarted = new TeamsDesignReviews(db, options, () => now);
         await restarted.poll(() => {
           throw new Error("The screenshots were already delivered");
@@ -637,6 +637,58 @@ test.each(["delivered", "refused", "unconfirmed"] as const)(
 
       if (!token) {
         throw new Error("Expected a persisted review token");
+      }
+
+      if (delivery === "unconfirmed") {
+        const restarted = new TeamsDesignReviews(
+          db,
+          { ...options, approvalCards: true },
+          () => now,
+        );
+
+        let sends = 0;
+        await restarted.poll(async () => {
+          sends++;
+
+          return "unexpected-post";
+        }, signal);
+        expect(sends).toBe(0);
+
+        const click = earlyClick(token);
+        expect(
+          await restarted.answerCard(
+            { ...click, replyToId: undefined },
+            HUMAN,
+            signal,
+          ),
+        ).toBe("useText");
+        expect(await restarted.answerCard(click, HUMAN, signal)).toBe(
+          "recorded",
+        );
+
+        const textReply = activity({
+          id: "text-to-card",
+          conversation,
+          replyToId: "post-3",
+          text: "Approve",
+          timestamp: new Date(now).toISOString(),
+        });
+
+        expect(await restarted.answer(textReply, HUMAN, signal)).toBe(
+          "recorded",
+        );
+        expect(received).toEqual([
+          expect.objectContaining({
+            requestMessageId: "post-1",
+            replyMessageId: "early-click",
+          }),
+          expect.objectContaining({
+            requestMessageId: "post-1",
+            replyMessageId: "text-to-card",
+          }),
+        ]);
+
+        return;
       }
 
       expect(actions.map((action) => action.verb)).toEqual([

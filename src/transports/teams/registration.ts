@@ -543,6 +543,8 @@ export class TeamsRegistration {
         "This card no longer matches an open proposal. Check the current decision in Subspace.",
       waiting:
         "Teams is still confirming delivery. Wait a moment and try again.",
+      useText:
+        "Use the versioned Approve or Request changes command shown with the screenshots.",
       notesRequired:
         "Enter feedback of up to 2,000 characters, then select Request changes.",
       duplicate:

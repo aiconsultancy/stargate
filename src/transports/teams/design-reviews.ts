@@ -232,6 +232,7 @@ export class TeamsDesignReviews {
     | { settled: Promise<void>; earlyReplies: EarlyReply[] }
     | undefined;
   private readonly replying = new Set<string>();
+  private readonly postingCards = new Set<string>();
 
   public constructor(
     private readonly db: Database,
@@ -459,7 +460,7 @@ export class TeamsDesignReviews {
       this.options.approvalCards
         ? "Use the approval card once all screenshots are in the conversation."
         : "Reply to this message with **Approve** or **Request changes: ...**.",
-      `If you cannot reply to the message, type **Approve ${review.identifier} v${review.decisionVersion}** or **Request changes ${review.identifier} v${review.decisionVersion}: ...**.`,
+      `You can also type **Approve ${review.identifier} v${review.decisionVersion}** or **Request changes ${review.identifier} v${review.decisionVersion}: ...**.`,
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -578,6 +579,7 @@ export class TeamsDesignReviews {
       WHERE conversation=? AND decisionId=? AND decisionVersion=?`);
 
     update.run(1, null, ...key);
+    this.postingCards.add(stored.token);
 
     try {
       const receipt = await send(
@@ -585,7 +587,7 @@ export class TeamsDesignReviews {
       );
 
       // An absent receipt leaves the attempt in flight to avoid posting a duplicate card.
-      if (receipt !== undefined) {
+      if (receipt || receipt === null) {
         update.run(0, receipt, ...key);
       }
     } catch (error) {
@@ -594,6 +596,8 @@ export class TeamsDesignReviews {
       }
 
       throw error;
+    } finally {
+      this.postingCards.delete(stored.token);
     }
   }
 
@@ -602,7 +606,12 @@ export class TeamsDesignReviews {
     user: string,
     signal: AbortSignal,
   ): Promise<
-    RecordedAnswer | "waiting" | "received" | "notesRequired" | undefined
+    | RecordedAnswer
+    | "waiting"
+    | "received"
+    | "notesRequired"
+    | "useText"
+    | undefined
   > {
     const { conversation } = this.options;
     const action = activity.value.action;
@@ -639,12 +648,30 @@ export class TeamsDesignReviews {
     }
 
     const { cardMessage, inFlight, ...target } = prompt;
+    let deliveryMessage = cardMessage;
 
-    if (!cardMessage) {
-      return inFlight ? "waiting" : "stale";
+    if (!deliveryMessage) {
+      if (!inFlight) {
+        return "stale";
+      }
+
+      if (this.postingCards.has(action.data.reviewToken)) {
+        return "waiting";
+      }
+
+      if (!activity.replyToId) {
+        return "useText";
+      }
+
+      // Teams verified the action. Its token was sent only on this card.
+      this.db
+        .query(`UPDATE design_review_cards SET message=?, inFlight=0
+        WHERE conversation=? AND token=? AND message IS NULL AND inFlight=1`)
+        .run(activity.replyToId, conversation, action.data.reviewToken);
+      deliveryMessage = activity.replyToId;
     }
 
-    if (activity.replyToId && activity.replyToId !== cardMessage) {
+    if (activity.replyToId && activity.replyToId !== deliveryMessage) {
       return "stale";
     }
 
