@@ -157,8 +157,8 @@ test("oversized/zero dimensions and oversized input fail before image decoding",
   );
 });
 
-test("activity bounds include base64, escaped caption, UTF-16 and reply metadata", () => {
-  const image = inspectScreenshot(png(1, 1, 20_000));
+test("activity bounds count caption and reply metadata separately from inline bytes", () => {
+  const image = inspectScreenshot(png(1, 1, 100_000));
 
   const activity = screenshotActivity(
     image,
@@ -170,20 +170,16 @@ test("activity bounds include base64, escaped caption, UTF-16 and reply metadata
     `data:image/png;base64,${image.bytes.toString("base64")}`,
   );
   expect(activity.replyToId).toBe("original-message");
-  const json = JSON.stringify(activity);
-  expect(
-    Math.max(Buffer.byteLength(json), json.length * 2),
-  ).toBeLessThanOrEqual(TEAMS_SAFE_MESSAGE_BYTES);
-  expect(() => screenshotActivity(image, "\\".repeat(7000))).toThrow(
-    "message budget",
+  expect(Buffer.byteLength(JSON.stringify(activity))).toBeGreaterThan(
+    TEAMS_SAFE_MESSAGE_BYTES,
   );
-  expect(() =>
-    screenshotActivity(inspectScreenshot(png(1, 1, 31_000))),
-  ).toThrow("message budget");
   expect(() => screenshotActivity(image, "x".repeat(7001))).toThrow("caption");
   expect(() =>
-    screenshotActivity(image, "caption", "reply".repeat(3000)),
+    screenshotActivity(image, "caption", "\\".repeat(20_000)),
   ).toThrow("message budget");
+  expect(() =>
+    screenshotActivity({ ...image, bytes: Buffer.alloc(MAX_IMAGE_BYTES + 1) }),
+  ).toThrow("image byte limit");
 });
 
 test("image upload is pure encoding; publication retains the exact bound channel/thread", async () => {
@@ -258,17 +254,23 @@ test("image upload rejects mismatched or unsupported bytes and fits large screen
     await expect(adapter.upload(attachment, signal())).rejects.toThrow();
   }
 
-  for (const image of [png(1, 1, 31_000), png(1920, 1080)]) {
-    const preview = await adapter.upload(file(image), signal());
-    expect(preview.startsWith("data:image/jpeg;base64,")).toBe(true);
+  const largePayload = png(1024, 540, 100_000);
+  const passthrough = await adapter.upload(file(largePayload), signal());
 
-    const decoded = inspectScreenshot(
-      Buffer.from(preview.slice(preview.indexOf(",") + 1), "base64"),
-    );
+  expect(passthrough).toBe(
+    `data:image/png;base64,${largePayload.toString("base64")}`,
+  );
 
-    expect(decoded.width).toBeLessThanOrEqual(1024);
-    expect(decoded.bytes.length).toBeLessThanOrEqual(22_000);
-  }
+  const preview = await adapter.upload(file(png(1920, 1080)), signal());
+  expect(preview).toStartWith("data:image/png;base64,");
+
+  const decoded = inspectScreenshot(
+    Buffer.from(preview.slice(preview.indexOf(",") + 1), "base64"),
+  );
+
+  expect(decoded.width).toBe(1024);
+  expect(decoded.height).toBe(576);
+  expect(decoded.bytes.length).toBeLessThanOrEqual(1_000_000);
 
   expect(sends).toBe(0);
   await expect(
@@ -283,7 +285,7 @@ test("screenshot previews respect a smaller share of the approval card budget", 
 
   expect(standalone.bytes).toEqual(image);
   expect(inCard.bytes.length).toBeLessThanOrEqual(6500);
-  expect(inCard.contentType).toBe("image/jpeg");
+  expect(inCard.contentType).toBe("image/png");
 });
 
 test("link accepts only validated canonical local receipts and never fetches a URL", async () => {
@@ -366,13 +368,17 @@ test("10 MiB sources and supported image types produce bounded still previews", 
     file(exact),
   ]) {
     const receipt = await adapter.upload(attachment, signal());
-    expect(receipt.startsWith("data:image/jpeg;base64,")).toBe(true);
+
+    const expectedMime =
+      attachment.mime === "image/jpeg" ? "image/jpeg" : "image/png";
+
+    expect(receipt).toStartWith(`data:${expectedMime};base64,`);
 
     const image = inspectScreenshot(
       Buffer.from(receipt.slice(receipt.indexOf(",") + 1), "base64"),
     );
 
-    expect(image.bytes.length).toBeLessThanOrEqual(22_000);
+    expect(image.bytes.length).toBeLessThanOrEqual(1_000_000);
   }
 
   await expect(
@@ -398,7 +404,7 @@ test("a busy native decoder can retry its local upload", async () => {
     "Upload refused",
   );
   await Promise.all([first, second]);
-  expect(await adapter.upload(input, signal())).toStartWith("data:image/jpeg;");
+  expect(await adapter.upload(input, signal())).toStartWith("data:image/png;");
 });
 
 test("Teams downloads an admitted Connector image once with its own token and bounded content", async () => {
@@ -448,7 +454,7 @@ test("Teams downloads an admitted Connector image once with its own token and bo
       incomingImageRefs(service, [
         { contentType: "image/png", contentUrl: bad },
       ]),
-    ).toEqual(["teams:image-unavailable"]);
+    ).toEqual({ refs: [], unavailable: true });
     await expect(client.fetchImage(service, bad, signal())).rejects.toThrow();
   }
 

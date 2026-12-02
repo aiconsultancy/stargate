@@ -10,6 +10,7 @@ const account = Schema.Struct({
   id: Schema.String.check(Schema.isMinCodePoints(1)),
   aadObjectId: Schema.optional(settingsUUID),
   role: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 const timestamp = Schema.String.check(

@@ -590,8 +590,18 @@ test("authenticated evidence is immutable and inaccessible until explicit target
         receivedAt: "2026-11-15T13:00:00.000Z",
       }).receivedAt,
     ).toBe(source.receivedAt);
+    expect(
+      owner.control.recordSource({
+        ...source,
+        displayName: "First seen after upgrade",
+      }).displayName,
+    ).toBeUndefined();
     expect(() =>
-      owner.control.recordSource({ ...source, text: "forged replacement" }),
+      owner.control.recordSource({
+        ...source,
+        displayName: "First seen after upgrade",
+        text: "forged replacement",
+      }),
     ).toThrow("different authenticated evidence");
     await expect(
       fleetRequest(

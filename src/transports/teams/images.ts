@@ -239,17 +239,21 @@ export function inspectScreenshot(
 
 const MAX_SOURCE_BYTES = 10 * 1024 * 1024;
 const MAX_SOURCE_EDGE = 4096;
-const MAX_PREVIEW_BYTES = 22_000;
+const MAX_CARD_PREVIEW_BYTES = 22_000;
 let activePreviews = 0;
 
 /** Validate original PNG/JPEG framing before allowing pass-through. Other formats always become still previews. */
 export async function inlineScreenshot(
   file: Attachment,
   signal: AbortSignal,
-  byteBudget = MAX_PREVIEW_BYTES,
+  cardByteBudget?: number,
 ): Promise<Screenshot> {
   signal.throwIfAborted();
-  const maxBytes = Math.min(byteBudget, MAX_PREVIEW_BYTES);
+
+  const maxBytes =
+    cardByteBudget === undefined
+      ? MAX_IMAGE_BYTES
+      : Math.min(cardByteBudget, MAX_CARD_PREVIEW_BYTES);
 
   if (!file.data.byteLength || file.data.byteLength > MAX_SOURCE_BYTES) {
     throw new Error("Teams screenshot source must contain 1 byte to 10 MiB");
@@ -309,29 +313,31 @@ export async function inlineScreenshot(
     }
 
     dimensions(info.width, info.height, MAX_SOURCE_EDGE);
-    let image = source;
 
     const edges =
-      maxBytes < MAX_PREVIEW_BYTES
+      cardByteBudget !== undefined && maxBytes < MAX_CARD_PREVIEW_BYTES
         ? [1024, 768, 512, 384, 256, 192, 128, 96, 64]
         : [1024, 768, 512, 384, 256];
 
     for (const edge of edges) {
       signal.throwIfAborted();
 
-      const preview = await image
-        .resize(edge, edge, { fit: "inside", withoutEnlargement: true })
-        .jpeg({ quality: 74 })
-        .bytes();
+      const resized = source.resize(edge, edge, {
+        fit: "inside",
+        withoutEnlargement: true,
+      });
+
+      const preview = await (
+        file.mime === "image/jpeg"
+          ? resized.jpeg({ quality: 74 })
+          : resized.png()
+      ).bytes();
 
       signal.throwIfAborted();
 
       if (preview.byteLength <= maxBytes) {
         return inspectScreenshot(Buffer.from(preview));
       }
-
-      // Only the first pass decodes the full-size source.
-      image = new Bun.Image(preview, { maxPixels: MAX_IMAGE_DIMENSION ** 2 });
     }
 
     throw new Error(SMALLER_IMAGE_HINT);
@@ -340,7 +346,7 @@ export async function inlineScreenshot(
   }
 }
 
-/** Count the final JSON, including reply metadata, in UTF-8 and UTF-16. */
+/** Teams budgets standalone image bytes separately from message metadata. */
 export function screenshotActivity(
   image: Screenshot,
   caption = "",
@@ -352,20 +358,24 @@ export function screenshotActivity(
     );
   }
 
+  dimensions(image.width, image.height, MAX_IMAGE_DIMENSION);
+
+  if (image.bytes.length === 0 || image.bytes.length > MAX_IMAGE_BYTES) {
+    throw new Error("Teams inline image exceeds the image byte limit");
+  }
+
+  const attachment = {
+    contentType: image.contentType,
+    contentUrl: `data:${image.contentType};base64,`,
+    name:
+      image.contentType === "image/png" ? "screenshot.png" : "screenshot.jpg",
+  };
+
   const activity: OutgoingActivity = {
     type: "message",
     ...(caption && { text: caption, textFormat: "markdown" as const }),
     ...(replyToId && { replyToId }),
-    attachments: [
-      {
-        contentType: image.contentType,
-        contentUrl: `data:${image.contentType};base64,${image.bytes.toString("base64")}`,
-        name:
-          image.contentType === "image/png"
-            ? "screenshot.png"
-            : "screenshot.jpg",
-      },
-    ],
+    attachments: [attachment],
   };
 
   const json = JSON.stringify(activity);
@@ -375,9 +385,11 @@ export function screenshotActivity(
     TEAMS_SAFE_MESSAGE_BYTES
   ) {
     throw new Error(
-      `encoded screenshot and caption exceed the Teams message budget. ${SMALLER_IMAGE_HINT}`,
+      `screenshot caption and reply metadata exceed the Teams message budget. ${SMALLER_IMAGE_HINT}`,
     );
   }
+
+  attachment.contentUrl += image.bytes.toString("base64");
 
   return activity;
 }

@@ -154,6 +154,88 @@ describe("Teams shared conversations and quoted replies", () => {
     }
   });
 
+  test("retains the authenticated sender ID and displays the Teams name beside emoji text", async () => {
+    const fixture = registrationFixture({ fleet: true });
+    const sources: unknown[] = [];
+    fixture.registration.sourceRecorder = (source) => sources.push(source);
+
+    const message = activity({
+      from: { id: "29:human", aadObjectId: HUMAN, name: "Alex Example" },
+      text: '<emoji id="guide" alt="🧑‍🦯"></emoji> Update the diagram',
+      attachments: [
+        {
+          contentType: "image/png",
+          contentUrl: "https://example.test/emoji.png",
+        },
+      ],
+    });
+
+    try {
+      expect(await fixture.registration.accept(message)).toBe(true);
+
+      const jobs = fixture.store.ready(
+        fixture.registration.key,
+        Date.now(),
+        10,
+      );
+
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]?.user).toBe(HUMAN);
+      expect(jobs[0]?.text).toStartWith(
+        'Teams sender display name (metadata): "Alex Example"\n\n🧑‍🦯 Update the diagram',
+      );
+      expect(jobs[0]?.text).toContain("Teams attachment status");
+      expect(
+        fixture.store.attachmentRecords.inputFiles(jobs[0]?.id ?? -1),
+      ).toEqual([]);
+      expect(sources).toEqual([
+        expect.objectContaining({
+          account: HUMAN,
+          displayName: "Alex Example",
+          text: message.text,
+        }),
+      ]);
+
+      const screenshot =
+        message.serviceUrl + "v3/attachments/real/views/original";
+
+      expect(
+        await fixture.registration.accept({
+          ...message,
+          id: "with-screenshot",
+          text: "See screenshot",
+          attachments: [
+            ...(message.attachments ?? []),
+            { contentType: "image/png", contentUrl: screenshot },
+          ],
+        }),
+      ).toBe(true);
+
+      const job = fixture.store.jobByEvent(
+        fixture.registration.key,
+        `${message.conversation.id}:with-screenshot`,
+      );
+
+      expect(job?.text).toContain("Teams attachment status");
+      expect(fixture.store.attachmentRecords.inputFiles(job?.id ?? -1)).toEqual(
+        [screenshot],
+      );
+
+      expect(
+        await fixture.registration.accept({
+          ...message,
+          id: "unlisted-sender",
+          from: {
+            ...message.from,
+            aadObjectId: "00000000-0000-4000-8000-000000000001",
+          },
+        }),
+      ).toBe(false);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("an opt-in admits unmentioned text only within the explicitly listed scope", async () => {
     const fixture = registrationFixture();
 

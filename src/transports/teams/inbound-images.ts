@@ -32,20 +32,27 @@ export function imageView(service: string, value: string): string {
 export function incomingImageRefs(
   service: string,
   attachments: readonly IncomingImage[] = [],
-): string[] {
-  const images = attachments.filter((item) =>
-    item.contentType?.toLowerCase().startsWith("image/"),
-  );
+) {
+  const refs: string[] = [];
+  let unavailable = false;
 
-  if (images.length > maxAttachments) {
-    return ["teams:image-unavailable"];
+  for (const item of attachments) {
+    if (!item.contentType?.toLowerCase().startsWith("image/")) {
+      continue;
+    }
+
+    try {
+      refs.push(imageView(service, item.contentUrl ?? ""));
+    } catch {
+      unavailable = true;
+    }
+
+    if (refs.length > maxAttachments) {
+      return { refs: [], unavailable: true };
+    }
   }
 
-  try {
-    return images.map((item) => imageView(service, item.contentUrl ?? ""));
-  } catch {
-    return ["teams:image-unavailable"];
-  }
+  return { refs, unavailable };
 }
 
 export async function downloadImages(
