@@ -71,11 +71,11 @@ export function morningSummaryDestination(
     send(text, signal) {
       const current = lookup();
 
-      if (
-        !current ||
-        signal.aborted ||
-        !isAllowedChannel(current.bot, channel)
-      ) {
+      if (signal.aborted) {
+        return Promise.resolve({ state: "refused", retryable: true });
+      }
+
+      if (!current || !isAllowedChannel(current.bot, channel)) {
         return Promise.resolve({ state: "refused", retryable: false });
       }
 
@@ -100,7 +100,13 @@ export async function deliverMorningSummary(
 ) {
   const row = records.ready(source.botKey, route.binding, now);
 
-  if (!row || signal.aborted || !records.claim(source.botKey, row.eventId)) {
+  if (!row || signal.aborted || !source.allowed(row)) {
+    return;
+  }
+
+  const text = replySource(JSON.parse(row.response) as ReplyChunk[]);
+
+  if (signal.aborted || !records.claim(source.botKey, row.eventId)) {
     return;
   }
 
@@ -111,16 +117,16 @@ export async function deliverMorningSummary(
     records.complete(source.botKey, row.eventId, state, nextAttempt);
   };
 
-  const text = replySource(JSON.parse(row.response) as ReplyChunk[]);
-
-  if (!text.trim() || !source.allowed(row) || signal.aborted) {
+  if (!text.trim()) {
     complete("refused");
 
     return;
   }
 
-  const outcome = await route
-    .send(text, AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
+  const outcome = await Promise.resolve()
+    .then(() =>
+      route.send(text, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
+    )
     .catch(() => ({ state: "unknown" }) as const);
 
   if (outcome.state === "refused" && outcome.retryable) {

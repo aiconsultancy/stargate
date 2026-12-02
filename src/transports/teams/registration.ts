@@ -447,13 +447,12 @@ export class TeamsRegistration {
             .get(channel, channel + ";messageid=")
         : null);
 
-    if (!reference) {
+    if (!reference || signal.aborted) {
       return { state: "refused", retryable: true } as const;
     }
 
     if (
       reference.personal ||
-      signal.aborted ||
       !hasHumanAuthority(this.config, reference.user) ||
       !this.allowed(reference.user, reference.conversation) ||
       this.config.access.deniedChannels.includes(channel)
