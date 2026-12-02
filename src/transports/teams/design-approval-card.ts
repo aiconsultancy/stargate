@@ -187,7 +187,7 @@ export class DesignCardUpdates {
   public constructor(private readonly db: Database) {
     db.run(`CREATE TABLE IF NOT EXISTS design_review_card_updates (
       conversation TEXT NOT NULL, decisionId TEXT NOT NULL, decisionVersion INTEGER NOT NULL,
-      body TEXT NOT NULL, sentAt INTEGER NOT NULL, outcome TEXT, retryAt INTEGER NOT NULL DEFAULT 0,
+      body TEXT, sentAt INTEGER NOT NULL, outcome TEXT, retryAt INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (conversation, decisionId, decisionVersion)
     )`);
   }
@@ -196,7 +196,7 @@ export class DesignCardUpdates {
     return (
       this.db
         .query(`SELECT 1 FROM design_review_card_updates
-      WHERE conversation=? AND decisionId=? AND decisionVersion=?`)
+      WHERE conversation=? AND decisionId=? AND decisionVersion=? AND body IS NOT NULL`)
         .get(...key) !== null
     );
   }
@@ -218,9 +218,21 @@ export class DesignCardUpdates {
     );
 
     this.db
-      .query(`INSERT OR IGNORE INTO design_review_card_updates
-      (conversation,decisionId,decisionVersion,body,sentAt) VALUES(?,?,?,?,?)`)
+      .query(`INSERT INTO design_review_card_updates
+      (conversation,decisionId,decisionVersion,body,sentAt) VALUES(?,?,?,?,?)
+      ON CONFLICT(conversation,decisionId,decisionVersion) DO UPDATE SET body=excluded.body
+      WHERE body IS NULL`)
       .run(...key, body, sentAt);
+  }
+
+  public needsSnapshot(key: DesignCardKey) {
+    return (
+      !this.has(key) &&
+      this.db
+        .query(`SELECT 1 FROM design_review_cards
+      WHERE conversation=? AND decisionId=? AND decisionVersion=? AND message IS NOT NULL`)
+        .get(...key) !== null
+    );
   }
 
   public record(key: DesignCardKey, option: unknown, now: number) {
@@ -229,9 +241,11 @@ export class DesignCardUpdates {
     }
 
     this.db
-      .query(`UPDATE design_review_card_updates SET outcome=?, sentAt=?
-      WHERE conversation=? AND decisionId=? AND decisionVersion=? AND outcome IS NULL`)
-      .run(option, now, ...key);
+      .query(`INSERT INTO design_review_card_updates
+      (conversation,decisionId,decisionVersion,outcome,sentAt) VALUES(?,?,?,?,?)
+      ON CONFLICT(conversation,decisionId,decisionVersion) DO UPDATE
+      SET outcome=excluded.outcome,sentAt=excluded.sentAt WHERE outcome IS NULL`)
+      .run(...key, option, now);
   }
 
   public async flush(
@@ -260,7 +274,8 @@ export class DesignCardUpdates {
         [string, number]
       >(`SELECT u.decisionId,u.decisionVersion,u.body,u.outcome,c.message
       FROM design_review_card_updates u JOIN design_review_cards c USING (conversation,decisionId,decisionVersion)
-      WHERE u.conversation=? AND u.outcome IS NOT NULL AND u.retryAt<=? AND c.message IS NOT NULL
+      WHERE u.conversation=? AND u.outcome IS NOT NULL AND u.body IS NOT NULL
+        AND u.retryAt<=? AND c.message IS NOT NULL
       ORDER BY u.retryAt, u.sentAt LIMIT 4`)
       .all(conversation, now);
 

@@ -831,7 +831,7 @@ export class TeamsDesignReviews {
     user: string,
     signal: AbortSignal,
     source: "text" | "card" = "text",
-  ): Promise<RecordedAnswer> | "stale" | "waiting" | "duplicate" {
+  ): Promise<RecordedAnswer | "waiting"> | "stale" | "waiting" | "duplicate" {
     const { conversation, tenant } = this.options;
     const { message, sentAt, completedAt, ...target } = prompt;
     const { id: replyId, timestamp: activityTimestamp } = activity;
@@ -952,7 +952,7 @@ export class TeamsDesignReviews {
   private async submitReply(
     reply: PendingReply,
     signal: AbortSignal,
-  ): Promise<RecordedAnswer> {
+  ): Promise<RecordedAnswer | "waiting"> {
     if (this.replying.has(reply.message) || reply.expires <= this.clock()) {
       return "duplicate";
     }
@@ -966,6 +966,18 @@ export class TeamsDesignReviews {
         optionId: unknown;
       };
 
+      const { conversation } = this.options;
+
+      const key = [
+        conversation,
+        payload.decisionId,
+        payload.decisionVersion,
+      ] as const;
+
+      if (this.options.approvalCards && this.cardUpdates.needsSnapshot(key)) {
+        return "waiting";
+      }
+
       const response = await this.request(
         "teams-design-replies",
         signal,
@@ -977,14 +989,9 @@ export class TeamsDesignReviews {
         response.status === 409 ||
         (response.status < 500 && response.status !== 429)
       ) {
-        const { conversation } = this.options;
         this.db.transaction(() => {
           if (response.ok) {
-            this.cardUpdates.record(
-              [conversation, payload.decisionId, payload.decisionVersion],
-              payload.optionId,
-              this.clock(),
-            );
+            this.cardUpdates.record(key, payload.optionId, this.clock());
           }
 
           this.db
