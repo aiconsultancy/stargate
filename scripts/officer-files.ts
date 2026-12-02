@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { Result, Schema } from "effect";
+import { jsonRpcResult } from "../src/lib/http-util";
 import {
   decodeOfficerRequest,
   initialOfficerProtocolVersion,
@@ -154,13 +155,6 @@ const uploadReceipt = Schema.Struct({
   sha256: Schema.String,
   sizeBytes: Schema.Int,
 });
-
-const replySchema = Schema.fromJsonString(
-  Schema.Struct({
-    id: Schema.Int,
-    result: Schema.Unknown,
-  }),
-);
 
 const toolResult = Schema.Struct({
   isError: Schema.optionalKey(Schema.Boolean),
@@ -393,15 +387,13 @@ class IssueReader {
 
     const raw = await boundedResponse(response, limit);
 
-    const line = eventMessage(response, raw);
+    const result = jsonRpcResult(raw, response.headers.get("Content-Type"), id);
 
-    const decoded = Schema.decodeUnknownResult(replySchema)(line);
-
-    if (Result.isFailure(decoded) || decoded.success.id !== id) {
+    if (result === undefined) {
       throw new Refused("Subspace did not confirm the file request.");
     }
 
-    return decoded.success.result;
+    return result;
   }
 
   public async connect() {

@@ -3,6 +3,78 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 
 export class BodyTooLargeError extends Error {}
 
+/** Join the data fields from a single server-sent event. */
+export function sseEventData(block: string) {
+  const data = block
+    .split(/\r\n|[\r\n]/u)
+    .filter((line) => line === "data" || line.startsWith("data:"))
+    .map((line) => line.slice(5).replace(/^ /u, ""))
+    .join("\n");
+
+  return data || undefined;
+}
+
+function* responseMessages(
+  raw: string,
+  contentType: string | null | undefined,
+) {
+  if (
+    contentType?.split(";", 1)[0]?.trim().toLowerCase() !== "text/event-stream"
+  ) {
+    yield raw;
+
+    return;
+  }
+
+  const stream = raw.replace(/^\uFEFF/u, "");
+  let start = 0;
+
+  // SSE dispatches only after a blank line. Treat CRLF as one line break.
+  for (const boundary of stream.matchAll(/(?:\r\n|\r(?!\n)|\n){2}/gu)) {
+    const data = sseEventData(stream.slice(start, boundary.index));
+    start = boundary.index + boundary[0].length;
+
+    if (data !== undefined) {
+      yield data;
+    }
+  }
+}
+
+/** Read the matching JSON-RPC result from a bounded HTTP response body. */
+export function jsonRpcResult(
+  raw: string,
+  contentType: string | null | undefined,
+  id: number,
+): unknown {
+  for (const data of responseMessages(raw, contentType)) {
+    let message: unknown;
+
+    try {
+      message = JSON.parse(data);
+    } catch {
+      continue;
+    }
+
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      "id" in message &&
+      message.id === id &&
+      !("method" in message)
+    ) {
+      if ("error" in message) {
+        return undefined;
+      }
+
+      if ("result" in message) {
+        return message.result;
+      }
+    }
+  }
+
+  return undefined;
+}
+
 export function readBody(
   req: IncomingMessage,
   maxBytes: number,
