@@ -61,7 +61,11 @@ const Card = Schema.Struct({
   status: Schema.Literals(["proposed", "accepted", "rejected", "superseded"]),
   choices: Schema.Struct({
     options: Schema.Array(
-      Schema.Struct({ id: Schema.String, label: Schema.String }),
+      Schema.Struct({
+        id: Schema.String,
+        label: Schema.String,
+        notes: Schema.optional(Schema.Literals(["optional", "required"])),
+      }),
     ),
     recommendedOptionId: Schema.String,
   }),
@@ -161,10 +165,15 @@ export function slackDecisionPanel(
     header,
     status,
     ...(live
-      ? card.choices.options.map(
-          ({ id, label }, index) =>
-            `${index + 1}. ${label}${id === card.choices.recommendedOptionId ? " · Recommended" : ""}`,
-        )
+      ? card.choices.options.map(({ id, label, notes }, index) => {
+          const recommended =
+            id === card.choices.recommendedOptionId ? " · Recommended" : "";
+
+          const needsNotes =
+            notes === "required" ? " · Answer in Decisions with notes" : "";
+
+          return `${index + 1}. ${label}${recommended}${needsNotes}`;
+        })
       : []),
     ...(live && card.why ? [Array.from(card.why).slice(0, 480).join("")] : []),
     fallback,
@@ -203,16 +212,22 @@ export function slackDecisionPanel(
     return content;
   }
 
-  const options = card.choices.options.map(({ id }, index) => ({
-    type: "button" as const,
-    action_id: `${actionPrefix}choice_${id}`,
-    text: plain(
-      id === card.choices.recommendedOptionId
-        ? "Approve recommendation"
-        : `Choose option ${index + 1}`,
-    ),
-    value: `${card.version}:choose:${id}`,
-  }));
+  const options = card.choices.options.flatMap(({ id, notes }, index) =>
+    notes === "required"
+      ? []
+      : [
+          {
+            type: "button" as const,
+            action_id: `${actionPrefix}choice_${id}`,
+            text: plain(
+              id === card.choices.recommendedOptionId
+                ? "Approve recommendation"
+                : `Choose option ${index + 1}`,
+            ),
+            value: `${card.version}:choose:${id}`,
+          },
+        ],
+  );
 
   options.push({
     type: "button",

@@ -950,7 +950,9 @@ credential to the gateway process only. Slack shows the card for a
 single-message reply whose requester the gateway can identify. Other replies
 carry the decision reference in plain text. The gateway refreshes the card
 through its recorded Slack message ID when the decision is resolved or the
-window expires.
+window expires. A choice that requires notes directs the person to
+Decisions. Choices that allow optional notes can still be answered in Slack
+without notes.
 
 ## Native clarification questions
 

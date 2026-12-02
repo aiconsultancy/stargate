@@ -2,17 +2,17 @@ import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import pino from "pino";
 import { openStore } from "../src/app/open-store";
-import { prepareSlackReply } from "../src/shared/slack-format";
 import type { AgentBackend } from "../src/backends/backend";
-import type { TransportDelivery } from "../src/gateway/ports";
-import { bot, event, identity } from "./fixtures";
-import { SlackGateway } from "./slack-gateway-fixture";
 import {
   SlackDecisionQuestions,
   slackDecisionPanel,
 } from "../src/chat/questions/slack-decision-questions";
 import { SlackDecisionRecords } from "../src/chat/questions/slack-decision-store";
+import type { TransportDelivery } from "../src/gateway/ports";
 import { initializeStoreSchema } from "../src/gateway/store-schema";
+import { prepareSlackReply } from "../src/shared/slack-format";
+import { bot, event, identity } from "./fixtures";
+import { SlackGateway } from "./slack-gateway-fixture";
 
 const card = {
   identifier: "D-00042-NAV",
@@ -30,6 +30,24 @@ const card = {
     ],
   },
 };
+
+test("Slack sends required-note choices to Decisions", () => {
+  const panel = slackDecisionPanel({
+    ...card,
+    choices: {
+      ...card.choices,
+      options: [
+        { id: "pilot", label: "Use the pilot site", notes: "required" },
+        { id: "all", label: "Use all sites", notes: "optional" },
+      ],
+    },
+  });
+
+  const rendered = JSON.stringify(panel);
+  expect(rendered).toContain("Answer in Decisions with notes");
+  expect(rendered).not.toContain("stargate_decision_answer_choice_pilot");
+  expect(rendered).toContain("stargate_decision_answer_choice_all");
+});
 
 test("Slack audits only a confirmed decision response", async () => {
   using db = new Database(":memory:", { strict: true });
