@@ -161,6 +161,7 @@ type Pending = {
   resolve(): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
+  detachAbort?: () => void;
   failed?: boolean;
 };
 
@@ -283,7 +284,7 @@ export class IrcClient {
   private readonly labels = new Map<string, Pending>();
   private readonly labelBatches = new Map<string, string>();
   private readonly historyReads = new Map<string, HistoryRead>();
-  private readonly historyBatches = new Map<string, HistoryRead>();
+  private readonly historyBatches = new Map<string, string>();
   private readonly replayBatches = new Set<string>();
   /** Incoming draft/multiline batches being assembled, by reference. */
   private readonly multilineIn = new Map<
@@ -959,13 +960,19 @@ export class IrcClient {
     });
   }
 
+  /** A signal cancels a labelled confirmation. History reads require that capability. */
   private transmit(
     build: (label: string | undefined) => string[],
     guard?: () => boolean,
     priority: SendPriority = "normal",
+    signal?: AbortSignal,
   ): Promise<void> {
     if (!this.registeredNow || !this.socket) {
       return Promise.reject(new IrcUnavailable(true));
+    }
+
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason);
     }
 
     const result = Promise.withResolvers<void>();
@@ -978,32 +985,39 @@ export class IrcClient {
           lines: build(label),
           ...(guard && { guard }),
           done: (error) => {
-            if (!error) {
-              return;
+            if (error) {
+              this.takeLabel(label)?.reject(error);
             }
-
-            clearTimeout(timer);
-            this.labels.delete(label);
-            result.reject(error);
           },
         };
 
         // Still queued at the deadline: remove it, so a send that already
         // Failed is never written later (and a backlog cannot grow).
         const timer = setTimeout(() => {
-          this.labels.delete(label);
-          result.reject(
+          this.takeLabel(label)?.reject(
             this.unqueue(item)
               ? new IrcSendExpired()
               : new IrcDeliveryUnconfirmed(),
           );
         }, this.timing.confirmMs);
 
+        const abort = () => {
+          this.unqueue(item);
+          this.takeLabel(label);
+          result.reject(signal?.reason);
+        };
+
         this.labels.set(label, {
           resolve: result.resolve,
           reject: result.reject,
           timer,
+          ...(signal && {
+            detachAbort: () => {
+              signal.removeEventListener("abort", abort);
+            },
+          }),
         });
+        signal?.addEventListener("abort", abort, { once: true });
         this.enqueue(item, priority);
       } else {
         this.enqueue(
@@ -1817,10 +1831,15 @@ export class IrcClient {
     const batch = message.tags.get("batch") ?? "";
     label ??= this.labelBatches.get(batch);
 
-    const read = this.historyBatches.get(outerBatch ?? batch);
+    const historyLabel = this.historyBatches.get(outerBatch ?? batch);
 
-    if (read) {
-      if (this.fold(message.params[0] ?? "") === this.fold(read.channel)) {
+    if (historyLabel !== undefined) {
+      const read = this.historyReads.get(historyLabel);
+
+      if (
+        read &&
+        this.fold(message.params[0] ?? "") === this.fold(read.channel)
+      ) {
         read.messages.push(message);
       }
 
@@ -1941,6 +1960,7 @@ export class IrcClient {
     }
 
     clearTimeout(pending.timer);
+    pending.detachAbort?.();
     this.labels.delete(label);
 
     return pending;
@@ -1977,15 +1997,17 @@ export class IrcClient {
         const owner =
           label ?? this.labelBatches.get(message.tags.get("batch") ?? "");
 
-        const read =
-          owner === undefined ? undefined : this.historyReads.get(owner);
+        if (owner !== undefined) {
+          // Labelled history is a read response even if its caller has left.
+          this.historyBatches.set(id, owner);
+          const read = this.historyReads.get(owner);
 
-        if (
-          read &&
-          this.fold(message.params[2] ?? "") === this.fold(read.channel)
-        ) {
-          read.received = true;
-          this.historyBatches.set(id, read);
+          if (
+            read &&
+            this.fold(message.params[2] ?? "") === this.fold(read.channel)
+          ) {
+            read.received = true;
+          }
         }
       }
 
@@ -2213,6 +2235,8 @@ export class IrcClient {
           ];
         },
         () => !signal.aborted && this.inChannel(channel),
+        "normal",
+        signal,
       );
       signal.throwIfAborted();
 
