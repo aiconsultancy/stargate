@@ -23,6 +23,10 @@ import {
   type TurnStage,
   turnProgressText,
 } from "../../shared/turn-progress";
+import {
+  isMorningSummaryID,
+  morningSummaryTag,
+} from "../../coordination/fleet/fleet-source";
 import type { IrcClient } from "./client";
 import { type Filehost, safeFileURL } from "./filehost";
 import { cleanText, ircParts, utf8Bytes } from "./protocol";
@@ -632,7 +636,12 @@ export class IrcDelivery implements TransportDelivery {
     }
 
     const target = await this.target(channel);
-    const reply = this.reply(thread, channel);
+
+    const reply =
+      isMorningSummaryID(thread) && this.client.hasCap("message-tags")
+        ? { [morningSummaryTag]: "" }
+        : this.reply(thread, channel);
+
     const decision = decisionQuestionReference(text);
 
     const announcement =
