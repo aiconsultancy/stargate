@@ -336,11 +336,21 @@ export class ConnectorClient {
     serviceUrl: string,
     conversationId: string,
     activity: OutgoingActivity,
-    options: { signal?: AbortSignal; retryServerErrors?: boolean } = {},
+    options: {
+      signal?: AbortSignal;
+      retryServerErrors?: boolean;
+      replaceActivityId?: string;
+    } = {},
   ): Promise<{ id?: string }> {
     // Validate the host before a token is fetched, so it can never be sent elsewhere.
     const base = serviceUrlBase(serviceUrl);
-    const url = `${base}/v3/conversations/${encodeURIComponent(conversationId)}/activities`;
+    const activityId = options.replaceActivityId;
+    const collection = `${base}/v3/conversations/${encodeURIComponent(conversationId)}/activities`;
+
+    const url = activityId
+      ? `${collection}/${encodeURIComponent(activityId)}`
+      : collection;
+
     let afterServerError = false;
 
     for (let attempt = 0; ; attempt++) {
@@ -349,12 +359,14 @@ export class ConnectorClient {
       const timeout = AbortSignal.timeout(CONNECTOR_TIMEOUT_MS);
 
       const res = await this.#fetch(url, {
-        method: "POST",
+        method: activityId ? "PUT" : "POST",
         headers: {
           authorization: `Bearer ${token}`,
           "content-type": "application/json; charset=utf-8",
         },
-        body: JSON.stringify(activity),
+        body: JSON.stringify(
+          activityId ? { ...activity, id: activityId } : activity,
+        ),
         // A redirect would carry the bearer token to a host that was never checked.
         redirect: "error",
         signal: signal ? AbortSignal.any([timeout, signal]) : timeout,

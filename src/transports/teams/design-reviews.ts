@@ -7,6 +7,8 @@ import { checkServiceSocket } from "../../lib/unix-socket";
 import type { DesignCardInvoke, TeamsActivity } from "./activity";
 import { type OutgoingActivity, isDefiniteRefusal } from "./connector";
 import {
+  DesignCardUpdates,
+  type SendDesignActivity,
   approvalCard,
   previewLink,
   screenshotByteBudget,
@@ -86,7 +88,7 @@ type Options = {
   previewHost?: string | undefined;
 };
 
-type Send = (activity: OutgoingActivity) => Promise<string | null | undefined>;
+type Send = SendDesignActivity;
 
 type RecordedAnswer = "recorded" | "stale" | "failed" | "duplicate";
 
@@ -151,12 +153,14 @@ export class TeamsDesignReviews {
     | undefined;
   private readonly replying = new Set<string>();
   private readonly postingCards = new Set<string>();
+  private readonly cardUpdates: DesignCardUpdates;
 
   public constructor(
     private readonly db: Database,
     private readonly options: Options,
     private readonly clock = Date.now,
   ) {
+    this.cardUpdates = new DesignCardUpdates(db);
     db.run(`CREATE TABLE IF NOT EXISTS design_review_prompts (
       decisionId TEXT NOT NULL, decisionVersion INTEGER NOT NULL, projectId TEXT NOT NULL,
       documentId TEXT NOT NULL, designRevision INTEGER NOT NULL, conversation TEXT NOT NULL, identifier TEXT NOT NULL,
@@ -247,6 +251,26 @@ export class TeamsDesignReviews {
   ) {
     const now = this.clock();
 
+    try {
+      await this.pollRequests(send, signal, log, now);
+    } finally {
+      await this.cardUpdates.flush(
+        this.options.conversation,
+        send,
+        now,
+        now - sevenDaysMs,
+        signal,
+        log,
+      );
+    }
+  }
+
+  private async pollRequests(
+    send: Send,
+    signal: AbortSignal,
+    log: (message: string) => void,
+    now: number,
+  ) {
     if (this.nextPoll > now) {
       return;
     }
@@ -304,10 +328,13 @@ export class TeamsDesignReviews {
           sentCount: number;
           inFlight: number;
           cardInFlight: number | null;
+          cardMessage: string | null;
+          sentAt: number;
           completedAt: number | null;
         },
         [string, string, number]
-      >(`SELECT p.message, p.sentCount, p.inFlight, p.completedAt, c.inFlight AS cardInFlight
+      >(`SELECT p.message, p.sentCount, p.inFlight, p.completedAt, p.sentAt,
+      c.inFlight AS cardInFlight, c.message AS cardMessage
       FROM design_review_prompts p LEFT JOIN design_review_cards c USING (conversation,decisionId,decisionVersion)
       WHERE p.conversation=? AND p.decisionId=? AND p.decisionVersion=?`)
       .get(...key);
@@ -317,9 +344,19 @@ export class TeamsDesignReviews {
     }
 
     if (delivery?.completedAt) {
-      await this.postCard(review, key, send, log);
+      if (
+        !this.options.approvalCards ||
+        delivery.sentAt < now - sevenDaysMs ||
+        (delivery.cardMessage && this.cardUpdates.has(key))
+      ) {
+        return;
+      }
 
-      return;
+      if (!delivery.cardMessage || delivery.sentCount > 0) {
+        await this.postCard(review, key, send, log, delivery.sentAt);
+
+        return;
+      }
     }
 
     const response = await this.request(
@@ -386,7 +423,14 @@ export class TeamsDesignReviews {
       );
 
     if (singleCard) {
-      await this.postCard(review, key, send, log, images);
+      await this.postCard(
+        review,
+        key,
+        send,
+        log,
+        delivery?.sentAt ?? now,
+        images,
+      );
 
       return;
     }
@@ -463,7 +507,7 @@ export class TeamsDesignReviews {
       }
     }
 
-    await this.postCard(review, key, send, log);
+    await this.postCard(review, key, send, log, delivery?.sentAt ?? now);
   }
 
   private async sendReview(
@@ -511,6 +555,7 @@ export class TeamsDesignReviews {
     key: readonly [string, string, number],
     send: Send,
     log: (message: string) => void,
+    sentAt: number,
     screenshots: readonly Screenshot[] = [],
   ) {
     if (!this.options.approvalCards) {
@@ -532,7 +577,7 @@ export class TeamsDesignReviews {
       )
       .get(...key);
 
-    if (!stored || stored.message || stored.inFlight) {
+    if (!stored || stored.inFlight) {
       return;
     }
 
@@ -545,6 +590,12 @@ export class TeamsDesignReviews {
           `data:${contentType};base64,${bytes.toString("base64")}`,
       ),
     );
+
+    this.cardUpdates.remember(key, card, sentAt);
+
+    if (stored.message) {
+      return;
+    }
 
     const update = this.db
       .query(`UPDATE design_review_cards SET inFlight=?, message=?
@@ -910,6 +961,58 @@ export class TeamsDesignReviews {
     }
   }
 
+  private async restorePostedCard(
+    decisionId: string,
+    version: number,
+    signal: AbortSignal,
+  ) {
+    let offset = 0;
+
+    while (!signal.aborted) {
+      const response = await this.request(
+        `teams-design-requests?offset=${offset}`,
+        signal,
+      );
+
+      if (!response.ok) {
+        return;
+      }
+
+      const decoded = Schema.decodeUnknownResult(reviewList)(
+        await response.json(),
+      );
+
+      if (Result.isFailure(decoded)) {
+        return;
+      }
+
+      const review = decoded.success.items.find(
+        (item) =>
+          item.decisionId === decisionId && item.decisionVersion === version,
+      );
+
+      if (review) {
+        await this.post(
+          review,
+          this.clock(),
+          () => Promise.resolve(null),
+          signal,
+          () => {},
+        );
+
+        return;
+      }
+
+      const next = decoded.success.nextOffset;
+
+      if (next === null || next === undefined || next <= offset) {
+        return;
+      }
+
+      offset = next;
+    }
+  }
+
   private async submitReply(
     reply: PendingReply,
     signal: AbortSignal,
@@ -921,10 +1024,34 @@ export class TeamsDesignReviews {
     this.replying.add(reply.message);
 
     try {
+      const payload = JSON.parse(reply.payload) as {
+        decisionId: string;
+        decisionVersion: number;
+        optionId: unknown;
+      };
+
+      const { conversation } = this.options;
+
+      const key = [
+        conversation,
+        payload.decisionId,
+        payload.decisionVersion,
+      ] as const;
+
+      if (this.options.approvalCards && this.cardUpdates.needsSnapshot(key)) {
+        const bounded = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
+        // An older card might need its evidence cached before the decision leaves the open feed.
+        await this.restorePostedCard(
+          payload.decisionId,
+          payload.decisionVersion,
+          bounded,
+        ).catch(() => {});
+      }
+
       const response = await this.request(
         "teams-design-replies",
         signal,
-        JSON.parse(reply.payload),
+        payload,
       );
 
       if (
@@ -932,11 +1059,17 @@ export class TeamsDesignReviews {
         response.status === 409 ||
         (response.status < 500 && response.status !== 429)
       ) {
-        this.db
-          .query(
-            `UPDATE design_review_replies SET complete=1,payload='' WHERE conversation=? AND message=?`,
-          )
-          .run(this.options.conversation, reply.message);
+        this.db.transaction(() => {
+          if (response.ok) {
+            this.cardUpdates.record(key, payload.optionId, this.clock());
+          }
+
+          this.db
+            .query(
+              `UPDATE design_review_replies SET complete=1,payload='' WHERE conversation=? AND message=?`,
+            )
+            .run(conversation, reply.message);
+        })();
       }
 
       return response.ok

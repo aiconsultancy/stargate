@@ -1014,7 +1014,7 @@ export class TeamsRegistration {
         return open() && group !== null && allowed(group.user);
       },
       (user) => hasHumanAuthority(this.config, user) && allowed(user),
-      async (activity) => {
+      async (activity, replaceActivityId) => {
         const group = reviews.group();
 
         if (!group || !allowed(group.user) || !open()) {
@@ -1025,7 +1025,11 @@ export class TeamsRegistration {
           group.service,
           chat,
           activity,
-          { signal: this.abort.signal, retryServerErrors: false },
+          {
+            signal: this.abort.signal,
+            retryServerErrors: false,
+            ...(replaceActivityId && { replaceActivityId }),
+          },
         );
 
         return result.id;

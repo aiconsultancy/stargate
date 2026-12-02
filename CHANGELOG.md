@@ -14,6 +14,9 @@
 
 ### Changes
 
+- Teams design approval cards show the recorded outcome in place of the
+  buttons and keep the screenshot previews and mock-up link.
+
 - The morning briefing starts a rear admiral turn only when Stargate finds
   fleet activity in the preceding 24 hours. Quiet days receive a fixed post.
 
