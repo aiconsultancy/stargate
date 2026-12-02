@@ -50,6 +50,7 @@ import {
   teamsDashboardShip,
 } from "../observability/dashboard/dashboard-source";
 import { sendDispatchAnswer } from "../coordination/fleet/dispatch/irc";
+import { morningSummaryDestination } from "./morning-summary-delivery";
 import { openFleetAutomation } from "./incident-monitoring";
 import type {
   SubspaceAgentsHost,
@@ -60,12 +61,12 @@ import {
   FleetControl,
   type FleetControlOptions,
 } from "../coordination/fleet/control";
-import { fleetRequestAction } from "../coordination/fleet/permissions";
+import { FleetError } from "../coordination/fleet/protocol";
 import {
-  FleetError,
-  peerMessageInputSchema,
-} from "../coordination/fleet/protocol";
-import { FleetResults, fleetOrigin } from "../coordination/fleet/results";
+  FleetResults,
+  fleetAuthorizer,
+  fleetOrigin,
+} from "../coordination/fleet/results";
 import {
   sendFleetAssignment,
   sendFleetPeerMessage,
@@ -123,60 +124,6 @@ import {
   buildUpdateSnapshot,
 } from "../automation/maintenance/update-notice";
 
-const normalisePeerInput = Schema.decodeUnknownSync(peerMessageInputSchema, {
-  onExcessProperty: "error",
-});
-
-/** Bind fleet calls to an executing native input and matching tool payload. */
-function fleetAuthorizer(
-  store: Pick<Store, "permissionCandidates">,
-  backend: Pick<AgentBackend, "toolBelongsToInput">,
-  pin: string,
-  keys: readonly string[],
-): FleetControlOptions["authorize"] {
-  return async (caller, signal, request) => {
-    const { action } = fleetRequestAction(request);
-    const peerMessage = request.operation === "peer-message";
-
-    const toolAliases: Partial<Record<typeof request.operation, string>> = {
-      "peer-message": "stargate_dm",
-      timer: "stargate_timer",
-    };
-
-    const expected = {
-      agent: caller.agent,
-      id: caller.id,
-      tool: toolAliases[request.operation] ?? action,
-      input: request.input,
-      ...(peerMessage && { normaliseInput: normalisePeerInput }),
-    };
-
-    for (const key of keys) {
-      for (const job of store.permissionCandidates(key)) {
-        if (
-          job.input &&
-          (await backend.toolBelongsToInput?.(
-            pin,
-            caller.messageID,
-            job.input,
-            signal,
-            expected,
-          ))
-        ) {
-          return {
-            botKey: job.botKey,
-            eventId: job.eventId,
-            sessionID: pin,
-            inputID: job.input,
-          };
-        }
-      }
-    }
-
-    throw new Error("Fleet caller is not an active native input");
-  };
-}
-
 function slackHumanCheck(
   team: string,
   lookup: (user: string, signal: AbortSignal) => Promise<unknown> | undefined,
@@ -206,6 +153,32 @@ function slackHumanCheck(
       return false;
     }
   };
+}
+
+function reloadedNotificationView(
+  next: Config,
+  registrations: readonly SlackRegistration[],
+) {
+  return {
+    notify: next.notify,
+    registrations: registrations.map(({ bot, identity }) => ({
+      bot: next.bots.find(({ id }) => id === bot.id) ?? bot,
+      identity,
+    })),
+  };
+}
+
+function bindSlackNotification(
+  connections: Map<string, NotificationSlack>,
+  id: string,
+  slack: SlackApp,
+  required: boolean,
+) {
+  if (slack.notification) {
+    connections.set(id, { notification: slack.notification.bind(slack) });
+  } else if (required) {
+    throw new Error("Slack notification delivery is unavailable");
+  }
 }
 
 type TransportSource = () => NonNullable<Ready["transports"]>;
@@ -884,17 +857,12 @@ export function serve(
         const notificationRegistration = { bot, identity };
         notificationRegistrations.push(notificationRegistration);
 
-        if (notify) {
-          if (!slack.notification) {
-            return yield* Effect.die(
-              new Error("Slack notification delivery is unavailable"),
-            );
-          }
-
-          notificationConnections.set(bot.id, {
-            notification: slack.notification.bind(slack),
-          });
-        }
+        bindSlackNotification(
+          notificationConnections,
+          bot.id,
+          slack,
+          Boolean(notify),
+        );
 
         const namespace = createHash("sha256")
           .update(botKey(bot, identity))
@@ -1346,6 +1314,14 @@ export function serve(
       workers.push(
         ...(yield* openFleetAutomation({
           store,
+          summaryDestination: morningSummaryDestination(config.agentDispatch, {
+            teams: teamsRegistrations,
+            slack: () => notificationView.registrations,
+            postSlack: (id, channel, text, signal) =>
+              notificationConnections
+                .get(id)
+                ?.notification(channel, { title: text }, signal),
+          }),
           dispatch: {
             config: config.agentDispatch,
             irc: config.irc ?? [],
@@ -1532,15 +1508,10 @@ export function serve(
             ircBindings,
             log,
             publishNotificationView: (next) => {
-              notificationView = {
-                notify: next.notify,
-                registrations: notificationRegistrations.map(
-                  ({ bot, identity }) => ({
-                    bot: next.bots.find(({ id }) => id === bot.id) ?? bot,
-                    identity,
-                  }),
-                ),
-              };
+              notificationView = reloadedNotificationView(
+                next,
+                notificationRegistrations,
+              );
             },
             ships,
             supervise,

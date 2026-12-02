@@ -14,6 +14,9 @@
 
 ### Changes
 
+- The morning fleet briefing can also post to a configured Slack channel or
+  Teams conversation using the completed Starbase reply.
+
 - Fleet Audit records confirmed Teams and Slack decision outcomes from the
   matching pinned fleet session.
 
@@ -44,6 +47,13 @@ The optional `stargate_serve` officer MCP server publishes and withdraws static
 mockups from a fleet's preview service. Standalone Stargate leaves it off.
 It accepts a dedicated HTTP origin for fleets that serve previews over a
 private network. Existing HTTPS and loopback origins remain supported.
+
+Fleet tools called in a turn the gateway is not running for an IRC or linked
+Teams conversation, such as one woken by a crew DM or crew completion, now say
+so and suggest a workaround, instead of "Fleet operation unavailable; raw
+details withheld." A cross-ship `stargate_dm` also says when IRC cannot
+confirm that the recipient captain is online, or when this gateway is not
+connected to IRC. See [fleet tools](docs/fleet-tools.md).
 
 ### Feature flags
 
@@ -80,6 +90,7 @@ private network. Existing HTTPS and loopback origins remain supported.
 - Enabled by default: `feedbackEnabled` for pinned teams. Set it to `false`
   in the plugin options to disable the private feedback inbox tools.
 
+- Clearer fleet tool refusals add no flags and change no defaults.
 - Crew names and officers' Fleet API sockets add no flags and change no
   defaults. Officer sockets require `subspaceAgents`, which remains off by
   default.

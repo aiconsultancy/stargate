@@ -221,6 +221,11 @@ is off by default (`enabled: false`) and every key requires a restart. Keys:
 `[3600, 10800, 21600, 43200]`). See [agent dispatch](agent-dispatch.md) for
 each key, the credential it needs and how captains answer.
 
+The [morning fleet briefing](agent-dispatch.md#morning-fleet-summary) is on
+by default for eligible rear admirals. Its `agentDispatch.morningSummary`
+object can set the Starbase channel, timezone and an optional Slack or Teams
+destination. Slack receives the briefing as literal text.
+
 ## Subspace agent identity
 
 The optional top-level `subspaceAgents` object is absent by default. When it

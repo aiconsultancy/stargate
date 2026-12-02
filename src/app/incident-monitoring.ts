@@ -4,6 +4,7 @@ import {
   startAgentDispatch,
 } from "../coordination/fleet/dispatch/start";
 import { startMorningSummary } from "./morning-summary";
+import type { MorningSummaryDestination } from "./morning-summary-delivery";
 import type { Store } from "../gateway/store";
 import type { Logger } from "pino";
 import type { IncidentMonitoringConfig } from "../config/settings-schema";
@@ -95,11 +96,13 @@ export function startIncidentMonitoring(
 export const openFleetAutomation = ({
   dispatch,
   store,
+  summaryDestination,
   watches,
   supervise,
 }: {
   dispatch: AgentDispatchHost;
   store: Store;
+  summaryDestination?: MorningSummaryDestination | undefined;
   watches: readonly IncidentMonitoringConfig[];
   supervise: (
     log: Logger,
@@ -125,7 +128,15 @@ export const openFleetAutomation = ({
       dispatcher.log.info("Agent dispatch enabled");
     }
 
-    const summary = startMorningSummary(dispatch, store);
+    const summary = startMorningSummary(
+      dispatch,
+      store,
+      Date.now,
+      summaryDestination && {
+        route: summaryDestination,
+        records: store.morningSummaries,
+      },
+    );
 
     if (summary) {
       workers.push({

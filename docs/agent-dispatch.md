@@ -76,6 +76,34 @@ joined Starbase `channel` for fleets with custom names. Set
 `agentDispatch.morningSummary` to `false` to turn it off. Restart Stargate
 after changing these settings.
 
+To send the same briefing to a second destination, add it within
+`agentDispatch.morningSummary`. Set the exact existing gateway registration
+ID and chat or channel ID. For example:
+
+```json
+{
+  "timezone": "Europe/London",
+  "destination": {
+    "type": "teams",
+    "registration": "admiral-teams",
+    "channel": "19:example@thread.v2"
+  }
+}
+```
+
+For Slack, use `"type": "slack"`, a Slack registration ID and an allowed
+channel ID such as `C01234567`. Invite the Slack app to the channel. For
+Teams, install the app in the target chat or channel and have an authorised
+user mention it there once so the gateway learns the conversation. Restart
+Stargate after editing the destination.
+
+The second message uses the completed Starbase reply, including the fixed
+quiet-day post. It has its own delivery record and does not start another
+model turn. Known temporary refusals are retried within the following 24
+hours. A send with an uncertain result is held to avoid duplicate posts.
+Pending copies stay bound to the original destination. Use a destination
+whose members can receive the fleet-wide briefing.
+
 ## Decision outcomes by direct message
 
 Set `agentDispatch.decisionOutcomeDms` to `true` when the Subspace API
