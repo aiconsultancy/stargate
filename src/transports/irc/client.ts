@@ -960,6 +960,7 @@ export class IrcClient {
     });
   }
 
+  /** A signal cancels a labelled confirmation. History reads require that capability. */
   private transmit(
     build: (label: string | undefined) => string[],
     guard?: () => boolean,
@@ -970,11 +971,13 @@ export class IrcClient {
       return Promise.reject(new IrcUnavailable(true));
     }
 
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason);
+    }
+
     const result = Promise.withResolvers<void>();
 
     try {
-      signal?.throwIfAborted();
-
       if (this.caps.has("labeled-response")) {
         const label = `stargate${++this.label}`;
 

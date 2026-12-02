@@ -390,6 +390,54 @@ test("irc client: answers PING, replays history after reconnect, QUITs on abort"
   );
 });
 
+test("irc client: abort removes queued history reads before they are written", async () => {
+  const fake = server();
+  const { client } = start(fake);
+  const channel = "#galactica";
+  const since = new Date(0).toISOString();
+  await client.waitReady(2000);
+  await until(() => client.inChannel(channel), 2000, "join");
+
+  const reason = "stop history read";
+
+  const alreadyAborted = await client
+    .recentChannelHistory(channel, since, AbortSignal.abort(reason))
+    .catch((error: unknown) => error);
+
+  expect(alreadyAborted).toBe(reason);
+  expect(fake.historyRequests).toHaveLength(0);
+
+  const frozen = Date.now();
+  const now = spyOn(Date, "now").mockReturnValue(frozen);
+
+  try {
+    // Spend the available tokens without allowing them to refill.
+    client.join(channel);
+    client.join(channel);
+    const controller = new AbortController();
+
+    const request = client
+      .recentChannelHistory(channel, since, controller.signal)
+      .catch((error: unknown) => error);
+
+    const queue = Reflect.get(client, "queue") as { lines: string[] }[];
+
+    const queuedHistory = () =>
+      lineOf(
+        queue.flatMap((item) => item.lines),
+        "CHATHISTORY",
+      );
+
+    expect(queuedHistory()).toHaveLength(1);
+    controller.abort(reason);
+    expect(await request).toBe(reason);
+    expect(queuedHistory()).toHaveLength(0);
+    expect(fake.historyRequests).toHaveLength(0);
+  } finally {
+    now.mockRestore();
+  }
+});
+
 test.each([false, true])(
   "irc client: abort drops a labelled history read with batch already open: %s",
   async (alreadyOpen) => {
