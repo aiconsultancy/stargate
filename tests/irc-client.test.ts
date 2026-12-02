@@ -390,6 +390,101 @@ test("irc client: answers PING, replays history after reconnect, QUITs on abort"
   );
 });
 
+test.each([false, true])(
+  "irc client: abort drops a labelled history read with batch already open: %s",
+  async (alreadyOpen) => {
+    const fake = server();
+    const intake: IrcMessage[] = [];
+    const { client } = start(fake, { timing: { confirmMs: 2000 } }, intake);
+    const channel = "#galactica";
+    await client.waitReady(2000);
+    await until(() => client.inChannel(channel), 2000, "join");
+    fake.holdHistory = true;
+
+    const controller = new AbortController();
+
+    const request = client
+      .recentChannelHistory(
+        channel,
+        new Date(0).toISOString(),
+        controller.signal,
+      )
+      .catch((error: unknown) => error);
+
+    await until(
+      () => fake.historyRequests.length === 1,
+      2000,
+      "history request sent",
+    );
+    const sent = lineOf(fake.received("galactica"), "CHATHISTORY")[0];
+    const label = sent?.tags.get("label");
+    expect(label).toBeDefined();
+
+    const openHistory = () => {
+      fake.sendTo(
+        "galactica",
+        `@label=${label} :fake BATCH +response labeled-response`,
+      );
+      fake.sendTo(
+        "galactica",
+        `@batch=response :fake BATCH +history chathistory ${channel}`,
+      );
+    };
+
+    if (alreadyOpen) {
+      openHistory();
+      fake.sendTo("galactica", "PING :batch-open");
+      await until(
+        () => fake.received("galactica").includes("PONG batch-open"),
+        2000,
+        "batch open received",
+      );
+    }
+
+    const reason = new Error("stop history read");
+    controller.abort(reason);
+
+    const outcome = await Promise.race([
+      request,
+      delay(500, "History read did not abort promptly"),
+    ]);
+
+    expect(outcome).toBe(reason);
+
+    if (!alreadyOpen) {
+      openHistory();
+    }
+
+    fake.sendTo(
+      "galactica",
+      `@batch=history :jack!u@h PRIVMSG ${channel} :old history`,
+    );
+    fake.sendTo("galactica", "@batch=response :fake BATCH -history");
+    fake.sendTo("galactica", ":fake BATCH -response");
+    fake.say({ nick: "jack", account: "jack" }, channel, "live message");
+    await until(
+      () => intake.some((message) => message.params[1] === "live message"),
+      2000,
+      "live message received",
+    );
+    expect(intake.map((message) => message.params[1])).toEqual([
+      "live message",
+    ]);
+
+    fake.holdHistory = false;
+
+    const resumed = await client.recentChannelHistory(
+      channel,
+      new Date(0).toISOString(),
+      new AbortController().signal,
+    );
+
+    expect(resumed.messages.map((message) => message.params[1])).toEqual([
+      "live message",
+    ]);
+  },
+);
+
 test("irc client: silence past the timeout reconnects", async () => {
   const fake = server();
 
