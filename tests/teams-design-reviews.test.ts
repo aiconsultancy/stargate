@@ -906,10 +906,6 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
 
       if (delivery === "legacy") {
         db.run("DELETE FROM design_review_card_updates");
-        expect(await design.answerCard(submitted, HUMAN, signal)).toBe(
-          "waiting",
-        );
-        expect(received).toEqual([]);
 
         const resumed = new TeamsDesignReviews(
           db,
@@ -917,41 +913,9 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
           () => now,
         );
 
-        const stop = new AbortController();
-        const sent: OutgoingActivity[] = [];
-
-        const recovery = resumed.run(
-          () => true,
-          () => true,
-          async (outgoing) => {
-            sent.push(outgoing);
-
-            return "unexpected-post";
-          },
-          stop.signal,
-          () => {},
+        expect(await resumed.answerCard(submitted, HUMAN, signal)).toBe(
+          "recorded",
         );
-
-        try {
-          for (let attempt = 0; attempt < 100; attempt++) {
-            if (
-              db
-                .query(
-                  "SELECT 1 FROM design_review_card_updates WHERE outcome IS NOT NULL",
-                )
-                .get()
-            ) {
-              break;
-            }
-
-            await Bun.sleep(10);
-          }
-
-          expect(sent).toEqual([]);
-        } finally {
-          stop.abort();
-          await recovery;
-        }
       } else {
         expect(await design.answerCard(submitted, HUMAN, signal)).toBe(
           "recorded",

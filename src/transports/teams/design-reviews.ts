@@ -250,15 +250,27 @@ export class TeamsDesignReviews {
     log: (message: string) => void = () => {},
   ) {
     const now = this.clock();
-    await this.cardUpdates.flush(
-      this.options.conversation,
-      send,
-      now,
-      now - sevenDaysMs,
-      signal,
-      log,
-    );
 
+    try {
+      await this.pollRequests(send, signal, log, now);
+    } finally {
+      await this.cardUpdates.flush(
+        this.options.conversation,
+        send,
+        now,
+        now - sevenDaysMs,
+        signal,
+        log,
+      );
+    }
+  }
+
+  private async pollRequests(
+    send: Send,
+    signal: AbortSignal,
+    log: (message: string) => void,
+    now: number,
+  ) {
     if (this.nextPoll > now) {
       return;
     }
@@ -831,7 +843,7 @@ export class TeamsDesignReviews {
     user: string,
     signal: AbortSignal,
     source: "text" | "card" = "text",
-  ): Promise<RecordedAnswer | "waiting"> | "stale" | "waiting" | "duplicate" {
+  ): Promise<RecordedAnswer> | "stale" | "waiting" | "duplicate" {
     const { conversation, tenant } = this.options;
     const { message, sentAt, completedAt, ...target } = prompt;
     const { id: replyId, timestamp: activityTimestamp } = activity;
@@ -949,10 +961,62 @@ export class TeamsDesignReviews {
     }
   }
 
+  private async restorePostedCard(
+    decisionId: string,
+    version: number,
+    signal: AbortSignal,
+  ) {
+    let offset = 0;
+
+    while (!signal.aborted) {
+      const response = await this.request(
+        `teams-design-requests?offset=${offset}`,
+        signal,
+      );
+
+      if (!response.ok) {
+        return;
+      }
+
+      const decoded = Schema.decodeUnknownResult(reviewList)(
+        await response.json(),
+      );
+
+      if (Result.isFailure(decoded)) {
+        return;
+      }
+
+      const review = decoded.success.items.find(
+        (item) =>
+          item.decisionId === decisionId && item.decisionVersion === version,
+      );
+
+      if (review) {
+        await this.post(
+          review,
+          this.clock(),
+          () => Promise.resolve(null),
+          signal,
+          () => {},
+        );
+
+        return;
+      }
+
+      const next = decoded.success.nextOffset;
+
+      if (next === null || next === undefined || next <= offset) {
+        return;
+      }
+
+      offset = next;
+    }
+  }
+
   private async submitReply(
     reply: PendingReply,
     signal: AbortSignal,
-  ): Promise<RecordedAnswer | "waiting"> {
+  ): Promise<RecordedAnswer> {
     if (this.replying.has(reply.message) || reply.expires <= this.clock()) {
       return "duplicate";
     }
@@ -975,7 +1039,13 @@ export class TeamsDesignReviews {
       ] as const;
 
       if (this.options.approvalCards && this.cardUpdates.needsSnapshot(key)) {
-        return "waiting";
+        const bounded = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
+        // An older card might need its evidence cached before the decision leaves the open feed.
+        await this.restorePostedCard(
+          payload.decisionId,
+          payload.decisionVersion,
+          bounded,
+        ).catch(() => {});
       }
 
       const response = await this.request(

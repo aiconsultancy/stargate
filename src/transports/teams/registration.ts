@@ -1027,7 +1027,7 @@ export class TeamsRegistration {
           activity,
           {
             signal: this.abort.signal,
-            retryServerErrors: Boolean(replaceActivityId),
+            retryServerErrors: false,
             ...(replaceActivityId && { replaceActivityId }),
           },
         );

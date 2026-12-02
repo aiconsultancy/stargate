@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { OutgoingActivity } from "./connector";
+import { ConnectorError, type OutgoingActivity } from "./connector";
 import { TEAMS_SAFE_MESSAGE_BYTES } from "./teams";
 
 type CardReview = {
@@ -188,6 +188,7 @@ export class DesignCardUpdates {
     db.run(`CREATE TABLE IF NOT EXISTS design_review_card_updates (
       conversation TEXT NOT NULL, decisionId TEXT NOT NULL, decisionVersion INTEGER NOT NULL,
       body TEXT, sentAt INTEGER NOT NULL, outcome TEXT, retryAt INTEGER NOT NULL DEFAULT 0,
+      editFinished INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (conversation, decisionId, decisionVersion)
     )`);
   }
@@ -196,7 +197,7 @@ export class DesignCardUpdates {
     return (
       this.db
         .query(`SELECT 1 FROM design_review_card_updates
-      WHERE conversation=? AND decisionId=? AND decisionVersion=? AND body IS NOT NULL`)
+      WHERE conversation=? AND decisionId=? AND decisionVersion=? AND (body IS NOT NULL OR editFinished=1)`)
         .get(...key) !== null
     );
   }
@@ -221,7 +222,7 @@ export class DesignCardUpdates {
       .query(`INSERT INTO design_review_card_updates
       (conversation,decisionId,decisionVersion,body,sentAt) VALUES(?,?,?,?,?)
       ON CONFLICT(conversation,decisionId,decisionVersion) DO UPDATE SET body=excluded.body
-      WHERE body IS NULL`)
+      WHERE body IS NULL AND editFinished=0`)
       .run(...key, body, sentAt);
   }
 
@@ -244,7 +245,7 @@ export class DesignCardUpdates {
       .query(`INSERT INTO design_review_card_updates
       (conversation,decisionId,decisionVersion,outcome,sentAt) VALUES(?,?,?,?,?)
       ON CONFLICT(conversation,decisionId,decisionVersion) DO UPDATE
-      SET outcome=excluded.outcome,sentAt=excluded.sentAt WHERE outcome IS NULL`)
+      SET outcome=excluded.outcome,sentAt=excluded.sentAt WHERE outcome IS NULL AND editFinished=0`)
       .run(...key, option, now);
   }
 
@@ -274,71 +275,85 @@ export class DesignCardUpdates {
         [string, number]
       >(`SELECT u.decisionId,u.decisionVersion,u.body,u.outcome,c.message
       FROM design_review_card_updates u JOIN design_review_cards c USING (conversation,decisionId,decisionVersion)
-      WHERE u.conversation=? AND u.outcome IS NOT NULL AND u.body IS NOT NULL
+      WHERE u.conversation=? AND u.outcome IS NOT NULL AND u.body IS NOT NULL AND u.editFinished=0
         AND u.retryAt<=? AND c.message IS NOT NULL
       ORDER BY u.retryAt, u.sentAt LIMIT 4`)
       .all(conversation, now);
 
-    for (const {
-      decisionId,
-      decisionVersion,
-      body,
-      outcome,
-      message,
-    } of pending) {
-      signal.throwIfAborted();
-      const key = [conversation, decisionId, decisionVersion] as const;
-      this.db
-        .query(`UPDATE design_review_card_updates SET retryAt=?
-        WHERE conversation=? AND decisionId=? AND decisionVersion=?`)
-        .run(now + 30_000, ...key);
+    const finish = this.db
+      .query(`UPDATE design_review_card_updates SET body=NULL, editFinished=1
+      WHERE conversation=? AND decisionId=? AND decisionVersion=?`);
 
-      try {
-        const status =
-          outcome === "approve-design" ? "Approved" : "Changes requested";
-
-        const evidence = JSON.parse(body) as readonly unknown[];
-
-        if (!Array.isArray(evidence)) {
-          throw new Error("Missing design approval card evidence");
-        }
-
-        const result = await send(
-          {
-            type: "message",
-            attachments: [
-              {
-                contentType: "application/vnd.microsoft.card.adaptive",
-                content: {
-                  type: "AdaptiveCard",
-                  version: "1.5",
-                  fallbackText: status,
-                  body: [
-                    ...(evidence as unknown[]),
-                    {
-                      type: "TextBlock",
-                      text: status,
-                      weight: "Bolder",
-                      wrap: true,
-                    },
-                  ],
-                },
-              },
-            ],
-          },
-          message,
-        );
-
-        if (result !== null) {
+    const results = await Promise.allSettled(
+      pending.map(
+        async ({ decisionId, decisionVersion, body, outcome, message }) => {
+          signal.throwIfAborted();
+          const key = [conversation, decisionId, decisionVersion] as const;
           this.db
-            .query(`DELETE FROM design_review_card_updates
-            WHERE conversation=? AND decisionId=? AND decisionVersion=?`)
-            .run(...key);
-        }
-      } catch {
-        signal.throwIfAborted();
-        log("Teams design card outcome update unavailable");
-      }
+            .query(`UPDATE design_review_card_updates SET retryAt=?
+        WHERE conversation=? AND decisionId=? AND decisionVersion=?`)
+            .run(now + 30_000, ...key);
+
+          try {
+            const status =
+              outcome === "approve-design" ? "Approved" : "Changes requested";
+
+            const evidence = JSON.parse(body) as readonly unknown[];
+
+            if (!Array.isArray(evidence)) {
+              throw new Error("Missing design approval card evidence");
+            }
+
+            const result = await send(
+              {
+                type: "message",
+                attachments: [
+                  {
+                    contentType: "application/vnd.microsoft.card.adaptive",
+                    content: {
+                      type: "AdaptiveCard",
+                      version: "1.5",
+                      fallbackText: status,
+                      body: [
+                        ...(evidence as unknown[]),
+                        {
+                          type: "TextBlock",
+                          text: status,
+                          weight: "Bolder",
+                          wrap: true,
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+              message,
+            );
+
+            if (result !== null) {
+              finish.run(...key);
+            }
+          } catch (error) {
+            signal.throwIfAborted();
+
+            if (
+              error instanceof ConnectorError &&
+              [400, 401, 403, 404, 410].includes(error.status)
+            ) {
+              finish.run(...key);
+            }
+
+            log("Teams design card outcome update unavailable");
+          }
+        },
+      ),
+    );
+
+    if (
+      !signal.aborted &&
+      results.some((result) => result.status === "rejected")
+    ) {
+      log("Teams design card outcome update unavailable");
     }
   }
 }
