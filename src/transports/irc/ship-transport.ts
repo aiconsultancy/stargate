@@ -4,7 +4,10 @@ import {
   fleetAuthority,
   fleetInstructions,
 } from "../../coordination/fleet/fleet-policy";
-import { fleetSourceReference } from "../../coordination/fleet/fleet-source";
+import {
+  fleetSourceReference,
+  isMorningSummaryID,
+} from "../../coordination/fleet/fleet-source";
 import type { GatewayTransport } from "../../gateway/ports";
 import type { Incoming, Store } from "../../gateway/store";
 import type { IrcClient } from "./client";
@@ -13,6 +16,7 @@ import { validMsgid } from "./protocol";
 import {
   type IrcMember,
   ircAllowed,
+  ircDenied,
   ircNote,
   ircResultJobAllowed,
   requiresVisitorTag,
@@ -25,6 +29,17 @@ function ircSource(
   member: IrcMember,
   job: Incoming,
 ): PromptSourceContext["source"] {
+  if (isMorningSummaryID(job.eventId)) {
+    return {
+      transport: "fleet",
+      authority: "agent",
+      channel: job.channel,
+      thread: job.thread,
+      message: job.eventId,
+      user: member.account,
+    };
+  }
+
   return {
     transport: "irc",
     channel: job.channel,
@@ -56,7 +71,7 @@ function ircSource(
  */
 function shipTransport(
   config: IrcConfig,
-  member: IrcMember,
+  member: IrcMember & { morningSummary?: { channel?: string } },
   client: IrcClient,
   store: Store,
   said: (
@@ -70,6 +85,18 @@ function shipTransport(
     const stored = job?.eventId
       ? store.jobByEvent(member.key, job.eventId)
       : null;
+
+    if (isMorningSummaryID(job?.eventId)) {
+      const room = member.morningSummary?.channel;
+
+      return (
+        room !== undefined &&
+        config.fleetPolicy?.role === "rear_admiral" &&
+        user === member.account &&
+        client.fold(room) === client.fold(channel) &&
+        !ircDenied(config.access, user, channel, client.fold)
+      );
+    }
 
     if (
       !ircAllowed(config, member, user, channel, client.fold) ||
@@ -257,19 +284,23 @@ function shipTransport(
         client.inChannel(channel)),
     source: (job) => ircSource(config, member, job),
     note: (job) =>
-      ircNote(
-        job,
-        config.access.allCallWords,
-        job.textMention &&
-          config.access.allCallWords.includes(job.textMention) &&
-          job.received !== undefined &&
-          job.received !== null
-          ? said(job.channel, job.received, [
-              job.thread,
-              ...store.irc.ircBurstMessages(job.id).map(({ thread }) => thread),
-            ])
-          : [],
-      ),
+      isMorningSummaryID(job.eventId)
+        ? "Scheduled fleet summary. This request carries no human approval."
+        : ircNote(
+            job,
+            config.access.allCallWords,
+            job.textMention &&
+              config.access.allCallWords.includes(job.textMention) &&
+              job.received !== undefined &&
+              job.received !== null
+              ? said(job.channel, job.received, [
+                  job.thread,
+                  ...store.irc
+                    .ircBurstMessages(job.id)
+                    .map(({ thread }) => thread),
+                ])
+              : [],
+          ),
   };
 }
 

@@ -6,10 +6,22 @@
 
 - New flags: Teams `designReviews.approvalCards` adds interactive design approval controls.
   The default is off.
+- New flag: `agentDispatch.morningSummary` schedules a short Starbase briefing
+  at 08:30 in the gateway's local timezone. The default is on when the rear
+  admiral has the dispatch API connection and a Starbase channel.
 - Default changes: none.
-- Enabled by default: none.
+- Enabled by default: `agentDispatch.morningSummary` on eligible rear admirals.
 
 ### Changes
+
+- Fleet Audit records confirmed Teams and Slack decision outcomes from the
+  matching pinned fleet session.
+
+- Teams design approval cards show the recorded outcome in place of the
+  buttons and keep the screenshot previews and mock-up link.
+
+- The morning briefing starts a rear admiral turn only when Stargate finds
+  fleet activity in the preceding 24 hours. Quiet days receive a fixed post.
 
 - Teams design approval cards include screenshot previews and the mock-up
   link in one message. The feedback field opens when requesting changes.

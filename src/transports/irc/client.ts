@@ -164,6 +164,12 @@ type Pending = {
   failed?: boolean;
 };
 
+type HistoryRead = {
+  channel: string;
+  messages: IrcMessage[];
+  received: boolean;
+};
+
 type Queued = {
   /** Written together: one line, or a whole multiline batch. */
   lines: readonly string[];
@@ -276,6 +282,8 @@ export class IrcClient {
   private readonly lastSeen = new Map<string, string>();
   private readonly labels = new Map<string, Pending>();
   private readonly labelBatches = new Map<string, string>();
+  private readonly historyReads = new Map<string, HistoryRead>();
+  private readonly historyBatches = new Map<string, HistoryRead>();
   private readonly replayBatches = new Set<string>();
   /** Incoming draft/multiline batches being assembled, by reference. */
   private readonly multilineIn = new Map<
@@ -1292,6 +1300,7 @@ export class IrcClient {
 
     this.whois.clear();
     this.labelBatches.clear();
+    this.historyBatches.clear();
     this.replayBatches.clear();
     this.multilineIn.clear();
     this.echoes.clear();
@@ -1801,10 +1810,23 @@ export class IrcClient {
     message: IrcMessage,
     labelInput: string | undefined,
     replay: boolean,
+    outerBatch?: string,
   ) {
     let label = labelInput;
 
-    label ??= this.labelBatches.get(message.tags.get("batch") ?? "");
+    const batch = message.tags.get("batch") ?? "";
+    label ??= this.labelBatches.get(batch);
+
+    const read = this.historyBatches.get(outerBatch ?? batch);
+
+    if (read) {
+      if (this.fold(message.params[0] ?? "") === this.fold(read.channel)) {
+        read.messages.push(message);
+      }
+
+      return;
+    }
+
     const nick = sourceNick(message.source);
     const account = message.tags.get("account");
     const target = message.params[0] ?? "";
@@ -1951,6 +1973,20 @@ export class IrcClient {
 
       if (type === "chathistory" || type === "draft/chathistory") {
         this.replayBatches.add(id);
+
+        const owner =
+          label ?? this.labelBatches.get(message.tags.get("batch") ?? "");
+
+        const read =
+          owner === undefined ? undefined : this.historyReads.get(owner);
+
+        if (
+          read &&
+          this.fold(message.params[2] ?? "") === this.fold(read.channel)
+        ) {
+          read.received = true;
+          this.historyBatches.set(id, read);
+        }
       }
 
       if (type === "draft/multiline") {
@@ -1977,6 +2013,7 @@ export class IrcClient {
     }
 
     this.replayBatches.delete(id);
+    this.historyBatches.delete(id);
     const owner = this.labelBatches.get(id);
 
     if (owner === undefined) {
@@ -2013,6 +2050,7 @@ export class IrcClient {
       message,
       batch.label,
       outer !== undefined && this.replayBatches.has(outer),
+      outer,
     );
   }
 
@@ -2135,6 +2173,62 @@ export class IrcClient {
     this.enqueue({
       lines: [formatMessage("MARKREAD", [target, `timestamp=${time}`])],
     });
+  }
+
+  /** Read retained history without replaying it through message intake. */
+  public async recentChannelHistory(
+    channel: string,
+    since: string,
+    signal: AbortSignal,
+  ) {
+    if (
+      !this.inChannel(channel) ||
+      !chathistoryCaps.some((cap) => this.caps.has(cap)) ||
+      !this.hasCap("batch") ||
+      !this.hasCap("labeled-response")
+    ) {
+      throw new Error("IRC channel history unavailable");
+    }
+
+    const read: HistoryRead = { channel, messages: [], received: false };
+    const limit = Math.min(20, this.historyLimit);
+    let request: string | undefined;
+
+    try {
+      await this.transmit(
+        (label) => {
+          if (!label) {
+            throw new Error("IRC channel history needs labeled responses");
+          }
+
+          request = label;
+          this.historyReads.set(label, read);
+
+          return [
+            formatMessage(
+              "CHATHISTORY",
+              ["LATEST", channel, `timestamp=${since}`, String(limit)],
+              { label },
+            ),
+          ];
+        },
+        () => !signal.aborted && this.inChannel(channel),
+      );
+      signal.throwIfAborted();
+
+      if (!read.received || !this.inChannel(channel)) {
+        throw new Error("IRC channel history response unavailable");
+      }
+
+      return {
+        messages: read.messages,
+        limited: read.messages.length >= limit,
+      };
+    } finally {
+      if (request) {
+        this.historyReads.delete(request);
+      }
+    }
   }
 
   /** After a (re)connect, fetch channel messages missed meanwhile. */

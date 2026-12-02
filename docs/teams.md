@@ -313,7 +313,10 @@ optional `previewHost` limits clickable mock-up links to one HTTPS host.
 Set `designReviews.approvalCards` to `true` to publish one Teams Adaptive Card.
 It contains the exact revision, screenshot previews and the mock-up link when
 the relay supplies an allowed URL. **Approve** can be used immediately.
-**Request changes** reveals a field for the required feedback. Open the issue
+**Request changes** reveals a field for the required feedback. Once the relay
+confirms a response from Teams, the bot edits the original card for the chat.
+**Approved** or **Changes requested** replaces the controls and the evidence
+stays visible. An unavailable Teams edit is retried. Open the issue
 for the original screenshots when you need more detail.
 
 The protected relay supplies explicit design review requests and the current

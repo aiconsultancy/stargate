@@ -468,6 +468,21 @@ test("irc audit: any line of a multiline DM can withhold the whole entry", () =>
   );
 });
 
+test("irc audit: a decision outcome publishes only a valid reference", async () => {
+  const { fake, ship } = await setup();
+  const audit = ship.audit;
+
+  if (!audit) {
+    throw new Error("missing IRC audit fixture");
+  }
+
+  audit.recordDecision("Teams", "D-00001-DEMO\nmalformed", "approved");
+  audit.recordDecision("Teams", "D-00002-DEMO", "changes requested");
+  const receipt = "[decision] Teams recorded changes requested on D-00002-DEMO";
+  await mirrored(fake, receipt);
+  expect(mirror(fake)).toEqual([receipt]);
+});
+
 test("irc audit: DMs to and from captain and crew are mirrored; typing is not", async () => {
   const { fake, captain } = await setup({
     answer: (text) =>

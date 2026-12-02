@@ -29,6 +29,7 @@ import {
 } from "../config";
 import { officerFleetSockets } from "../config/composition";
 import { ConfigReload, readReloadCandidate } from "./config-reload";
+import { FleetDecisionAudit, sharesOpenCodePin } from "./decision-audit";
 import { NotificationShutdown } from "./notification-shutdown";
 import type { IrcBinding, IrcRuntimeRegistration } from "./irc-reload";
 import { reloadTransaction } from "./reload-transaction";
@@ -107,12 +108,7 @@ import {
 import { PairingUI } from "../transports/slack/pairing";
 import { PeerDirectory } from "../gateway/peers";
 import { quotaWorkers } from "./usage-guard";
-import {
-  type Identity,
-  backendFingerprint,
-  botKey,
-  isAllowedChannel,
-} from "../gateway/routing";
+import { type Identity, botKey, isAllowedChannel } from "../gateway/routing";
 import {
   SlackConnection,
   type SlackInteractions,
@@ -127,17 +123,68 @@ import {
   buildUpdateSnapshot,
 } from "../automation/maintenance/update-notice";
 
+function slackHumanCheck(
+  team: string,
+  lookup: (user: string, signal: AbortSignal) => Promise<unknown> | undefined,
+  signal: AbortSignal,
+) {
+  return async (user: string) => {
+    try {
+      const result = Schema.decodeUnknownResult(
+        Schema.Struct({
+          ok: Schema.Literal(true),
+          user: Schema.Struct({
+            id: Schema.Literal(user),
+            team_id: Schema.Literal(team),
+            is_bot: Schema.Literal(false),
+            deleted: Schema.Literal(false),
+          }),
+        }),
+      )(
+        await lookup(
+          user,
+          AbortSignal.any([signal, AbortSignal.timeout(2000)]),
+        ),
+      );
+
+      return Result.isSuccess(result);
+    } catch {
+      return false;
+    }
+  };
+}
+
+type TransportSource = () => NonNullable<Ready["transports"]>;
+
+function startTeamsListeners(
+  teams: readonly TeamsRegistration[],
+  open: () => boolean,
+  transportSources: TransportSource[],
+  log: Logger,
+) {
+  return Effect.forEach(
+    teams,
+    (team) =>
+      Effect.promise(async () => {
+        await team.start(open);
+        transportSources.push(() => [
+          {
+            kind: "teams",
+            id: team.config.id,
+            state: open() ? "connected" : "closed",
+          },
+        ]);
+        log.info({ teams: team.config.id }, "Teams listener ready");
+      }),
+    { discard: true },
+  );
+}
+
 function teamsSharingPin(
   registrations: readonly TeamsRegistration[],
   irc: IrcConfig,
 ) {
-  return registrations.filter(
-    ({ config }) =>
-      config.backend.type === "opencode" &&
-      irc.backend.type === "opencode" &&
-      config.backend.sessionID === irc.backend.sessionID &&
-      backendFingerprint(config) === backendFingerprint(irc),
-  );
+  return registrations.filter(({ config }) => sharesOpenCodePin(config, irc));
 }
 
 function fleetFollowUps(
@@ -426,6 +473,32 @@ function wireIrcGateway(
     gateway.answerQuestion(input, control);
 }
 
+function ircTransportStatus(
+  id: string,
+  ship: IrcShip,
+): () => NonNullable<Ready["transports"]> {
+  const seen = new Set<string>();
+
+  return () =>
+    ship.registrations.map((registration) => {
+      const key = `${id}:${registration.id}`;
+
+      if (registration.client.registered) {
+        seen.add(key);
+      }
+
+      return {
+        kind: "irc",
+        id: key,
+        state: registration.client.registered
+          ? "connected"
+          : seen.has(key)
+            ? "reconnecting"
+            : "connecting",
+      };
+    });
+}
+
 /**
  * Process ownership as one scope. Workers start only after every bot has
  * connected. Finalizers run in reverse order: one shared gate closes Slack
@@ -481,7 +554,7 @@ export function serve(
       yield* Effect.promise(() =>
         rm(join(config.dataDirectory, "ready.json"), { force: true }),
       );
-      const transportSources: (() => NonNullable<Ready["transports"]>)[] = [];
+      const transportSources: TransportSource[] = [];
 
       const transportSnapshot = () =>
         transportSources.flatMap((read) => read());
@@ -547,6 +620,14 @@ export function serve(
       // One intake gate for every bot: the first close stops all ACKs, and
       // Modal and pairing reads stop, before any worker drains.
       let open = true;
+
+      const decisionAudit = new FleetDecisionAudit(
+        () => open,
+        () => {
+          log.warn("Decision audit startup queue is full");
+        },
+      );
+
       const requests = new AbortController();
       const connections: (() => Promise<void>)[] = [];
       const notify = notifyEnabled(config.notify) ? config.notify : undefined;
@@ -684,6 +765,9 @@ export function serve(
                 (message) => {
                   teamLog.warn(message);
                 },
+                {
+                  auditDecision: decisionAudit.for("Teams", teams),
+                },
               ),
           ),
           (registration) =>
@@ -807,33 +891,12 @@ export function serve(
               schedules: () => cronStore.report(botKey(currentBot, identity)),
               maintenance: config.maintenance,
             }),
-            isHuman: async (user) => {
-              try {
-                const result = Schema.decodeUnknownResult(
-                  Schema.Struct({
-                    ok: Schema.Literal(true),
-                    user: Schema.Struct({
-                      id: Schema.Literal(user),
-                      team_id: Schema.Literal(identity.team),
-                      is_bot: Schema.Literal(false),
-                      deleted: Schema.Literal(false),
-                    }),
-                  }),
-                )(
-                  await slack.userInfo?.(
-                    user,
-                    AbortSignal.any([
-                      requests.signal,
-                      AbortSignal.timeout(2000),
-                    ]),
-                  ),
-                );
-
-                return Result.isSuccess(result);
-              } catch {
-                return false;
-              }
-            },
+            isHuman: slackHumanCheck(
+              identity.team,
+              (user, signal) => slack.userInfo?.(user, signal),
+              requests.signal,
+            ),
+            auditDecision: decisionAudit.for("Slack", bot),
             listMutes: preferences.listMutes,
           },
           noticeFor(
@@ -1215,28 +1278,11 @@ export function serve(
         connections.push(close);
         yield* Effect.addFinalizer(() => closeIntake(close));
         ship.start(() => open);
-        const seen = new Set<string>();
-        transportSources.push(() =>
-          ship.registrations.map((registration) => {
-            const id = `${irc.id}:${registration.id}`;
-
-            if (registration.client.registered) {
-              seen.add(id);
-            }
-
-            return {
-              kind: "irc",
-              id,
-              state: registration.client.registered
-                ? "connected"
-                : seen.has(id)
-                  ? "reconnecting"
-                  : "connecting",
-            };
-          }),
-        );
+        transportSources.push(ircTransportStatus(irc.id, ship));
         log.info({ irc: irc.id }, "IRC connecting");
       }
+
+      decisionAudit.attach(ircBindings);
 
       quota.irc(
         (id) => ircBindings.get(id)?.ship.registrations[0]?.client,
@@ -1245,6 +1291,7 @@ export function serve(
 
       workers.push(
         ...(yield* openFleetAutomation({
+          store,
           dispatch: {
             config: config.agentDispatch,
             irc: config.irc ?? [],
@@ -1259,17 +1306,12 @@ export function serve(
         })),
       );
 
-      for (const team of teamsRegistrations) {
-        yield* Effect.promise(() => team.start(() => open));
-        transportSources.push(() => [
-          {
-            kind: "teams",
-            id: team.config.id,
-            state: open ? "connected" : "closed",
-          },
-        ]);
-        log.info({ teams: team.config.id }, "Teams listener ready");
-      }
+      yield* startTeamsListeners(
+        teamsRegistrations,
+        () => open,
+        transportSources,
+        log,
+      );
 
       const notificationDestinations = notify
         ? resolveDestinations(notify, notificationRegistrations)

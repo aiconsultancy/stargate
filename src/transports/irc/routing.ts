@@ -151,6 +151,21 @@ function listed(rules: readonly string[], value: string, caseFold: Fold) {
   return rules.some((rule) => rule === "*" || caseFold(rule) === key);
 }
 
+/** Explicit denials apply to both IRC intake and local scheduled work. */
+export function ircDenied(
+  access: IrcConfig["access"],
+  account: string,
+  channel: string,
+  caseFold: Fold,
+) {
+  return (
+    listed(access.deniedAccounts, account, caseFold) ||
+    (isIrcChannel(channel)
+      ? listed(access.deniedChannels, channel, caseFold)
+      : access.deniedChannels.includes("*"))
+  );
+}
+
 /**
  * Access rechecked before work and delivery. Any SASL account may write
  * unless denied or an allowlist is set. Channels must be configured. Direct
@@ -175,7 +190,7 @@ export function ircAllowed(
     return false;
   }
 
-  if (listed(access.deniedAccounts, account, caseFold)) {
+  if (ircDenied(access, account, channel, caseFold)) {
     return false;
   }
 
@@ -187,7 +202,7 @@ export function ircAllowed(
   }
 
   if (!isIrcChannel(channel)) {
-    return member.role === "captain" && !access.deniedChannels.includes("*");
+    return member.role === "captain";
   }
 
   const key = caseFold(channel);
@@ -195,8 +210,7 @@ export function ircAllowed(
   return (
     member.channels.some((name) => caseFold(name) === key) &&
     (member.role === "captain" ||
-      config.channels.some((name) => caseFold(name) === key)) &&
-    !listed(access.deniedChannels, channel, caseFold)
+      config.channels.some((name) => caseFold(name) === key))
   );
 }
 

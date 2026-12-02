@@ -13,9 +13,15 @@ export type FleetAgent = {
   rank: string;
   available: boolean;
   ircNick?: string;
+  shipChannel?: string;
 };
 
-export type FleetRoster = { id: string; slug: string; agents: FleetAgent[] };
+export type FleetRoster = {
+  id: string;
+  slug: string;
+  agents: FleetAgent[];
+  ships?: readonly { name: string; channel: string | null }[];
+};
 
 export type DispatchIssue = {
   id: string;
@@ -190,8 +196,28 @@ const fleetSchema = Schema.Struct({
       rank: Schema.String,
       available: Schema.optional(Schema.Boolean),
       ircNick: nullableString,
+      shipChannel: nullableString,
     }),
   ),
+  ships: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        channel: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
+});
+
+const issueActivitySchema = Schema.Struct({
+  lastActivityAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  updatedAt: Schema.DateTimeUtcFromString,
+});
+
+const decisionActivitySchema = Schema.Struct({
+  projectId: Schema.String,
+  recordedByUserId: Schema.String,
+  updatedAt: Schema.DateTimeUtcFromString,
 });
 
 const meSchema = Schema.Struct({
@@ -543,12 +569,14 @@ export class SubspaceApi implements DispatchApi {
     return {
       id: fleet.id,
       slug: fleet.slug,
+      ...(fleet.ships && { ships: fleet.ships }),
       agents: fleet.agents.map((agent) => ({
         userId: agent.userId,
         name: agent.name,
         rank: agent.rank,
         available: agent.available ?? true,
         ...(agent.ircNick && { ircNick: agent.ircNick }),
+        ...(agent.shipChannel && { shipChannel: agent.shipChannel }),
       })),
     };
   }
@@ -591,6 +619,118 @@ export class SubspaceApi implements DispatchApi {
     }
 
     return projects;
+  }
+
+  public async recentIssueActivity(
+    projects: ReadonlySet<string>,
+    officers: ReadonlySet<string>,
+    since: string,
+    signal: AbortSignal,
+  ): Promise<boolean | null> {
+    const sinceMs = Date.parse(since);
+    const checks: Promise<boolean>[] = [];
+
+    for (const [field, ids] of [
+      ["assignee", officers],
+      ["projectIds", projects],
+    ] as const) {
+      const values = [...ids];
+
+      for (let offset = 0; offset < values.length; offset += 50) {
+        for (const time of ["activitySince", "updatedSince"] as const) {
+          const route = dispatchRoutes.recentIssues(
+            field,
+            values.slice(offset, offset + 50),
+            time,
+            since,
+          );
+
+          checks.push(
+            this.get(route, signal).then((value) => {
+              const page = decode(pageSchema, value, "issue activity page");
+
+              const [item] = page.items;
+
+              if (item === undefined && !page.nextCursor) {
+                return false;
+              }
+
+              const issue = decode(issueActivitySchema, item, "recent issue");
+
+              const changed =
+                time === "activitySince"
+                  ? issue.lastActivityAt
+                  : issue.updatedAt;
+
+              if (!changed || changed.epochMilliseconds < sinceMs) {
+                throw new DispatchApiError(
+                  undefined,
+                  "Issue activity filter returned an older result",
+                );
+              }
+
+              return true;
+            }),
+          );
+        }
+      }
+    }
+
+    const results = await Promise.allSettled(checks);
+
+    if (
+      results.some((result) => result.status === "fulfilled" && result.value)
+    ) {
+      return true;
+    }
+
+    return results.some((result) => result.status === "rejected")
+      ? null
+      : false;
+  }
+
+  public async recentDecisionActivity(
+    projects: ReadonlySet<string>,
+    officers: ReadonlySet<string>,
+    since: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    let cursor: string | undefined;
+    const sinceMs = Date.parse(since);
+    const cursors = new Set<string>();
+
+    // The API orders by creation, so even an old decision can have a recent
+    // Outcome. Exhaust the listing before declaring the window empty.
+    for (;;) {
+      signal.throwIfAborted();
+      const part = await this.walk(dispatchRoutes.decisions, cursor, 1, signal);
+
+      for (const item of part.items) {
+        const decision = decode(decisionActivitySchema, item, "decision");
+
+        if (
+          decision.updatedAt.epochMilliseconds >= sinceMs &&
+          (projects.has(decision.projectId) ||
+            officers.has(decision.recordedByUserId))
+        ) {
+          return true;
+        }
+      }
+
+      if (!part.next) {
+        return false;
+      }
+
+      if (cursors.has(part.next)) {
+        throw new DispatchApiError(
+          undefined,
+          "Decision listing cursor repeated",
+        );
+      }
+
+      cursors.add(part.next);
+      cursor = part.next;
+    }
   }
 
   public async assignedIssues(

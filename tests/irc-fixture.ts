@@ -601,17 +601,22 @@ export class FakeIrcServer {
         const after = since(message.params[2]);
         const limit = Number(message.params[3] ?? 100);
 
-        const matches = this.history
+        const history = this.history
           .filter((entry) =>
             target.startsWith("#")
               ? entry.target === target
               : entry.from === target &&
                 entry.target.toLowerCase() === client.nick?.toLowerCase(),
           )
-          .filter((entry) => entry.time > after)
-          .slice(0, limit);
+          .filter((entry) => entry.time > after);
 
-        this.reply(client, `:fake BATCH +${reference} chathistory ${target}`);
+        const matches =
+          first === "LATEST" ? history.slice(-limit) : history.slice(0, limit);
+
+        this.reply(
+          client,
+          labelled(`:fake BATCH +${reference} chathistory ${target}`),
+        );
 
         for (const entry of matches) {
           this.reply(client, entry.line.replace(/^@/, `@batch=${reference};`));

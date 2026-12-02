@@ -231,6 +231,18 @@ export class IrcAudit {
     return true;
   }
 
+  public recordDecision(
+    transport: "Teams" | "Slack",
+    decision: string,
+    outcome: "approved" | "changes requested" | "accepted" | "rejected",
+  ) {
+    if (/^D-[0-9]{5,19}-[A-Z][A-Z0-9]{1,9}$/u.test(decision)) {
+      this.recordLine(
+        `[decision] ${transport} recorded ${outcome} on ${decision}`,
+      );
+    }
+  }
+
   /** Post queued entries until `signal` aborts; then report what is left. */
   public async run(signal: AbortSignal) {
     let retries = 0;

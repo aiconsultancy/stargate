@@ -29,7 +29,12 @@ export type AgentDispatchHost = {
   /** The started ship of an IRC registration, by registration ID. */
   ship(
     registration: string,
-  ): Pick<IrcShip, "audit" | "dispatchListener" | "registrations"> | undefined;
+  ):
+    | Pick<
+        IrcShip,
+        "audit" | "dispatchListener" | "registrations" | "routingConfig"
+      >
+    | undefined;
   dataDirectory: string;
   /** False once the gateway is closing: nothing more is sent. */
   allowed: () => boolean;
