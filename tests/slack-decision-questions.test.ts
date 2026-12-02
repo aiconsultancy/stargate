@@ -7,7 +7,10 @@ import type { AgentBackend } from "../src/backends/backend";
 import type { TransportDelivery } from "../src/gateway/ports";
 import { bot, event, identity } from "./fixtures";
 import { SlackGateway } from "./slack-gateway-fixture";
-import { slackDecisionPanel } from "../src/chat/questions/slack-decision-questions";
+import {
+  SlackDecisionQuestions,
+  slackDecisionPanel,
+} from "../src/chat/questions/slack-decision-questions";
 import { SlackDecisionRecords } from "../src/chat/questions/slack-decision-store";
 import { initializeStoreSchema } from "../src/gateway/store-schema";
 
@@ -27,6 +30,94 @@ const card = {
     ],
   },
 };
+
+test("Slack audits only a confirmed decision response", async () => {
+  using db = new Database(":memory:", { strict: true });
+  initializeStoreSchema(db);
+  const records = new SlackDecisionRecords(db);
+  const audited: string[][] = [];
+
+  const questions = SlackDecisionQuestions.create(
+    records,
+    async () => true,
+    "fixture",
+    { team: "TTEAM", user: "UBOT" },
+    {
+      allowed: () => true,
+      auditDecision: (decision, status) => {
+        audited.push([decision, status]);
+      },
+    },
+    {
+      STARGATE_SLACK_DECISION_API: "https://api.example.invalid",
+      STARGATE_SLACK_DECISION_RELAY_TOKEN: "fixture".repeat(5),
+    },
+  );
+
+  if (!questions) {
+    throw new Error("Missing test decision route");
+  }
+
+  const click = {
+    type: "block_actions",
+    api_app_id: "AAPP",
+    team: { id: "TTEAM" },
+    user: { id: "UREVIEWER" },
+    channel: { id: "CCHAT" },
+    container: { type: "message", channel_id: "CCHAT", message_ts: "2.000000" },
+    message: { user: "UBOT", ts: "2.000000" },
+    actions: [
+      {
+        type: "button",
+        action_id: "stargate_decision_answer_choice_pilot",
+        value: "3:choose:pilot",
+      },
+    ],
+  };
+
+  const relay = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json(card))
+    .mockResolvedValueOnce(
+      Response.json({ ...card, version: 4, status: "rejected" }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        ...card,
+        version: 4,
+        status: "accepted",
+        selectedOptionId: "pilot",
+      }),
+    );
+
+  const ack = () => Promise.resolve();
+
+  const post = () => {
+    questions.posted(
+      { channel: "CCHAT", thread: "1.000000", user: "UREVIEWER" },
+      "2.000000",
+      card,
+      "",
+    );
+  };
+
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      post();
+      await questions.interactive(click, ack, "AAPP", () => true);
+      expect(audited).toEqual([]);
+    }
+
+    post();
+    await questions.interactive(click, ack, "AAPP", () => true);
+    expect(audited).toEqual([["D-00042-NAV", "accepted"]]);
+    await questions.interactive(click, ack, "AAPP", () => true);
+    expect(audited).toHaveLength(1);
+    expect(relay).toHaveBeenCalledTimes(4);
+  } finally {
+    relay.mockRestore();
+  }
+});
 
 test("Slack shows the recommendation, a named alternative and Reject", () => {
   const panel = slackDecisionPanel(card);

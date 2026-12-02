@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { watch } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Effect, Schema } from "effect";
 import pino from "pino";
 import type { AgentBackend } from "../src/backends/backend";
-import { type BotConfig, botSchema } from "../src/config";
+import { type BotConfig, botSchema, ircSchema } from "../src/config";
 import { maintenanceSchema } from "../src/automation/maintenance/nightly/config";
 import { readReady } from "../src/automation/maintenance/nightly/update/ready";
 import { queueNotice } from "../src/automation/maintenance/nightly/reports/report";
@@ -20,11 +20,13 @@ import {
   type SlackApp,
   serve,
 } from "../src/app/runtime";
+import { IrcShip } from "../src/transports/irc/ship";
 import { handleSlackRequest } from "../src/transports/slack/slack";
 import type { ConnectionState } from "../src/transports/slack/slack-connection";
 import { openStore } from "../src/app/open-store";
 import { scopedUpdate } from "../src/automation/maintenance/update-notice";
 import { bot, event, identity } from "./fixtures";
+import { FakeIrcServer, lineOf, until } from "./irc-fixture";
 
 const silent = pino({ level: "silent" });
 const diskIntegrationTimeoutMs = 30_000;
@@ -283,6 +285,154 @@ function harness(turn: Turn = async () => "Answer.") {
     },
   };
 }
+
+test("a Slack decision resolved during startup reaches Fleet Audit after IRC binds", async () => {
+  const dataDirectory = await mkdtemp(
+    join(tmpdir(), "stargate-decision-start-"),
+  );
+
+  const slack = bot();
+
+  const pinned = {
+    ...slack,
+    backend: { ...slack.backend, sessionID: "ses_audit" },
+  };
+
+  const fake = new FakeIrcServer({
+    accounts: { captain: "captain-pass" },
+    inviteOnly: ["#fleet-audit"],
+  }).start();
+
+  fake.invited.add("captain:#fleet-audit");
+
+  const irc = Schema.decodeUnknownSync(ircSchema)({
+    id: "fleet-irc",
+    displayName: "Fleet IRC",
+    server: { host: "127.0.0.1", port: fake.port, tls: false },
+    account: "captain",
+    passwordEnv: "CAPTAIN_PASSWORD",
+    channels: ["#fleet"],
+    audit: { channel: "#fleet-audit" },
+    backend: pinned.backend,
+  });
+
+  const store = openStore(join(dataDirectory, "stargate.sqlite"));
+  store.slackDecisions.save({
+    botKey: botKey(pinned, identity),
+    channel: "C123",
+    thread: "1.000000",
+    message: "2.000000",
+    user: "U123",
+    decision: "D-00042-NAV",
+    messageText: "Review",
+    version: 3,
+    checkAfter: Date.now() + 60_000,
+  });
+  store.close();
+
+  const env = {
+    STARGATE_SLACK_DECISION_API: "https://api.example.invalid",
+    STARGATE_SLACK_DECISION_RELAY_TOKEN: "fixture".repeat(5),
+  };
+
+  const prior = Object.keys(env).map((key) => [key, process.env[key]] as const);
+  Object.assign(process.env, env);
+
+  const relay = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({
+      identifier: "D-00042-NAV",
+      title: "Test",
+      why: "Fixture",
+      version: 4,
+      status: "accepted",
+      selectedOptionId: "pilot",
+      chatExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      choices: {
+        recommendedOptionId: "pilot",
+        options: [{ id: "pilot", label: "Pilot" }],
+      },
+    }),
+  );
+
+  const click = {
+    type: "block_actions",
+    api_app_id: "A123",
+    team: { id: "T123" },
+    user: { id: "U123" },
+    channel: { id: "C123" },
+    container: { type: "message", channel_id: "C123", message_ts: "2.000000" },
+    message: { user: "UBOT", ts: "2.000000" },
+    actions: [
+      {
+        type: "button",
+        action_id: "stargate_decision_answer_choice_pilot",
+        value: "3:choose:pilot",
+      },
+    ],
+  };
+
+  const { dependencies } = harness();
+  let interactions: Parameters<SlackApp["start"]>[2] | undefined;
+  const stop = new AbortController();
+
+  const running = Effect.runPromise(
+    serve({ dataDirectory, bots: [pinned], irc: [irc] }, silent, stop.signal, {
+      ...dependencies,
+      slack: (config, log) => ({
+        ...dependencies.slack(config, log),
+        async start(_accept, _log, controls) {
+          interactions = controls;
+        },
+        async update() {},
+      }),
+      async irc(config, store, log) {
+        if (!interactions) {
+          throw new Error(
+            "Expected Slack intake to be available before IRC binds",
+          );
+        }
+
+        await interactions.interactive(click, () => Promise.resolve());
+        expect(relay).toHaveBeenCalledTimes(1);
+
+        return IrcShip.create(config, store, log, {
+          env: { CAPTAIN_PASSWORD: "captain-pass" },
+        });
+      },
+    }),
+  );
+
+  try {
+    const receipts = () =>
+      lineOf(fake.received("captain"), "PRIVMSG").filter(
+        (message) => message.params[0] === "#fleet-audit",
+      );
+
+    await until(() => receipts().length === 1, 4000, "Slack decision audit");
+    expect(receipts()[0]?.params[1]).toBe(
+      "[decision] Slack recorded accepted on D-00042-NAV",
+    );
+  } finally {
+    stop.abort();
+    relay.mockRestore();
+
+    for (const [key, value] of prior) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+
+    fake.stop();
+
+    try {
+      await running;
+    } finally {
+      await rm(dataDirectory, { recursive: true, force: true });
+    }
+  }
+});
 
 function seed(path: string, config: BotConfig, user = identity.user) {
   const store = openStore(path);

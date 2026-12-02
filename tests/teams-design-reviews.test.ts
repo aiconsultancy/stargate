@@ -571,12 +571,17 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
       let now = Date.now();
       const signal = new AbortController().signal;
 
+      const audit: string[][] = [];
+
       const options = {
         fleetId: decision.projectId,
         tenant: TENANT_ID,
         conversation: conversation.id,
         relaySocket: socket,
         previewHost: "preview.example.com",
+        auditDecision: (reference: string, outcome: string) => {
+          audit.push([reference, outcome]);
+        },
       };
 
       const design = new TeamsDesignReviews(
@@ -780,7 +785,7 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
           id: "text-to-card",
           conversation,
           replyToId: "card",
-          text: "Approve",
+          text: "Request changes: later response",
           timestamp: new Date(now).toISOString(),
         });
 
@@ -795,6 +800,7 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
           expect.objectContaining({
             requestMessageId: "card",
             replyMessageId: "text-to-card",
+            optionId: "request-changes",
           }),
         ]);
         const closed: OutgoingActivity[] = [];
@@ -806,6 +812,8 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
         expect(closed[0]?.attachments?.[0]).toMatchObject({
           content: { fallbackText: "Approved" },
         });
+
+        expect(audit).toEqual([["D-00042-ABC", "approved"]]);
 
         return;
       }
@@ -903,6 +911,7 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
           signal,
         ),
       ).toBeUndefined();
+      expect(audit).toEqual([]);
 
       if (delivery === "legacy") {
         db.run("DELETE FROM design_review_card_updates");
@@ -925,6 +934,7 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
       expect(await design.answerCard(submitted, HUMAN, signal)).toBe(
         "duplicate",
       );
+      expect(audit).toEqual([["D-00042-ABC", "changes requested"]]);
       expect(received).toEqual([
         expect.objectContaining({
           approverObjectId: HUMAN,

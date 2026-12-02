@@ -14,6 +14,9 @@
 
 ### Changes
 
+- Fleet Audit records confirmed Teams and Slack decision outcomes from the
+  matching pinned fleet session.
+
 - Teams design approval cards show the recorded outcome in place of the
   buttons and keep the screenshot previews and mock-up link.
 
