@@ -16,6 +16,7 @@ import { validMsgid } from "./protocol";
 import {
   type IrcMember,
   ircAllowed,
+  ircDenied,
   ircNote,
   ircResultJobAllowed,
   requiresVisitorTag,
@@ -93,9 +94,7 @@ function shipTransport(
         config.fleetPolicy?.role === "rear_admiral" &&
         user === member.account &&
         client.fold(room) === client.fold(channel) &&
-        !config.access.deniedChannels.some(
-          (name) => name === "*" || client.fold(name) === client.fold(channel),
-        )
+        !ircDenied(config.access, user, channel, client.fold)
       );
     }
 

@@ -62,7 +62,9 @@ The default is on when the rear admiral's dispatch configuration has its
 main Subspace API connection and an identifiable Starbase channel. Stargate
 uses the registration's `fleetChannels.home` or the joined
 `#<fleet-slug>-starbase` channel. The server needs IRCv3 history and labeled
-responses, and the rear admiral needs access to the fleet's ship channels.
+responses. It should retain client tags in history so it can identify each
+part of a previous briefing. The rear admiral needs access to the fleet's
+ship channels.
 Summary admission uses the existing gateway queue and is deduplicated across
 restarts. The gateway has 15 minutes after the scheduled time to start a
 missed run. A delayed check still reads the 24 hours preceding the check.

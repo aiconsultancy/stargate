@@ -41,14 +41,17 @@ const rawDispatch = {
   messaging: { registration: "example-admiral", channel: command },
 };
 
-function rawRegistration(port: number) {
+function rawRegistration(port: number, denied = false) {
   return {
     id: "example-admiral",
     server: { host: "127.0.0.1", port, tls: false },
     account: "example-admiral",
     passwordEnv: "IRC_PASSWORD",
     channels: [starbase, command, ...ships],
-    access: { allowedAccounts: ["example-human"] },
+    access: {
+      allowedAccounts: ["example-human"],
+      ...(denied && { deniedAccounts: ["example-admiral"] }),
+    },
     backend: {
       type: "opencode",
       url: "http://localhost:4096",
@@ -66,6 +69,7 @@ function rawRegistration(port: number) {
 }
 
 type Fixture = {
+  denyAdmiral?: boolean;
   issue?: boolean;
   decision?: boolean;
   unavailable?: boolean;
@@ -84,7 +88,7 @@ async function world(fixture: Fixture = {}) {
 
   const config = decodeSettings(configSchema, {
     dataDirectory,
-    irc: [rawRegistration(fake.port)],
+    irc: [rawRegistration(fake.port, fixture.denyAdmiral)],
     agentDispatch: { ...rawDispatch, morningSummary: fixture.morningSummary },
   });
 
@@ -456,6 +460,24 @@ test.each(["rank", "forbidden"] as const)(
     expect(prompts).toEqual([]);
   },
 );
+
+test("an explicit account denial also blocks scheduled work", async () => {
+  const { queuePending, job, prompts, posts, requests, run } = await world({
+    denyAdmiral: true,
+  });
+
+  run(at);
+  queuePending();
+  await until(
+    () => job(eventId)?.status === "failed",
+    3000,
+    "queued briefing refused for denied account",
+  );
+
+  expect(prompts).toEqual([]);
+  expect(posts()).toEqual([]);
+  expect(requests).toEqual([]);
+});
 
 test("opt-out is inert and an IANA timezone controls the 08:30 window", async () => {
   const disabled = await world({ morningSummary: false });
