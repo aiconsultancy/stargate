@@ -149,6 +149,23 @@ test("Slack audits only a confirmed decision response", async () => {
     expect(audited).toHaveLength(1);
     expect(relay).toHaveBeenCalledTimes(5);
     expect(updatedPanels[0]).toContain("Answer in Decisions with notes");
+
+    let active = true;
+    const delivered = updatedPanels.length;
+    relay.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    relay.mockImplementationOnce(
+      Object.assign(
+        async () => {
+          active = false;
+
+          return Response.json(card);
+        },
+        { preconnect: globalThis.fetch.preconnect },
+      ),
+    );
+    post();
+    await questions.interactive(click, ack, "AAPP", () => active);
+    expect(updatedPanels).toHaveLength(delivered);
   } finally {
     relay.mockRestore();
   }

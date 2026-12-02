@@ -569,7 +569,9 @@ export class SlackDecisionQuestions {
             signal,
           );
 
-          await this.update(binding, current);
+          if (active()) {
+            await this.update(binding, current);
+          }
 
           return true;
         } catch {
