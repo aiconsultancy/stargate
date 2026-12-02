@@ -10,8 +10,8 @@
     "src/nightly/run.ts",
     "src/runtime.ts"
   ],
-  "sourceFiles": 379,
-  "sourceEdges": 1561,
+  "sourceFiles": 381,
+  "sourceEdges": 1574,
   "rootFiles": ["src/config.ts", "src/main.ts"],
   "largestCycle": 0,
   "cycleComponents": [],

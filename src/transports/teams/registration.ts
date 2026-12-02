@@ -32,17 +32,25 @@ import {
   checkActivityBinding,
   verifyBotFrameworkToken,
 } from "./botframework-auth";
-import { ConnectorClient, ManagedIdentityTokenProvider } from "./connector";
+import {
+  ConnectorClient,
+  ConnectorError,
+  ManagedIdentityTokenProvider,
+  isDefiniteRefusal,
+} from "./connector";
 import { RetryTeamsActivity, createTeamsListener } from "./http";
 import { teamsImageTransport } from "./images";
 import { TeamsDesignReviews } from "./design-reviews";
 import { TeamsPresence } from "./presence";
 import {
+  type ActivityIdentity,
   TEAMS_MESSAGE_BYTE_BUDGET,
+  allowedActivity,
+  allowedHuman,
   chunkText,
+  conversationAccess,
   extractText,
-  hasBotMention,
-  mentionsAnyBot,
+  hasHumanAuthority,
   quotedReplies,
 } from "./teams";
 import {
@@ -53,10 +61,7 @@ import {
 
 export { type TeamsActivity, activitySchema } from "./activity";
 
-type ActivityIdentity = Pick<
-  TeamsActivity,
-  "conversation" | "channelData" | "from" | "recipient"
->;
+export { allowedActivity } from "./teams";
 
 function cardMessage(value: string) {
   return {
@@ -64,85 +69,6 @@ function cardMessage(value: string) {
     type: "application/vnd.microsoft.activity.message" as const,
     value,
   };
-}
-
-function activityTenantMatches(activity: ActivityIdentity, expected: string) {
-  const conversation = activity.conversation.tenantId;
-  const channel = activity.channelData?.tenant?.id;
-  const tenant = expected.toLowerCase();
-
-  return (
-    (conversation !== undefined || channel !== undefined) &&
-    (conversation === undefined || conversation.toLowerCase() === tenant) &&
-    (channel === undefined || channel.toLowerCase() === tenant)
-  );
-}
-
-function conversationAccess(
-  config: TeamsConfig,
-  scope: string,
-  personal: boolean,
-) {
-  const { access } = config;
-
-  if (access.deniedChannels.includes(scope)) {
-    return;
-  }
-
-  if (personal) {
-    return "personal";
-  }
-
-  if (access.channels.includes(scope)) {
-    return "listed";
-  }
-
-  return config.fleetPolicy?.role === "rear_admiral" &&
-    access.allowInstalledConversations === true
-    ? "installed"
-    : undefined;
-}
-
-function hasHumanAuthority(config: TeamsConfig, user: string) {
-  return (
-    !config.fleetPolicy || fleetAuthority(config.fleetPolicy, user) === "human"
-  );
-}
-
-function allowedHuman(config: TeamsConfig, activity: ActivityIdentity) {
-  const user = activity.from.aadObjectId?.toLowerCase();
-
-  return user &&
-    hasHumanAuthority(config, user) &&
-    activityTenantMatches(activity, config.tenantId) &&
-    activity.recipient.id.toLowerCase() ===
-      `28:${config.botClientId.toLowerCase()}` &&
-    activity.from.id.toLowerCase() !== activity.recipient.id.toLowerCase() &&
-    activity.from.role !== "bot" &&
-    config.access.users.some((id) => id.toLowerCase() === user) &&
-    !config.access.deniedUsers.some((id) => id.toLowerCase() === user)
-    ? user
-    : undefined;
-}
-
-export function allowedActivity(config: TeamsConfig, activity: TeamsActivity) {
-  const channel = activity.channelData?.channel?.id ?? activity.conversation.id;
-
-  const conversation = conversationAccess(
-    config,
-    channel,
-    activity.conversation.conversationType === "personal",
-  );
-
-  return Boolean(
-    allowedHuman(config, activity) &&
-    conversation &&
-    (conversation === "personal" ||
-      hasBotMention(activity) ||
-      (conversation === "listed" &&
-        config.access.allowUnmentionedConversations === true &&
-        !mentionsAnyBot(activity))),
-  );
 }
 
 type TeamsConnector = Pick<ConnectorClient, "sendToConversation"> &
@@ -505,6 +431,59 @@ export class TeamsRegistration {
 
     return response.id;
   }
+  /** Send a scheduled briefing to an explicitly configured, learned group. */
+  public async morningSummary(
+    channel: string,
+    text: string,
+    signal: AbortSignal,
+  ) {
+    const reference =
+      this.reference(channel) ??
+      (channel.endsWith("@thread.tacv2")
+        ? this.db
+            .query<Reference, [string, string]>(
+              "SELECT * FROM conversations WHERE scope=? AND personal=0 AND instr(conversation,?)=1 ORDER BY rowid DESC LIMIT 1",
+            )
+            .get(channel, channel + ";messageid=")
+        : null);
+
+    if (!reference || signal.aborted) {
+      return { state: "refused", retryable: true } as const;
+    }
+
+    if (
+      reference.personal ||
+      !hasHumanAuthority(this.config, reference.user) ||
+      !this.allowed(reference.user, reference.conversation) ||
+      this.config.access.deniedChannels.includes(channel)
+    ) {
+      return { state: "refused", retryable: false } as const;
+    }
+
+    try {
+      const result = await this.connector.sendToConversation(
+        reference.service,
+        channel,
+        { type: "message", text },
+        {
+          signal: AbortSignal.any([signal, this.abort.signal]),
+          retryServerErrors: false,
+        },
+      );
+
+      return result.id
+        ? ({ state: "sent" } as const)
+        : ({ state: "unknown" } as const);
+    } catch (error) {
+      return isDefiniteRefusal(error)
+        ? ({
+            state: "refused",
+            retryable: error instanceof ConnectorError && error.status === 429,
+          } as const)
+        : ({ state: "unknown" } as const);
+    }
+  }
+
   private designReviewer(activity: ActivityIdentity) {
     const route = this.config.designReviews;
     const user = allowedHuman(this.config, activity);

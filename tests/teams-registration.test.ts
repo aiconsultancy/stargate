@@ -24,6 +24,57 @@ import {
   TENANT_ID,
 } from "./teams-support";
 
+test.each(["groupChat", "channel"] as const)(
+  "the scheduled briefing posts top-level to an authorised learned %s",
+  async (type) => {
+    const f = registrationFixture({ fleet: true });
+
+    const channel =
+      type === "channel"
+        ? "19:allowed-channel@thread.tacv2"
+        : "allowed-channel";
+
+    f.config.access.channels.push(channel);
+
+    const send = () =>
+      f.registration.morningSummary(
+        channel,
+        "Morning fleet summary",
+        AbortSignal.timeout(1000),
+      );
+
+    try {
+      expect(await send()).toEqual({ state: "refused", retryable: true });
+
+      const incoming = activity({
+        id: "group-ready",
+        channelData: { tenant: { id: TENANT_ID }, channel: { id: channel } },
+        entities: [{ type: "mention", mentioned: activity().recipient }],
+        conversation: {
+          id: type === "channel" ? channel + ";messageid=1" : channel,
+          conversationType: type,
+          tenantId: TENANT_ID,
+        },
+      });
+
+      expect(await f.registration.accept(incoming)).toBe(true);
+      expect(await send()).toEqual({ state: "sent" });
+      expect(f.sent[0]).toMatchObject({
+        conversation: channel,
+        activity: { type: "message", text: "Morning fleet summary" },
+      });
+      f.config.access.deniedChannels.push(channel);
+      expect(await send()).toEqual({ state: "refused", retryable: false });
+      f.config.access.deniedChannels.pop();
+      f.config.fleetPolicy?.humanAccounts.pop();
+      expect(await send()).toEqual({ state: "refused", retryable: false });
+      expect(f.sent).toHaveLength(1);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
 describe("Teams intake and source ownership", () => {
   test("admits the exact tenant/user and explicitly allowed channel", async () => {
     const f = registrationFixture();

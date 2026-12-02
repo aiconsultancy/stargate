@@ -6,8 +6,13 @@ import type {
   PromptSourceContext,
 } from "../src/backends/backend";
 import { openStore } from "../src/app/open-store";
-import { configSchema } from "../src/config";
+import { agentDispatchSchema, configSchema } from "../src/config";
 import { decodeSettings } from "../src/config/settings-errors";
+import {
+  type MorningSummaryDestination,
+  deliverMorningSummary,
+  morningSummaryDestination,
+} from "../src/app/morning-summary-delivery";
 import { startMorningSummary } from "../src/app/morning-summary";
 import { Gateway } from "../src/gateway/gateway";
 import { IrcShip } from "../src/transports/irc/ship";
@@ -24,6 +29,7 @@ import {
   removeDirectories,
 } from "./agent-dispatch-fixture";
 import { FakeIrcServer, lineOf, until } from "./irc-fixture";
+import { bot, identity } from "./fixtures";
 
 const starbase = "#example-fleet-starbase";
 const command = "#example-fleet-command";
@@ -268,7 +274,7 @@ async function world(fixture: Fixture = {}) {
     "fleet channels joined",
   );
 
-  const start = (now: number) =>
+  const start = (now: number, mirror?: MorningSummaryDestination) =>
     startMorningSummary(
       {
         config: config.agentDispatch,
@@ -282,11 +288,12 @@ async function world(fixture: Fixture = {}) {
       },
       store,
       () => now,
+      mirror && { route: mirror, records: store.morningSummaries },
     );
 
-  const run = (now: number) => {
+  const run = (now: number, mirror?: MorningSummaryDestination) => {
     const controller = new AbortController();
-    const running = start(now)?.run(controller.signal);
+    const running = start(now, mirror)?.run(controller.signal);
 
     const stop = async () => {
       controller.abort();
@@ -332,6 +339,133 @@ async function world(fixture: Fixture = {}) {
     job: (id: string) => store.queuedJob(rear.key, id),
   };
 }
+
+test("the Slack destination sends to the configured channel and honours revocation", async () => {
+  const registration = bot();
+
+  const dispatch = decodeSettings(agentDispatchSchema, {
+    ...rawDispatch,
+    morningSummary: {
+      destination: {
+        type: "slack",
+        registration: registration.id,
+        channel: "C123",
+      },
+    },
+  });
+
+  const published: string[][] = [];
+
+  const mirror = morningSummaryDestination(dispatch, {
+    teams: [],
+    slack: () => [{ bot: registration, identity }],
+    postSlack: (id, channel, text) => {
+      published.push([id, channel, text]);
+
+      return Promise.resolve({ state: "sent" });
+    },
+  });
+
+  const signal = AbortSignal.timeout(1000);
+  expect(await mirror?.send("Briefing", signal)).toEqual({ state: "sent" });
+  registration.access.deniedChannels.push("C123");
+  expect(await mirror?.send("Briefing", signal)).toEqual({
+    state: "refused",
+    retryable: false,
+  });
+  expect(published).toEqual([[registration.id, "C123", "Briefing"]]);
+});
+
+test("a revoked briefing does not hold up the next eligible delivery", async () => {
+  const store = openStore(":memory:");
+  onTestFinished(() => store.close());
+  const records = store.morningSummaries;
+  const botKey = "summary-bot";
+  const binding = "summary-destination";
+
+  for (const user of ["revoked", "eligible"]) {
+    const job = {
+      botKey,
+      eventId: user,
+      conversation: user,
+      channel: starbase,
+      thread: user,
+      user,
+      text: "Scheduled summary",
+    };
+
+    records.admit(job, binding, at + 60_000, () => store.enqueue(job));
+    const queued = store.queuedJob(botKey, user);
+
+    if (!queued) {
+      throw new Error("Expected queued briefing");
+    }
+
+    store.running(queued.id);
+    store.respond(queued.id, [user]);
+    store.sent(queued.id, 1);
+    store.finish(queued.id);
+  }
+
+  const delivered: string[] = [];
+
+  const route: MorningSummaryDestination = {
+    binding,
+    async send(text) {
+      delivered.push(text);
+
+      return { state: "sent" };
+    },
+  };
+
+  const source = {
+    botKey,
+    allowed: (job: { user: string }) => job.user === "eligible",
+  };
+
+  const signal = AbortSignal.timeout(1000);
+
+  await deliverMorningSummary(records, route, source, silent, signal, at);
+  await deliverMorningSummary(records, route, source, silent, signal, at);
+
+  expect(delivered).toEqual(["eligible"]);
+});
+
+test("the second destination receives the same completed quiet briefing across restarts", async () => {
+  const { run, post, posts, prompts, job } = await world();
+  const copies: string[] = [];
+
+  const mirror: MorningSummaryDestination = {
+    binding: "secondary destination",
+    send: (text) => {
+      copies.push(text);
+
+      return Promise.resolve({ state: "sent" });
+    },
+  };
+
+  const expected =
+    "Morning fleet summary: no new activity in the last 24 hours.";
+
+  const stop = run(at, mirror);
+  await post(expected);
+  await until(
+    () => job(eventId)?.status === "done",
+    3000,
+    "Starbase delivery committed",
+  );
+  await stop();
+
+  const stopAfter = run(at + 60_000, mirror);
+  await until(() => copies.length === 1, 2000, "delivered briefing");
+  await stopAfter();
+  const stopThird = run(at + 120_000, mirror);
+  await Bun.sleep(50);
+  await stopThird();
+  expect(copies).toEqual([expected]);
+  expect(posts()).toHaveLength(1);
+  expect(prompts).toEqual([]);
+});
 
 test("a quiet morning posts directly, skips its own reports and deduplicates a restart", async () => {
   const { fake, run, prompts, requests, post, posts, job } = await world();

@@ -1,3 +1,5 @@
+import type { TeamsConfig } from "../../config";
+import { fleetAuthority } from "../../coordination/fleet/fleet-policy";
 import { Result, Schema } from "effect";
 
 // Adapted from CFP Starfleet Teams 0.4.0; transport logic is independent of Claude Code.
@@ -346,4 +348,88 @@ export function chunkText(
   }
 
   return chunks;
+}
+
+export type ActivityIdentity = Pick<
+  TeamsActivity,
+  "conversation" | "channelData" | "from" | "recipient"
+>;
+
+function activityTenantMatches(activity: ActivityIdentity, expected: string) {
+  const conversation = activity.conversation.tenantId;
+  const channel = activity.channelData?.tenant?.id;
+  const tenant = expected.toLowerCase();
+
+  return (
+    (conversation !== undefined || channel !== undefined) &&
+    (conversation === undefined || conversation.toLowerCase() === tenant) &&
+    (channel === undefined || channel.toLowerCase() === tenant)
+  );
+}
+
+export function conversationAccess(
+  config: TeamsConfig,
+  scope: string,
+  personal: boolean,
+) {
+  const { access } = config;
+
+  if (access.deniedChannels.includes(scope)) {
+    return;
+  }
+
+  if (personal) {
+    return "personal";
+  }
+
+  if (access.channels.includes(scope)) {
+    return "listed";
+  }
+
+  return config.fleetPolicy?.role === "rear_admiral" &&
+    access.allowInstalledConversations === true
+    ? "installed"
+    : undefined;
+}
+
+export function hasHumanAuthority(config: TeamsConfig, user: string) {
+  return (
+    !config.fleetPolicy || fleetAuthority(config.fleetPolicy, user) === "human"
+  );
+}
+
+export function allowedHuman(config: TeamsConfig, activity: ActivityIdentity) {
+  const user = activity.from.aadObjectId?.toLowerCase();
+
+  return user &&
+    hasHumanAuthority(config, user) &&
+    activityTenantMatches(activity, config.tenantId) &&
+    activity.recipient.id.toLowerCase() ===
+      `28:${config.botClientId.toLowerCase()}` &&
+    activity.from.id.toLowerCase() !== activity.recipient.id.toLowerCase() &&
+    activity.from.role !== "bot" &&
+    config.access.users.some((id) => id.toLowerCase() === user) &&
+    !config.access.deniedUsers.some((id) => id.toLowerCase() === user)
+    ? user
+    : undefined;
+}
+
+export function allowedActivity(config: TeamsConfig, activity: TeamsActivity) {
+  const channel = activity.channelData?.channel?.id ?? activity.conversation.id;
+
+  const conversation = conversationAccess(
+    config,
+    channel,
+    activity.conversation.conversationType === "personal",
+  );
+
+  return Boolean(
+    allowedHuman(config, activity) &&
+    conversation &&
+    (conversation === "personal" ||
+      hasBotMention(activity) ||
+      (conversation === "listed" &&
+        config.access.allowUnmentionedConversations === true &&
+        !mentionsAnyBot(activity))),
+  );
 }

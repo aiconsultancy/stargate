@@ -24,6 +24,12 @@ export function initializeStoreSchema(db: Database) {
     );
     CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(botKey, status, retry_at);
     CREATE INDEX IF NOT EXISTS jobs_conversation ON jobs(conversation, id);
+    CREATE TABLE IF NOT EXISTS morning_summary_mirrors (
+      botKey TEXT NOT NULL, eventId TEXT NOT NULL, binding TEXT NOT NULL,
+      expiresAt INTEGER NOT NULL, nextAttempt INTEGER NOT NULL DEFAULT 0,
+      state TEXT NOT NULL DEFAULT 'pending', PRIMARY KEY(botKey,eventId),
+      FOREIGN KEY(botKey,eventId) REFERENCES jobs(botKey,eventId) ON DELETE CASCADE
+    );
     CREATE TABLE IF NOT EXISTS previews (
       job INTEGER NOT NULL REFERENCES jobs(id), part INTEGER NOT NULL,
       ts TEXT NOT NULL, PRIMARY KEY(job, part)

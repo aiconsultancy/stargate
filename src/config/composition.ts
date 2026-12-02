@@ -272,11 +272,33 @@ const summaryTimezoneSchema = Schema.String.check(
   ),
 );
 
+const summaryRegistration = Schema.String.check(
+  settingsPattern(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+);
+
+const summaryDestinationSchema = Schema.Union([
+  settingsStruct({
+    type: Schema.Literal("slack"),
+    registration: summaryRegistration,
+    channel: Schema.String.check(settingsPattern(/^[CG][A-Z0-9]{2,31}$/u)),
+  }),
+  settingsStruct({
+    type: Schema.Literal("teams"),
+    registration: summaryRegistration,
+    channel: Schema.String.check(
+      settingsPattern(/^19:[A-Za-z0-9_.=+%-]+@thread\.(?:v2|tacv2)$/u),
+    ).check(Schema.isMaxCodePoints(500)),
+  }),
+]);
+
+export type SummaryDestination = typeof summaryDestinationSchema.Type;
+
 const morningSummarySchema = Schema.Union([
   Schema.Boolean,
   settingsStruct({
     channel: Schema.optional(ircChannel),
     timezone: Schema.optional(summaryTimezoneSchema),
+    destination: Schema.optional(summaryDestinationSchema),
   }),
 ]);
 
@@ -694,8 +716,35 @@ const configFields = settingsStruct({
   subspaceAgents: Schema.optional(subspaceAgentsSection),
 });
 
+function summaryDestinationAvailable(
+  destination: SummaryDestination,
+  bots: readonly BotConfig[],
+  teams: readonly TeamsConfig[],
+) {
+  const { registration, channel } = destination;
+
+  if (destination.type === "slack") {
+    const access = bots.find((bot) => bot.id === registration)?.access;
+
+    return Boolean(
+      access &&
+      (access.channels.includes(channel) || access.channels.includes("*")) &&
+      !access.deniedChannels.includes(channel) &&
+      !access.deniedChannels.includes("*"),
+    );
+  }
+
+  const access = teams.find((team) => team.id === registration)?.access;
+
+  return Boolean(
+    access &&
+    (access.channels.includes(channel) || access.allowInstalledConversations) &&
+    !access.deniedChannels.includes(channel),
+  );
+}
+
 const checkDispatchConfiguration = settingsCheck<typeof configFields.Type>(
-  ({ agentDispatch, irc, subspaceAgents }, context) => {
+  ({ agentDispatch, bots, irc, subspaceAgents, teams }, context) => {
     // A disabled section is inert: it names nothing that must exist yet.
     if (!agentDispatchActive(agentDispatch)) {
       return;
@@ -727,6 +776,18 @@ const checkDispatchConfiguration = settingsCheck<typeof configFields.Type>(
         path: ["agentDispatch", "morningSummary"],
         message:
           "Morning summary requires the main API connection and a joined Starbase channel distinct from command and audit",
+      });
+    }
+
+    const destination =
+      typeof summary === "object" ? summary.destination : undefined;
+
+    if (destination && !summaryDestinationAvailable(destination, bots, teams)) {
+      context.addIssue({
+        code: "custom",
+        path: ["agentDispatch", "morningSummary", "destination"],
+        message:
+          "Morning summary requires a matching registration that allows its destination",
       });
     }
   },

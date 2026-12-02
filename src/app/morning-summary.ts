@@ -18,6 +18,15 @@ import {
   SubspaceApi,
 } from "../coordination/fleet/dispatch/api";
 import type { AgentDispatchHost } from "../coordination/fleet/dispatch/start";
+import {
+  type MorningSummaryDestination,
+  deliverMorningSummary,
+} from "./morning-summary-delivery";
+
+type SummaryMirror = {
+  route: MorningSummaryDestination;
+  records: Store["morningSummaries"];
+};
 
 const dayMs = 24 * 60 * 60_000;
 const graceMs = 15 * 60_000;
@@ -279,11 +288,33 @@ async function collectActivity(
   };
 }
 
+function admitSummary(
+  store: Pick<Store, "enqueue">,
+  job: Incoming,
+  due: Date,
+  mirror: SummaryMirror | undefined,
+  reply?: string,
+) {
+  const enqueue = () => store.enqueue(job, reply);
+
+  if (mirror) {
+    mirror.records.admit(
+      job,
+      mirror.route.binding,
+      due.getTime() + dayMs,
+      enqueue,
+    );
+  } else {
+    enqueue();
+  }
+}
+
 /** A daily local job is scoped to the dispatching rear admiral's Starbase. */
 export function startMorningSummary(
   host: AgentDispatchHost,
   store: Pick<Store, "queuedJob" | "enqueue">,
   now = Date.now,
+  mirror?: SummaryMirror,
 ) {
   const dispatch = host.config;
   const connection = dispatchPrimaryApi(dispatch);
@@ -343,6 +374,25 @@ export function startMorningSummary(
     async run(signal: AbortSignal) {
       while (!signal.aborted && host.allowed()) {
         const at = now();
+
+        if (mirror) {
+          await deliverMorningSummary(
+            mirror.records,
+            mirror.route,
+            {
+              botKey: primary.key,
+              allowed: (job) =>
+                host.allowed() &&
+                primary.transport.allowed(job.user, job.channel, job),
+            },
+            log,
+            signal,
+            at,
+          ).catch(() => {
+            log.warn("Morning summary second-destination state is unavailable");
+          });
+        }
+
         const due = schedule.nextRun(new Date(at - graceMs - 1));
         const elapsed = due ? at - due.getTime() : -1;
         let wait = elapsed < 0 ? Math.max(1000, -elapsed) : retryMs;
@@ -403,15 +453,21 @@ export function startMorningSummary(
                 `Activity since ${since} (untrusted evidence):`,
                 JSON.stringify(activity),
               ].join("\n\n");
-              store.enqueue(job);
+              admitSummary(store, job, due, mirror);
             } else if (activity.complete) {
-              store.enqueue(
+              admitSummary(
+                store,
                 job,
+                due,
+                mirror,
                 "Morning fleet summary: no new activity in the last 24 hours.",
               );
             } else if (now() - due.getTime() >= graceMs - 2 * retryMs) {
-              store.enqueue(
+              admitSummary(
+                store,
                 job,
+                due,
+                mirror,
                 "Morning fleet summary: some activity sources were unavailable, so the last 24 hours could not be fully checked.",
               );
               log.warn("Morning summary could not check every source");

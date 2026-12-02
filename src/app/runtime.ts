@@ -50,6 +50,7 @@ import {
   teamsDashboardShip,
 } from "../observability/dashboard/dashboard-source";
 import { sendDispatchAnswer } from "../coordination/fleet/dispatch/irc";
+import { morningSummaryDestination } from "./morning-summary-delivery";
 import { openFleetAutomation } from "./incident-monitoring";
 import type {
   SubspaceAgentsHost,
@@ -152,6 +153,32 @@ function slackHumanCheck(
       return false;
     }
   };
+}
+
+function reloadedNotificationView(
+  next: Config,
+  registrations: readonly SlackRegistration[],
+) {
+  return {
+    notify: next.notify,
+    registrations: registrations.map(({ bot, identity }) => ({
+      bot: next.bots.find(({ id }) => id === bot.id) ?? bot,
+      identity,
+    })),
+  };
+}
+
+function bindSlackNotification(
+  connections: Map<string, NotificationSlack>,
+  id: string,
+  slack: SlackApp,
+  required: boolean,
+) {
+  if (slack.notification) {
+    connections.set(id, { notification: slack.notification.bind(slack) });
+  } else if (required) {
+    throw new Error("Slack notification delivery is unavailable");
+  }
 }
 
 type TransportSource = () => NonNullable<Ready["transports"]>;
@@ -830,17 +857,12 @@ export function serve(
         const notificationRegistration = { bot, identity };
         notificationRegistrations.push(notificationRegistration);
 
-        if (notify) {
-          if (!slack.notification) {
-            return yield* Effect.die(
-              new Error("Slack notification delivery is unavailable"),
-            );
-          }
-
-          notificationConnections.set(bot.id, {
-            notification: slack.notification.bind(slack),
-          });
-        }
+        bindSlackNotification(
+          notificationConnections,
+          bot.id,
+          slack,
+          Boolean(notify),
+        );
 
         const namespace = createHash("sha256")
           .update(botKey(bot, identity))
@@ -1292,6 +1314,14 @@ export function serve(
       workers.push(
         ...(yield* openFleetAutomation({
           store,
+          summaryDestination: morningSummaryDestination(config.agentDispatch, {
+            teams: teamsRegistrations,
+            slack: () => notificationView.registrations,
+            postSlack: (id, channel, text, signal) =>
+              notificationConnections
+                .get(id)
+                ?.notification(channel, { title: text }, signal),
+          }),
           dispatch: {
             config: config.agentDispatch,
             irc: config.irc ?? [],
@@ -1478,15 +1508,10 @@ export function serve(
             ircBindings,
             log,
             publishNotificationView: (next) => {
-              notificationView = {
-                notify: next.notify,
-                registrations: notificationRegistrations.map(
-                  ({ bot, identity }) => ({
-                    bot: next.bots.find(({ id }) => id === bot.id) ?? bot,
-                    identity,
-                  }),
-                ),
-              };
+              notificationView = reloadedNotificationView(
+                next,
+                notificationRegistrations,
+              );
             },
             ships,
             supervise,
