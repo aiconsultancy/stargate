@@ -42,6 +42,40 @@ no agent turn. Upgrade the captains with the rear admiral so the crew plugin
 can answer. A request with an uncertain server receipt waits until its next
 reminder window before it can repeat.
 
+## Morning fleet summary
+
+At 08:30 every day, Stargate checks the previous 24 hours for activity before
+starting a rear admiral turn. It reads retained IRC history from Starbase,
+fleet command and each ship, and checks Subspace for issue activity and
+decision changes. The Subspace check covers the fleet's projects, issues
+assigned to its agents and decisions recorded by those agents. The rear
+admiral's previous morning briefings are excluded from the activity check.
+
+When it finds activity, the rear admiral reviews each ship, current issues
+and decisions, and posts a short summary of progress, blockers and next
+steps to Starbase. A quiet day gets a fixed **No new activity** post with no
+model call. If sources are unavailable and the checks find no activity,
+Stargate retries during the posting window and can post a fixed status
+explaining the gap, also with no model call.
+
+The default is on when the rear admiral's dispatch configuration has its
+main Subspace API connection and an identifiable Starbase channel. Stargate
+uses the registration's `fleetChannels.home` or the joined
+`#<fleet-slug>-starbase` channel. The server needs IRCv3 history and labeled
+responses. It should retain client tags in history so it can identify each
+part of a previous briefing. The rear admiral needs access to the fleet's
+ship channels.
+Summary admission uses the existing gateway queue and is deduplicated across
+restarts. The gateway has 15 minutes after the scheduled time to start a
+missed run. A delayed check still reads the 24 hours preceding the check.
+
+The timezone defaults to the gateway host's timezone. Set
+`agentDispatch.morningSummary` to `{ "timezone": "Europe/Lisbon" }` to use
+Lisbon time, including daylight saving. The object can also specify a
+joined Starbase `channel` for fleets with custom names. Set
+`agentDispatch.morningSummary` to `false` to turn it off. Restart Stargate
+after changing these settings.
+
 ## Decision outcomes by direct message
 
 Set `agentDispatch.decisionOutcomeDms` to `true` when the Subspace API

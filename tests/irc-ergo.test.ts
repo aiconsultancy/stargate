@@ -450,7 +450,9 @@ test.skipIf(!available)(
     await observer.wait((m) => m.command === "770", "observer subscribed");
     await captain.client.invite("observer", "#galactica");
 
-    jack.send("PRIVMSG #galactica :galactica: status?");
+    jack.send(
+      "@+stargate/morning-summary PRIVMSG #galactica :galactica: status?",
+    );
 
     const isRequest = (m: IrcMessage) =>
       m.command === "PRIVMSG" &&
@@ -490,6 +492,16 @@ test.skipIf(!available)(
       "captain reply",
     );
     expect(prompts).toEqual(["status?"]);
+
+    const history = await captain.client.recentChannelHistory(
+      "#galactica",
+      new Date(Date.now() - 60_000).toISOString(),
+      controller.signal,
+    );
+
+    expect(
+      history.messages.find(isRequest)?.tags.has("+stargate/morning-summary"),
+    ).toBe(true);
 
     const reply = jack.lines.filter(
       (m) => m.command === "PRIVMSG" && m.source?.startsWith("galactica!"),

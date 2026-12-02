@@ -13,6 +13,7 @@ import {
   TeamsDesignReviews,
 } from "../src/transports/teams/design-reviews";
 import {
+  ConnectorClient,
   ConnectorError,
   type OutgoingActivity,
 } from "../src/transports/teams/connector";
@@ -570,12 +571,17 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
       let now = Date.now();
       const signal = new AbortController().signal;
 
+      const audit: string[][] = [];
+
       const options = {
         fleetId: decision.projectId,
         tenant: TENANT_ID,
         conversation: conversation.id,
         relaySocket: socket,
         previewHost: "preview.example.com",
+        auditDecision: (reference: string, outcome: string) => {
+          audit.push([reference, outcome]);
+        },
       };
 
       const design = new TeamsDesignReviews(
@@ -779,7 +785,7 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
           id: "text-to-card",
           conversation,
           replyToId: "card",
-          text: "Approve",
+          text: "Request changes: later response",
           timestamp: new Date(now).toISOString(),
         });
 
@@ -794,8 +800,20 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
           expect.objectContaining({
             requestMessageId: "card",
             replyMessageId: "text-to-card",
+            optionId: "request-changes",
           }),
         ]);
+        const closed: OutgoingActivity[] = [];
+        await restarted.poll(async (outgoing, replaceActivityId) => {
+          expect(replaceActivityId).toBe("card");
+          closed.push(outgoing);
+        }, signal);
+        expect(closed).toHaveLength(1);
+        expect(closed[0]?.attachments?.[0]).toMatchObject({
+          content: { fallbackText: "Approved" },
+        });
+
+        expect(audit).toEqual([["D-00042-ABC", "approved"]]);
 
         return;
       }
@@ -893,12 +911,30 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
           signal,
         ),
       ).toBeUndefined();
-      expect(await design.answerCard(submitted, HUMAN, signal)).toBe(
-        "recorded",
-      );
+      expect(audit).toEqual([]);
+
+      if (delivery === "legacy") {
+        db.run("DELETE FROM design_review_card_updates");
+
+        const resumed = new TeamsDesignReviews(
+          db,
+          { ...options, approvalCards: true },
+          () => now,
+        );
+
+        expect(await resumed.answerCard(submitted, HUMAN, signal)).toBe(
+          "recorded",
+        );
+      } else {
+        expect(await design.answerCard(submitted, HUMAN, signal)).toBe(
+          "recorded",
+        );
+      }
+
       expect(await design.answerCard(submitted, HUMAN, signal)).toBe(
         "duplicate",
       );
+      expect(audit).toEqual([["D-00042-ABC", "changes requested"]]);
       expect(received).toEqual([
         expect.objectContaining({
           approverObjectId: HUMAN,
@@ -910,6 +946,39 @@ test.each(["delivered", "refused", "unconfirmed", "legacy"] as const)(
           revisionNotes: "Show the failed upload state.",
         }),
       ]);
+      await design.poll(async (_, replaceActivityId) => {
+        expect(replaceActivityId).toBe("card");
+        throw new ConnectorError("Fixture refusal", 503);
+      }, signal);
+      now += 30_001;
+
+      const restarted = new TeamsDesignReviews(
+        db,
+        { ...options, approvalCards: true },
+        () => now,
+      );
+
+      const updates: OutgoingActivity[] = [];
+      await restarted.poll(async (outgoing, replaceActivityId) => {
+        expect(replaceActivityId).toBe("card");
+        updates.push(outgoing);
+      }, signal);
+      expect(updates).toHaveLength(1);
+      const updated = updates[0]?.attachments?.[0];
+      expect(updated).toMatchObject({
+        content: {
+          fallbackText: "Changes requested",
+          body: [
+            ...body.slice(0, -1),
+            expect.objectContaining({ text: "Changes requested" }),
+          ],
+        },
+      });
+
+      if (updated?.contentType === "application/vnd.microsoft.card.adaptive") {
+        expect(updated.content["actions"]).toBeUndefined();
+        expect(JSON.stringify(updated.content)).not.toContain("Text reply");
+      }
     } finally {
       await relay.stop(true);
       db.close();
@@ -938,4 +1007,44 @@ test("the card reserves space for the actual mock-up URL and four encoded screen
   );
 
   expect(JSON.stringify(card).length * 2).toBeLessThan(80_000);
+});
+
+test("the Teams connector edits the exact existing activity", async () => {
+  const service = "https://smba.trafficmanager.net/emea";
+
+  const request = async (target: RequestInfo | URL, options?: RequestInit) => {
+    expect(String(target)).toBe(
+      `${service}/v3/conversations/chat%3A1/activities/card%2F2`,
+    );
+    expect(options?.method).toBe("PUT");
+    expect(options?.redirect).toBe("error");
+    expect(JSON.parse(String(options?.body))).toEqual({
+      type: "message",
+      text: "Approved",
+      id: "card/2",
+    });
+
+    return new Response(null, { status: 204 });
+  };
+
+  const connector = new ConnectorClient({
+    tokenProvider: {
+      invalidate() {},
+      async getToken() {
+        return "fixture-token";
+      },
+    },
+    fetch: Object.assign(request, { preconnect: fetch.preconnect }),
+  });
+
+  await expect(
+    connector.sendToConversation(
+      service,
+      "chat:1",
+      { type: "message", text: "Approved" },
+      {
+        replaceActivityId: "card/2",
+      },
+    ),
+  ).resolves.toEqual({});
 });

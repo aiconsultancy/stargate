@@ -238,6 +238,13 @@ class RelayFailure extends Error {
   }
 }
 
+type DecisionHandlers = {
+  allowed: Permission;
+  auditDecision?:
+    | ((reference: string, outcome: "accepted" | "rejected") => void)
+    | undefined;
+};
+
 export class SlackDecisionQuestions {
   private constructor(
     private readonly route: Route,
@@ -245,7 +252,7 @@ export class SlackDecisionQuestions {
     private readonly updatePanel: UpdatePanel,
     private readonly key: string,
     private readonly identity: SlackIdentity,
-    private readonly allowed: Permission,
+    private readonly handlers: DecisionHandlers,
   ) {}
 
   public static create(
@@ -253,7 +260,7 @@ export class SlackDecisionQuestions {
     updatePanel: UpdatePanel,
     key: string,
     identity: SlackIdentity,
-    allowed: Permission,
+    handlers: DecisionHandlers,
     env = process.env,
   ) {
     const route = configuration(env);
@@ -265,7 +272,7 @@ export class SlackDecisionQuestions {
           updatePanel,
           key,
           identity,
-          allowed,
+          handlers,
         )
       : undefined;
   }
@@ -323,7 +330,7 @@ export class SlackDecisionQuestions {
   public async prepare(job: Context, text: string, signal: AbortSignal) {
     const decision = decisionQuestionReference(text);
 
-    if (!decision || !this.allowed(job)) {
+    if (!decision || !this.handlers.allowed(job)) {
       return;
     }
 
@@ -375,7 +382,7 @@ export class SlackDecisionQuestions {
   }
 
   private async update(binding: SlackDecisionMessage, card: Card) {
-    if (!this.allowed(binding)) {
+    if (!this.handlers.allowed(binding)) {
       this.records.forget(binding);
 
       return;
@@ -409,7 +416,7 @@ export class SlackDecisionQuestions {
         return;
       }
 
-      if (!this.allowed(binding)) {
+      if (!this.handlers.allowed(binding)) {
         this.records.forget(binding);
         continue;
       }
@@ -489,7 +496,7 @@ export class SlackDecisionQuestions {
     if (
       !binding ||
       binding.user !== event.user.id ||
-      !this.allowed(binding) ||
+      !this.handlers.allowed(binding) ||
       !value ||
       Number(value[1]) !== binding.version
     ) {
@@ -518,6 +525,14 @@ export class SlackDecisionQuestions {
         answer,
         version: binding.version,
       });
+
+      if (
+        card.identifier === binding.decision &&
+        card.version > binding.version &&
+        card.status === answer.status
+      ) {
+        this.handlers.auditDecision?.(card.identifier, answer.status);
+      }
 
       if (active()) {
         await this.update(binding, card);

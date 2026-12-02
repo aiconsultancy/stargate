@@ -14,6 +14,25 @@ export const dispatchRoutes = {
   fleet: (reference: string) => `${prefix}/fleets/${segment(reference)}`,
   initiatives: (cursor?: string) => `${prefix}/initiatives?${page(cursor)}`,
   projects: (cursor?: string) => `${prefix}/projects?${page(cursor)}`,
+  recentIssues: (
+    filter: "assignee" | "projectIds",
+    ids: readonly string[],
+    timeFilter: "activitySince" | "updatedSince",
+    since: string,
+  ) => {
+    const query = new URLSearchParams({
+      [timeFilter]: since,
+      limit: "1",
+      includeArchived: "true",
+    });
+
+    for (const id of ids) {
+      query.append(filter, id);
+    }
+
+    return `${prefix}/issues?${query}`;
+  },
+  decisions: (cursor?: string) => `${prefix}/decisions?${page(cursor)}`,
   /** Behaviour 1: issues assigned to these agents, changed since a time. */
   assignedIssues: (
     assignees: readonly string[],

@@ -1239,6 +1239,12 @@ channel and posts one entry per DM:
 
 **What is mirrored**
 
+- The audit channel also receives a decision receipt when the tracker confirms
+  an authorised Teams or Slack response on the same pinned OpenCode session.
+  Exactly one audit-enabled IRC registration must match that session. The
+  receipt includes the transport, decision reference and outcome. Revision
+  notes stay on the decision. Officer outcome notifications follow the same
+  confirmed outbound DM mirroring.
 - Incoming: every PRIVMSG and NOTICE from a user to the nick of the captain
   or of a crew connection, whether or not it starts a turn.
 - Outgoing: every PRIVMSG and NOTICE that a ship connection sends to a nick
