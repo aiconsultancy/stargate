@@ -1,3 +1,4 @@
+import { MorningSummaryRecords } from "./morning-summary-store";
 import { Database } from "bun:sqlite";
 import { Schema } from "effect";
 import { ActivityRecords } from "../chat/activity/store";
@@ -80,6 +81,7 @@ export class Store {
   public readonly backgroundCases: BackgroundCases;
   public readonly questions: QuestionRecords;
   public readonly slackDecisions: SlackDecisionRecords;
+  public readonly morningSummaries: MorningSummaryRecords;
   public readonly meta: MetaRecords;
   public readonly attachmentRecords: AttachmentRecords;
   public readonly activityRecords: ActivityRecords;
@@ -104,6 +106,7 @@ export class Store {
     this.admission = new QueueAdmission(this.db);
     this.questions = new QuestionRecords(this.db);
     this.slackDecisions = new SlackDecisionRecords(this.db);
+    this.morningSummaries = new MorningSummaryRecords(this.db);
     this.meta = new MetaRecords(this.db);
     this.attachmentRecords = new AttachmentRecords(this.db);
     this.activityRecords = new ActivityRecords(this.db);
