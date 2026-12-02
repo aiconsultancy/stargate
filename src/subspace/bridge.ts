@@ -5,6 +5,7 @@ import {
 } from "node:http";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
+import { sseEventData } from "../lib/http-util";
 
 /** Idle limit on the socket: longer than the proxy's own upstream bound. */
 const socketIdleMs = 330_000;
@@ -112,17 +113,6 @@ function failureText(status: number, text: string) {
   return `The Subspace API answered HTTP ${status}`;
 }
 
-/** The data of one server-sent event, or undefined when it has none. */
-function eventData(block: string) {
-  const data = block
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).replace(/^ /, ""))
-    .join("\n");
-
-  return data || undefined;
-}
-
 /** JSON values from a `text/event-stream` body, one per event. */
 async function* streamedEvents(body: Readable) {
   // One decoder for the whole stream: a character split across two chunks
@@ -145,7 +135,7 @@ async function* streamedEvents(body: Readable) {
     let end = /\r?\n\r?\n/.exec(buffer);
 
     while (end) {
-      const data = eventData(buffer.slice(0, end.index));
+      const data = sseEventData(buffer.slice(0, end.index));
       buffer = buffer.slice(end.index + end[0].length);
 
       if (data) {
@@ -156,7 +146,7 @@ async function* streamedEvents(body: Readable) {
     }
   }
 
-  const rest = eventData(buffer + decoder.decode());
+  const rest = sseEventData(buffer + decoder.decode());
 
   if (rest) {
     yield rest;

@@ -343,13 +343,18 @@ test("officer file helper verifies issue membership, escaped media, permissions 
           expect(args["mediaId"]).toBe(mediaId);
 
           const wire = JSON.stringify({
-            id: rpc.id,
-            result: { content: [{ type: "text", text: escaped }] },
+            content: [{ type: "text", text: escaped }],
           });
 
           expect(wire.length).toBeGreaterThan(14 * 1024 * 1024);
 
-          return new Response(`event: message\ndata: ${wire}\n\n`, {
+          const events = [
+            'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}\n\n',
+            'data: {"jsonrpc":"2.0","id":-1,"result":{}}\n\n',
+            `event: message\ndata: {"jsonrpc":"2.0","id":${rpc.id},\ndata: "result":${wire}}\n\n`,
+          ];
+
+          return new Response(events.join(""), {
             headers: { "Content-Type": "text/event-stream" },
           });
         }
