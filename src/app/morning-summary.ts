@@ -10,6 +10,7 @@ import {
 import { conversationKey } from "../gateway/routing";
 import type { Incoming, Store } from "../gateway/store";
 import type { IrcClient } from "../transports/irc/client";
+import { morningSummaryTag } from "../coordination/fleet/fleet-source";
 import { cleanText, sourceNick } from "../transports/irc/protocol";
 import {
   type FleetRoster,
@@ -38,7 +39,7 @@ async function verifiedRoster(
     identity.agentRank !== "rearAdmiral" ||
     identity.fleetId !== roster.id
   ) {
-    throw new Error("Morning summary needs the fleet's rear admiral identity");
+    return false as const;
   }
 
   return roster;
@@ -119,6 +120,7 @@ async function channelActivity(
       message.command === "PRIVMSG" &&
       !(
         ownStarbase &&
+        message.tags.has(morningSummaryTag) &&
         client.fold(
           message.tags.get("account") ?? sourceNick(message.source),
         ) === client.fold(account)
@@ -171,6 +173,10 @@ async function collectActivity(
   const roster = await verifiedRoster(api, dispatch.fleet, signal).catch(
     () => null,
   );
+
+  if (roster === false) {
+    return { active: false, complete: false };
+  }
 
   const ships = shipChannels(dispatch, target.registration, roster);
 
@@ -283,13 +289,20 @@ export function startMorningSummary(
     return;
   }
 
-  const primary = host.ship(target.registration.id)?.registrations[0];
+  const ship = host.ship(target.registration.id);
+  const primary = ship?.registrations[0];
 
-  if (!primary) {
+  if (!ship || !primary) {
     return;
   }
 
+  primary.morningSummary.channel = channel;
   const { client } = primary;
+
+  const allowed = (room: string) =>
+    !ship.routingConfig.access.deniedChannels.some(
+      (name) => name === "*" || client.fold(name) === client.fold(room),
+    );
 
   const api = new SubspaceApi({
     ...connection,
@@ -345,15 +358,7 @@ export function startMorningSummary(
               api,
               dispatch,
               target,
-              {
-                client,
-                channel,
-                allowed: (room) =>
-                  primary.transport.allowed(job.user, room, {
-                    ...job,
-                    channel: room,
-                  }),
-              },
+              { client, channel, allowed },
               since,
               signal,
             );

@@ -36,9 +36,9 @@ export function fleetResultSource(job: {
   };
 }
 
+export const morningSummaryTag = "+stargate/morning-summary";
+
 /** Local gateway work has no wire message ID or human authority. */
-export function isMorningSummaryJob(job: { eventId?: string } | undefined) {
-  return /^stargate-morning-summary-\d{4}-\d{2}-\d{2}$/u.test(
-    job?.eventId ?? "",
-  );
+export function isMorningSummaryID(eventId: string | undefined) {
+  return /^stargate-morning-summary-\d{4}-\d{2}-\d{2}$/u.test(eventId ?? "");
 }

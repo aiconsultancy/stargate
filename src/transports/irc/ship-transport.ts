@@ -6,7 +6,7 @@ import {
 } from "../../coordination/fleet/fleet-policy";
 import {
   fleetSourceReference,
-  isMorningSummaryJob,
+  isMorningSummaryID,
 } from "../../coordination/fleet/fleet-source";
 import type { GatewayTransport } from "../../gateway/ports";
 import type { Incoming, Store } from "../../gateway/store";
@@ -28,7 +28,7 @@ function ircSource(
   member: IrcMember,
   job: Incoming,
 ): PromptSourceContext["source"] {
-  if (isMorningSummaryJob(job)) {
+  if (isMorningSummaryID(job.eventId)) {
     return {
       transport: "fleet",
       authority: "agent",
@@ -70,7 +70,7 @@ function ircSource(
  */
 function shipTransport(
   config: IrcConfig,
-  member: IrcMember,
+  member: IrcMember & { morningSummary?: { channel?: string } },
   client: IrcClient,
   store: Store,
   said: (
@@ -85,14 +85,14 @@ function shipTransport(
       ? store.jobByEvent(member.key, job.eventId)
       : null;
 
-    if (isMorningSummaryJob(stored ?? job)) {
+    if (isMorningSummaryID(job?.eventId)) {
+      const room = member.morningSummary?.channel;
+
       return (
-        member.role === "captain" &&
+        room !== undefined &&
         config.fleetPolicy?.role === "rear_admiral" &&
         user === member.account &&
-        member.channels.some(
-          (name) => client.fold(name) === client.fold(channel),
-        ) &&
+        client.fold(room) === client.fold(channel) &&
         !config.access.deniedChannels.some(
           (name) => name === "*" || client.fold(name) === client.fold(channel),
         )
@@ -285,7 +285,7 @@ function shipTransport(
         client.inChannel(channel)),
     source: (job) => ircSource(config, member, job),
     note: (job) =>
-      isMorningSummaryJob(job)
+      isMorningSummaryID(job.eventId)
         ? "Scheduled fleet summary. This request carries no human approval."
         : ircNote(
             job,

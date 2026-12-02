@@ -49,7 +49,7 @@ starting a rear admiral turn. It reads retained IRC history from Starbase,
 fleet command and each ship, and checks Subspace for issue activity and
 decision changes. The Subspace check covers the fleet's projects, issues
 assigned to its agents and decisions recorded by those agents. The rear
-admiral's previous Starbase posts are excluded from the activity check.
+admiral's previous morning briefings are excluded from the activity check.
 
 When it finds activity, the rear admiral reviews each ship, current issues
 and decisions, and posts a short summary of progress, blockers and next

@@ -69,6 +69,7 @@ type Fixture = {
   issue?: boolean;
   decision?: boolean;
   unavailable?: boolean;
+  wrongIdentity?: boolean;
   morningSummary?: false | { timezone: string };
 };
 
@@ -109,7 +110,7 @@ async function world(fixture: Fixture = {}) {
           return Response.json({
             userId: REAR_ADMIRAL,
             kind: "agent",
-            agentRank: "rearAdmiral",
+            agentRank: fixture.wrongIdentity ? "captain" : "rearAdmiral",
             fleetId: FLEET,
           });
         case "/api/v1/fleets/example-fleet":
@@ -285,6 +286,18 @@ async function world(fixture: Fixture = {}) {
     return stop;
   };
 
+  const queuePending = () => {
+    store.enqueue({
+      eventId,
+      botKey: rear.key,
+      conversation: eventId,
+      channel: starbase,
+      thread: eventId,
+      user: rear.account,
+      text: "Previously scheduled summary",
+    });
+  };
+
   const posts = () =>
     lineOf(fake.received("example-admiral"), "PRIVMSG").filter(
       ({ params }) => params[0] === starbase,
@@ -297,6 +310,7 @@ async function world(fixture: Fixture = {}) {
     prompts,
     requests,
     posts,
+    queuePending,
     post: (text: string) =>
       until(
         () => posts().some(({ params }) => params[1]?.includes(text)),
@@ -313,7 +327,7 @@ test("a quiet morning posts directly, skips its own reports and deduplicates a r
     { nick: "example-admiral", account: "example-admiral" },
     starbase,
     "Yesterday's summary",
-    { time: recent },
+    { time: recent, "+stargate/morning-summary": "" },
   );
   fake.say(
     { nick: "example-captain-a", account: "example-captain-a" },
@@ -345,9 +359,10 @@ test("a quiet morning posts directly, skips its own reports and deduplicates a r
       .toSorted(),
   ).toEqual([starbase, command, ...ships].toSorted());
   expect(posts()).toHaveLength(1);
+  expect(posts()[0]?.tags.has("+stargate/morning-summary")).toBe(true);
 });
 
-for (const activity of ["irc", "issue", "decision"] as const) {
+for (const activity of ["irc", "issue", "decision", "admiral"] as const) {
   test(`recent ${activity} activity wakes the rear admiral once with fleet context`, async () => {
     const { fake, run, prompts, post } = await world({
       issue: activity === "issue",
@@ -372,6 +387,15 @@ for (const activity of ["irc", "issue", "decision"] as const) {
 
       entry.target = "#example-b";
       entry.line = entry.line.replace("#not-joined", "#example-b");
+    }
+
+    if (activity === "admiral") {
+      fake.say(
+        { nick: "example-admiral", account: "example-admiral" },
+        starbase,
+        "The fleet is blocked",
+        { time: recent },
+      );
     }
 
     run(at);
@@ -402,10 +426,32 @@ test("unavailable evidence alone posts a fixed status and never wakes the rear a
   expect(prompts).toEqual([]);
 });
 
+test("a rejected tracker identity cannot wake the rear admiral", async () => {
+  const { fake, run, prompts, post } = await world({ wrongIdentity: true });
+  fake.say(
+    { nick: "example-admiral", account: "example-admiral" },
+    starbase,
+    "The fleet is blocked",
+    { time: recent },
+  );
+
+  run(at + 14 * 60_000);
+  await post("some activity sources were unavailable");
+  expect(prompts).toEqual([]);
+});
+
 test("opt-out is inert and an IANA timezone controls the 08:30 window", async () => {
   const disabled = await world({ morningSummary: false });
   expect(disabled.start(at)).toBeUndefined();
   expect(disabled.requests).toEqual([]);
+  disabled.queuePending();
+  await until(
+    () => disabled.job(eventId)?.status === "failed",
+    3000,
+    "queued briefing refused after opt-out",
+  );
+  expect(disabled.prompts).toEqual([]);
+  expect(disabled.posts()).toEqual([]);
 
   const lisbon = await world({ morningSummary: { timezone: "Europe/Lisbon" } });
   const localDue = Date.parse(`${day}T07:30:00.000Z`);
