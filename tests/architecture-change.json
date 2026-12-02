@@ -1,4 +1,4 @@
 {
-  "baselineSha256": "912d20fe4cd6078e79dedfd3d16c8081dc3d671add0cf1d46f6b230cfd69f03f",
-  "closureAdditions": ["src/coordination/crew/workspace/diff-output.ts"]
+  "baselineSha256": "bd5859393d983ce72798b0da69001620bff5b6b295b63418ef3761a940f26284",
+  "pruneStale": true
 }
