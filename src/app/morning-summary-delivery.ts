@@ -100,13 +100,7 @@ export async function deliverMorningSummary(
 ) {
   const row = records.ready(source.botKey, route.binding, now);
 
-  if (!row || signal.aborted || !source.allowed(row)) {
-    return;
-  }
-
-  const text = replySource(JSON.parse(row.response) as ReplyChunk[]);
-
-  if (signal.aborted || !records.claim(source.botKey, row.eventId)) {
+  if (!row || signal.aborted || !records.claim(source.botKey, row.eventId)) {
     return;
   }
 
@@ -116,6 +110,26 @@ export async function deliverMorningSummary(
   ) => {
     records.complete(source.botKey, row.eventId, state, nextAttempt);
   };
+
+  if (!source.allowed(row)) {
+    complete("refused");
+
+    return;
+  }
+
+  let text: string;
+
+  try {
+    text = replySource(JSON.parse(row.response) as ReplyChunk[]);
+  } catch {
+    log.warn(
+      { event: row.eventId },
+      "Stored morning summary could not be read",
+    );
+    complete("refused");
+
+    return;
+  }
 
   if (!text.trim()) {
     complete("refused");

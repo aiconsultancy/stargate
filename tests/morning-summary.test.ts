@@ -10,6 +10,7 @@ import { agentDispatchSchema, configSchema } from "../src/config";
 import { decodeSettings } from "../src/config/settings-errors";
 import {
   type MorningSummaryDestination,
+  deliverMorningSummary,
   morningSummaryDestination,
 } from "../src/app/morning-summary-delivery";
 import { startMorningSummary } from "../src/app/morning-summary";
@@ -373,6 +374,61 @@ test("the Slack destination sends to the configured channel and honours revocati
     retryable: false,
   });
   expect(published).toEqual([[registration.id, "C123", "Briefing"]]);
+});
+
+test("a revoked briefing does not hold up the next eligible delivery", async () => {
+  const store = openStore(":memory:");
+  onTestFinished(() => store.close());
+  const records = store.morningSummaries;
+  const botKey = "summary-bot";
+  const binding = "summary-destination";
+
+  for (const user of ["revoked", "eligible"]) {
+    const job = {
+      botKey,
+      eventId: user,
+      conversation: user,
+      channel: starbase,
+      thread: user,
+      user,
+      text: "Scheduled summary",
+    };
+
+    records.admit(job, binding, at + 60_000, () => store.enqueue(job));
+    const queued = store.queuedJob(botKey, user);
+
+    if (!queued) {
+      throw new Error("Expected queued briefing");
+    }
+
+    store.running(queued.id);
+    store.respond(queued.id, [user]);
+    store.sent(queued.id, 1);
+    store.finish(queued.id);
+  }
+
+  const delivered: string[] = [];
+
+  const route: MorningSummaryDestination = {
+    binding,
+    async send(text) {
+      delivered.push(text);
+
+      return { state: "sent" };
+    },
+  };
+
+  const source = {
+    botKey,
+    allowed: (job: { user: string }) => job.user === "eligible",
+  };
+
+  const signal = AbortSignal.timeout(1000);
+
+  await deliverMorningSummary(records, route, source, silent, signal, at);
+  await deliverMorningSummary(records, route, source, silent, signal, at);
+
+  expect(delivered).toEqual(["eligible"]);
 });
 
 test("the second destination receives the same completed quiet briefing across restarts", async () => {
