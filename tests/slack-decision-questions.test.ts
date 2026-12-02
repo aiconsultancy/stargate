@@ -2,17 +2,17 @@ import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import pino from "pino";
 import { openStore } from "../src/app/open-store";
-import { prepareSlackReply } from "../src/shared/slack-format";
 import type { AgentBackend } from "../src/backends/backend";
-import type { TransportDelivery } from "../src/gateway/ports";
-import { bot, event, identity } from "./fixtures";
-import { SlackGateway } from "./slack-gateway-fixture";
 import {
   SlackDecisionQuestions,
   slackDecisionPanel,
 } from "../src/chat/questions/slack-decision-questions";
 import { SlackDecisionRecords } from "../src/chat/questions/slack-decision-store";
+import type { TransportDelivery } from "../src/gateway/ports";
 import { initializeStoreSchema } from "../src/gateway/store-schema";
+import { prepareSlackReply } from "../src/shared/slack-format";
+import { bot, event, identity } from "./fixtures";
+import { SlackGateway } from "./slack-gateway-fixture";
 
 const card = {
   identifier: "D-00042-NAV",
@@ -31,15 +31,38 @@ const card = {
   },
 };
 
+test("Slack sends required-note choices to Decisions", () => {
+  const panel = slackDecisionPanel({
+    ...card,
+    choices: {
+      ...card.choices,
+      options: [
+        { id: "pilot", label: "Use the pilot site", notes: "required" },
+        { id: "all", label: "Use all sites", notes: "optional" },
+      ],
+    },
+  });
+
+  const rendered = JSON.stringify(panel);
+  expect(rendered).toContain("Answer in Decisions with notes");
+  expect(rendered).not.toContain("stargate_decision_answer_choice_pilot");
+  expect(rendered).toContain("stargate_decision_answer_choice_all");
+});
+
 test("Slack audits only a confirmed decision response", async () => {
   using db = new Database(":memory:", { strict: true });
   initializeStoreSchema(db);
   const records = new SlackDecisionRecords(db);
   const audited: string[][] = [];
+  const updatedPanels: string[] = [];
 
   const questions = SlackDecisionQuestions.create(
     records,
-    async () => true,
+    async (_channel, _message, panel) => {
+      updatedPanels.push(panel.text);
+
+      return true;
+    },
     "fixture",
     { team: "TTEAM", user: "UBOT" },
     {
@@ -77,6 +100,17 @@ test("Slack audits only a confirmed decision response", async () => {
 
   const relay = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...card,
+        choices: {
+          ...card.choices,
+          options: [
+            { id: "pilot", label: "Use the pilot site", notes: "required" },
+          ],
+        },
+      }),
+    )
     .mockResolvedValueOnce(Response.json(card))
     .mockResolvedValueOnce(
       Response.json({ ...card, version: 4, status: "rejected" }),
@@ -113,7 +147,25 @@ test("Slack audits only a confirmed decision response", async () => {
     expect(audited).toEqual([["D-00042-NAV", "accepted"]]);
     await questions.interactive(click, ack, "AAPP", () => true);
     expect(audited).toHaveLength(1);
-    expect(relay).toHaveBeenCalledTimes(4);
+    expect(relay).toHaveBeenCalledTimes(5);
+    expect(updatedPanels[0]).toContain("Answer in Decisions with notes");
+
+    let active = true;
+    const delivered = updatedPanels.length;
+    relay.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    relay.mockImplementationOnce(
+      Object.assign(
+        async () => {
+          active = false;
+
+          return Response.json(card);
+        },
+        { preconnect: globalThis.fetch.preconnect },
+      ),
+    );
+    post();
+    await questions.interactive(click, ack, "AAPP", () => active);
+    expect(updatedPanels).toHaveLength(delivered);
   } finally {
     relay.mockRestore();
   }

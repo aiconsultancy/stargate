@@ -61,7 +61,11 @@ const Card = Schema.Struct({
   status: Schema.Literals(["proposed", "accepted", "rejected", "superseded"]),
   choices: Schema.Struct({
     options: Schema.Array(
-      Schema.Struct({ id: Schema.String, label: Schema.String }),
+      Schema.Struct({
+        id: Schema.String,
+        label: Schema.String,
+        notes: Schema.optional(Schema.Literals(["optional", "required"])),
+      }),
     ),
     recommendedOptionId: Schema.String,
   }),
@@ -140,10 +144,16 @@ export function slackDecisionPanel(
 
   const header = `${card.identifier} · ${card.title}`;
 
+  const requiresNotes = card.choices.options.every(
+    ({ notes }) => notes === "required",
+  );
+
   const status =
     card.status === "proposed"
       ? live
-        ? "Choose an option"
+        ? requiresNotes
+          ? "Answer in Decisions"
+          : "Choose an option"
         : "Chat answer window ended. This decision is still open."
       : card.status === "accepted" && choice
         ? `Accepted · ${choice.label}`
@@ -161,10 +171,15 @@ export function slackDecisionPanel(
     header,
     status,
     ...(live
-      ? card.choices.options.map(
-          ({ id, label }, index) =>
-            `${index + 1}. ${label}${id === card.choices.recommendedOptionId ? " · Recommended" : ""}`,
-        )
+      ? card.choices.options.map(({ id, label, notes }, index) => {
+          const recommended =
+            id === card.choices.recommendedOptionId ? " · Recommended" : "";
+
+          const needsNotes =
+            notes === "required" ? " · Answer in Decisions with notes" : "";
+
+          return `${index + 1}. ${label}${recommended}${needsNotes}`;
+        })
       : []),
     ...(live && card.why ? [Array.from(card.why).slice(0, 480).join("")] : []),
     fallback,
@@ -203,16 +218,22 @@ export function slackDecisionPanel(
     return content;
   }
 
-  const options = card.choices.options.map(({ id }, index) => ({
-    type: "button" as const,
-    action_id: `${actionPrefix}choice_${id}`,
-    text: plain(
-      id === card.choices.recommendedOptionId
-        ? "Approve recommendation"
-        : `Choose option ${index + 1}`,
-    ),
-    value: `${card.version}:choose:${id}`,
-  }));
+  const options = card.choices.options.flatMap(({ id, notes }, index) =>
+    notes === "required"
+      ? []
+      : [
+          {
+            type: "button" as const,
+            action_id: `${actionPrefix}choice_${id}`,
+            text: plain(
+              id === card.choices.recommendedOptionId
+                ? "Approve recommendation"
+                : `Choose option ${index + 1}`,
+            ),
+            value: `${card.version}:choose:${id}`,
+          },
+        ],
+  );
 
   options.push({
     type: "button",
@@ -537,9 +558,27 @@ export class SlackDecisionQuestions {
       if (active()) {
         await this.update(binding, card);
       }
-    } catch {
-      // The API is authoritative. A conflict or lost acknowledgement is refreshed
-      // Through the persisted binding, never retried as a second answer.
+    } catch (error) {
+      // A stale Slack control can still be clicked after an option starts requiring notes.
+      // Refresh only the display after a conflict. An answer is never retried.
+      if (error instanceof RelayFailure && error.status === 409 && active()) {
+        try {
+          const current = await this.request(
+            binding.decision,
+            binding.user,
+            signal,
+          );
+
+          if (active()) {
+            await this.update(binding, current);
+          }
+
+          return true;
+        } catch {
+          // A failed refresh is retried by the next poll.
+        }
+      }
+
       this.records.save({ ...binding, checkAfter: Date.now() });
     }
 
