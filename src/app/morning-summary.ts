@@ -13,6 +13,7 @@ import type { IrcClient } from "../transports/irc/client";
 import { morningSummaryTag } from "../coordination/fleet/fleet-source";
 import { cleanText, sourceNick } from "../transports/irc/protocol";
 import {
+  DispatchApiError,
   type FleetRoster,
   SubspaceApi,
 } from "../coordination/fleet/dispatch/api";
@@ -29,20 +30,33 @@ async function verifiedRoster(
   fleet: string,
   signal: AbortSignal,
 ) {
-  const [roster, identity] = await Promise.all([
+  const [roster, identity] = await Promise.allSettled([
     api.fleet(fleet, signal),
     api.me(signal),
   ]);
 
+  const forbidden = [roster, identity].some(
+    (read) =>
+      read.status === "rejected" &&
+      read.reason instanceof DispatchApiError &&
+      (read.reason.status === 401 || read.reason.status === 403),
+  );
+
   if (
-    identity.kind !== "agent" ||
-    identity.agentRank !== "rearAdmiral" ||
-    identity.fleetId !== roster.id
+    forbidden ||
+    (identity.status === "fulfilled" &&
+      (identity.value.kind !== "agent" ||
+        identity.value.agentRank !== "rearAdmiral" ||
+        !identity.value.fleetId))
   ) {
-    return false as const;
+    return false;
   }
 
-  return roster;
+  if (roster.status !== "fulfilled" || identity.status !== "fulfilled") {
+    return null;
+  }
+
+  return identity.value.fleetId === roster.value.id ? roster.value : false;
 }
 
 function shipChannels(
@@ -120,7 +134,10 @@ async function channelActivity(
       message.command === "PRIVMSG" &&
       !(
         ownStarbase &&
-        message.tags.has(morningSummaryTag) &&
+        (message.tags.has(morningSummaryTag) ||
+          /^Morning fleet summary(?:[:\s]|$)/iu.test(
+            message.params[1] ?? "",
+          )) &&
         client.fold(
           message.tags.get("account") ?? sourceNick(message.source),
         ) === client.fold(account)
@@ -170,9 +187,7 @@ async function collectActivity(
   since: string,
   signal: AbortSignal,
 ) {
-  const roster = await verifiedRoster(api, dispatch.fleet, signal).catch(
-    () => null,
-  );
+  const roster = await verifiedRoster(api, dispatch.fleet, signal);
 
   if (roster === false) {
     return { active: false, complete: false };
@@ -354,13 +369,18 @@ export function startMorningSummary(
           ) {
             const since = new Date(at - dayMs).toISOString();
 
+            const preflight = AbortSignal.any([
+              signal,
+              AbortSignal.timeout(90_000),
+            ]);
+
             const activity = await collectActivity(
               api,
               dispatch,
               target,
               { client, channel, allowed },
               since,
-              signal,
+              preflight,
             );
 
             signal.throwIfAborted();
@@ -399,7 +419,9 @@ export function startMorningSummary(
           }
         }
 
-        await delay(wait, undefined, { signal }).catch(() => {});
+        await delay(Math.min(wait, 60_000), undefined, { signal }).catch(
+          () => {},
+        );
       }
     },
   };

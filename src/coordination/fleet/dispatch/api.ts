@@ -694,13 +694,15 @@ export class SubspaceApi implements DispatchApi {
     officers: ReadonlySet<string>,
     since: string,
     signal: AbortSignal,
-  ): Promise<boolean | null> {
+  ): Promise<boolean> {
     let cursor: string | undefined;
     const sinceMs = Date.parse(since);
+    const cursors = new Set<string>();
 
     // The API orders by creation, so even an old decision can have a recent
     // Outcome. Exhaust the listing before declaring the window empty.
-    for (let page = 0; page < 20; page++) {
+    for (;;) {
+      signal.throwIfAborted();
       const part = await this.walk(dispatchRoutes.decisions, cursor, 1, signal);
 
       for (const item of part.items) {
@@ -719,10 +721,16 @@ export class SubspaceApi implements DispatchApi {
         return false;
       }
 
+      if (cursors.has(part.next)) {
+        throw new DispatchApiError(
+          undefined,
+          "Decision listing cursor repeated",
+        );
+      }
+
+      cursors.add(part.next);
       cursor = part.next;
     }
-
-    return null;
   }
 
   public async assignedIssues(

@@ -65,7 +65,7 @@ uses the registration's `fleetChannels.home` or the joined
 responses, and the rear admiral needs access to the fleet's ship channels.
 Summary admission uses the existing gateway queue and is deduplicated across
 restarts. The gateway has 15 minutes after the scheduled time to start a
-missed run.
+missed run. A delayed check still reads the 24 hours preceding the check.
 
 The timezone defaults to the gateway host's timezone. Set
 `agentDispatch.morningSummary` to `{ "timezone": "Europe/Lisbon" }` to use

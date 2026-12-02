@@ -69,7 +69,7 @@ type Fixture = {
   issue?: boolean;
   decision?: boolean;
   unavailable?: boolean;
-  wrongIdentity?: boolean;
+  wrongIdentity?: "rank" | "forbidden";
   morningSummary?: false | { timezone: string };
 };
 
@@ -107,6 +107,10 @@ async function world(fixture: Fixture = {}) {
 
       switch (url.pathname) {
         case "/api/v1/me":
+          if (fixture.wrongIdentity === "forbidden") {
+            return new Response(null, { status: 403 });
+          }
+
           return Response.json({
             userId: REAR_ADMIRAL,
             kind: "agent",
@@ -159,12 +163,14 @@ async function world(fixture: Fixture = {}) {
           });
         }
 
-        case "/api/v1/decisions":
+        case "/api/v1/decisions": {
           if (fixture.unavailable) {
             return new Response(null, { status: 503 });
           }
 
-          if (url.searchParams.get("cursor") === "next") {
+          const page = Number(url.searchParams.get("cursor") ?? 0);
+
+          if (page >= (fixture.decision ? 25 : 1)) {
             return Response.json({
               items: [
                 {
@@ -185,8 +191,10 @@ async function world(fixture: Fixture = {}) {
                 updatedAt: recent,
               },
             ],
-            nextCursor: "next",
+            nextCursor: String(page + 1),
           });
+        }
+
         default:
           throw new Error("Unexpected route");
       }
@@ -330,6 +338,12 @@ test("a quiet morning posts directly, skips its own reports and deduplicates a r
     { time: recent, "+stargate/morning-summary": "" },
   );
   fake.say(
+    { nick: "example-admiral", account: "example-admiral" },
+    starbase,
+    "Morning fleet summary: no new activity in the last 24 hours.",
+    { time: recent },
+  );
+  fake.say(
     { nick: "example-captain-a", account: "example-captain-a" },
     "#example-a",
     "Old work",
@@ -426,19 +440,22 @@ test("unavailable evidence alone posts a fixed status and never wakes the rear a
   expect(prompts).toEqual([]);
 });
 
-test("a rejected tracker identity cannot wake the rear admiral", async () => {
-  const { fake, run, prompts, post } = await world({ wrongIdentity: true });
-  fake.say(
-    { nick: "example-admiral", account: "example-admiral" },
-    starbase,
-    "The fleet is blocked",
-    { time: recent },
-  );
+test.each(["rank", "forbidden"] as const)(
+  "tracker identity %s rejection cannot wake the rear admiral",
+  async (wrongIdentity) => {
+    const { fake, run, prompts, post } = await world({ wrongIdentity });
+    fake.say(
+      { nick: "example-admiral", account: "example-admiral" },
+      starbase,
+      "The fleet is blocked",
+      { time: recent },
+    );
 
-  run(at + 14 * 60_000);
-  await post("some activity sources were unavailable");
-  expect(prompts).toEqual([]);
-});
+    run(at + 14 * 60_000);
+    await post("some activity sources were unavailable");
+    expect(prompts).toEqual([]);
+  },
+);
 
 test("opt-out is inert and an IANA timezone controls the 08:30 window", async () => {
   const disabled = await world({ morningSummary: false });
