@@ -69,8 +69,6 @@ const decisionOutcomeSchema = Schema.Struct({
   ),
   recordedByUserId: Schema.String.check(Schema.isUUID()),
   status: Schema.Literals(["accepted", "rejected"]),
-  selectedOptionId: Schema.optional(Schema.NullOr(Schema.String)),
-  answerNotes: Schema.optional(Schema.NullOr(Schema.String)),
   designDocument: Schema.optional(
     Schema.NullOr(
       Schema.String.check(

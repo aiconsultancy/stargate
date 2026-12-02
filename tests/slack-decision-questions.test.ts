@@ -54,10 +54,15 @@ test("Slack audits only a confirmed decision response", async () => {
   initializeStoreSchema(db);
   const records = new SlackDecisionRecords(db);
   const audited: string[][] = [];
+  const updatedPanels: string[] = [];
 
   const questions = SlackDecisionQuestions.create(
     records,
-    async () => true,
+    async (_channel, _message, panel) => {
+      updatedPanels.push(panel.text);
+
+      return true;
+    },
     "fixture",
     { team: "TTEAM", user: "UBOT" },
     {
@@ -95,6 +100,17 @@ test("Slack audits only a confirmed decision response", async () => {
 
   const relay = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...card,
+        choices: {
+          ...card.choices,
+          options: [
+            { id: "pilot", label: "Use the pilot site", notes: "required" },
+          ],
+        },
+      }),
+    )
     .mockResolvedValueOnce(Response.json(card))
     .mockResolvedValueOnce(
       Response.json({ ...card, version: 4, status: "rejected" }),
@@ -131,7 +147,8 @@ test("Slack audits only a confirmed decision response", async () => {
     expect(audited).toEqual([["D-00042-NAV", "accepted"]]);
     await questions.interactive(click, ack, "AAPP", () => true);
     expect(audited).toHaveLength(1);
-    expect(relay).toHaveBeenCalledTimes(4);
+    expect(relay).toHaveBeenCalledTimes(5);
+    expect(updatedPanels[0]).toContain("Answer in Decisions with notes");
   } finally {
     relay.mockRestore();
   }

@@ -144,10 +144,16 @@ export function slackDecisionPanel(
 
   const header = `${card.identifier} · ${card.title}`;
 
+  const requiresNotes = card.choices.options.every(
+    ({ notes }) => notes === "required",
+  );
+
   const status =
     card.status === "proposed"
       ? live
-        ? "Choose an option"
+        ? requiresNotes
+          ? "Answer in Decisions"
+          : "Choose an option"
         : "Chat answer window ended. This decision is still open."
       : card.status === "accepted" && choice
         ? `Accepted · ${choice.label}`
@@ -552,9 +558,25 @@ export class SlackDecisionQuestions {
       if (active()) {
         await this.update(binding, card);
       }
-    } catch {
-      // The API is authoritative. A conflict or lost acknowledgement is refreshed
-      // Through the persisted binding, never retried as a second answer.
+    } catch (error) {
+      // A stale Slack control can still be clicked after an option starts requiring notes.
+      // Refresh only the display after a conflict. An answer is never retried.
+      if (error instanceof RelayFailure && error.status === 409 && active()) {
+        try {
+          const current = await this.request(
+            binding.decision,
+            binding.user,
+            signal,
+          );
+
+          await this.update(binding, current);
+
+          return true;
+        } catch {
+          // A failed refresh is retried by the next poll.
+        }
+      }
+
       this.records.save({ ...binding, checkAfter: Date.now() });
     }
 

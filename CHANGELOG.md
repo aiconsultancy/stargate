@@ -14,6 +14,8 @@
 
 ### Changes
 
+- Slack decision cards direct choices that require notes to Subspace Decisions.
+
 - The morning fleet briefing can also post to a configured Slack channel or
   Teams conversation using the completed Starbase reply.
 
