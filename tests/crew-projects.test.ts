@@ -41,6 +41,7 @@ import type {
 import plugin from "../plugins/opencode/crew/plugin";
 import {
   effectProjectToolInput,
+  MAX_CREW_PROJECTS,
   projectsSchema,
 } from "../src/coordination/crew/input/project-options";
 import { effectProjectKeySchema } from "../src/coordination/crew/protocol/project-key";
@@ -1750,18 +1751,34 @@ async function refusal(options: CrewOptions) {
 
 test("a crew configuration over its limits is refused at load", async () => {
   const contexts = /member contexts|times project contexts/;
-  const projects = /at most 8 additional crew projects/;
+
+  const projects = new RegExp(
+    `at most ${MAX_CREW_PROJECTS} additional crew projects`,
+  );
 
   // At the limits: refused later, by the missing paths only.
   expect(await refusal(sized(MAX_CREW_CONTEXTS, 0))).not.toMatch(contexts);
   expect(await refusal(sized(10, 4))).not.toMatch(contexts);
-  expect(await refusal(sized(5, 8))).not.toMatch(projects);
+
+  // A crew of four reaches the member-context limit first (11 projects).
+  const crewOfFour = Math.floor(MAX_CREW_CONTEXTS / 4) - 1;
+  expect(crewOfFour).toBeLessThan(MAX_CREW_PROJECTS);
+
+  for (const [crew, count] of [
+    [2, MAX_CREW_PROJECTS],
+    [4, crewOfFour],
+  ] as const) {
+    expect(await refusal(sized(crew, count))).toBe(
+      "Configured captain directory is unavailable.",
+    );
+  }
 
   // One over each limit.
   expect(await refusal(sized(MAX_CREW_CONTEXTS + 1, 0))).toMatch(contexts);
   expect(await refusal(sized(10, 4 + 1))).toMatch(contexts);
   expect(await refusal(sized(11, 4))).toMatch(contexts);
-  expect(await refusal(sized(1, 8 + 1))).toMatch(projects);
+  expect(await refusal(sized(4, crewOfFour + 1))).toMatch(contexts);
+  expect(await refusal(sized(1, MAX_CREW_PROJECTS + 1))).toMatch(projects);
 });
 
 /** Every member ready, running a task and holding its settled window. */

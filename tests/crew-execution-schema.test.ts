@@ -12,7 +12,10 @@ import {
 } from "../src/coordination/crew/execution/engine";
 import { crewMessageMetadataKey } from "../src/coordination/crew/message-protocol";
 import { piCrewExtension } from "../src/coordination/crew/pi/pi-extension";
-import { projectsSchema } from "../src/coordination/crew/input/project-options";
+import {
+  MAX_CREW_PROJECTS,
+  projectsSchema,
+} from "../src/coordination/crew/input/project-options";
 import {
   CrewRecovery,
   recoveryRequestSchema,
@@ -256,6 +259,35 @@ test("project raw-key rejection precedes record stripping and path rules stay di
   expect(Schema.decodeUnknownSync(projectsSchema)(Object.create(null))).toEqual(
     {},
   );
+});
+
+test("the project registry schema accepts at most MAX_CREW_PROJECTS keys", () => {
+  const registry = (count: number) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [
+        `p${index + 1}`,
+        {
+          projectDirectory: `/projects/p${index + 1}`,
+          worktrees: { worker: `/crew/worker/p${index + 1}` },
+        },
+      ]),
+    );
+
+  const decode = Schema.decodeUnknownResult(projectsSchema);
+
+  expect(Result.isSuccess(decode(registry(MAX_CREW_PROJECTS)))).toBe(true);
+
+  const over = decode(registry(MAX_CREW_PROJECTS + 1));
+
+  if (Result.isSuccess(over)) {
+    throw new Error("An oversized project registry was accepted");
+  }
+
+  expect(settingsIssues(over.failure.issue).issues).toEqual([
+    expect.objectContaining({
+      message: `Configure at most ${MAX_CREW_PROJECTS} additional projects; default is the existing context.`,
+    }),
+  ]);
 });
 
 test("OpenCode envelope is strict and raw; Pi keeps union/default requirements and coercion", async () => {

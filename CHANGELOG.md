@@ -16,6 +16,11 @@
 
 - Slack decision cards direct choices that require notes to Subspace Decisions.
 
+- The crew plugin accepts up to 16 additional projects, up from 8. The limit
+  of 50 member contexts is unchanged and is reached first for a crew of three
+  or more: a crew of three can use up to 15 additional projects and a crew of
+  four up to 11 ([docs](docs/crew-coordination.md#optional-additional-projects)).
+
 - The morning fleet briefing can also post to a configured Slack channel or
   Teams conversation using the completed Starbase reply.
 
