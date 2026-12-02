@@ -1,0 +1,420 @@
+import { expect, onTestFinished, test } from "bun:test";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import type {
+  AgentBackend,
+  PromptSourceContext,
+} from "../src/backends/backend";
+import { openStore } from "../src/app/open-store";
+import { configSchema } from "../src/config";
+import { decodeSettings } from "../src/config/settings-errors";
+import { startMorningSummary } from "../src/app/morning-summary";
+import { Gateway } from "../src/gateway/gateway";
+import { IrcShip } from "../src/transports/irc/ship";
+import {
+  CAPTAIN_A,
+  CAPTAIN_B,
+  FLEET,
+  INITIATIVE,
+  OUTSIDE,
+  PROJECT,
+  REAR_ADMIRAL,
+  silent,
+  tempDirectory,
+  removeDirectories,
+} from "./agent-dispatch-fixture";
+import { FakeIrcServer, lineOf, until } from "./irc-fixture";
+
+const starbase = "#example-fleet-starbase";
+const command = "#example-fleet-command";
+const ships = ["#example-a", "#example-b"];
+const day = "2026-07-01";
+const at = new Date(2026, 6, 1, 8, 30).getTime();
+const recent = new Date(at - 60_000).toISOString();
+const old = new Date(at - 48 * 60 * 60_000).toISOString();
+const eventId = `stargate-morning-summary-${new Date(at).toISOString().slice(0, 10)}`;
+
+const rawDispatch = {
+  enabled: true,
+  fleet: "example-fleet",
+  api: { baseUrl: "https://subspace.example.test", tokenEnv: "DISPATCH_TOKEN" },
+  messaging: { registration: "example-admiral", channel: command },
+};
+
+function rawRegistration(port: number) {
+  return {
+    id: "example-admiral",
+    server: { host: "127.0.0.1", port, tls: false },
+    account: "example-admiral",
+    passwordEnv: "IRC_PASSWORD",
+    channels: [starbase, command, ...ships],
+    access: { allowedAccounts: ["example-human"] },
+    backend: {
+      type: "opencode",
+      url: "http://localhost:4096",
+      directory: "/workspace",
+      sessionID: "ses_admiral",
+    },
+    fleetPolicy: {
+      role: "rear_admiral",
+      humanAccounts: ["example-human"],
+      agentAccounts: ["example-captain-a", "example-captain-b"],
+      assignedCheckout: "/workspace",
+      capabilities: ["read_code", "subspace"],
+    },
+  };
+}
+
+type Fixture = {
+  issue?: boolean;
+  decision?: boolean;
+  unavailable?: boolean;
+  morningSummary?: false | { timezone: string };
+};
+
+async function world(fixture: Fixture = {}) {
+  const fake = new FakeIrcServer({
+    accounts: { "example-admiral": "irc-pass" },
+  }).start();
+
+  const dataDirectory = await tempDirectory();
+  const store = openStore(join(dataDirectory, "stargate.sqlite"));
+  const workers = new AbortController();
+
+  const config = decodeSettings(configSchema, {
+    dataDirectory,
+    irc: [rawRegistration(fake.port)],
+    agentDispatch: { ...rawDispatch, morningSummary: fixture.morningSummary },
+  });
+
+  const registration = config.irc[0];
+
+  if (!registration) {
+    throw new Error("Missing test IRC registration");
+  }
+
+  const requests: URL[] = [];
+
+  const fetcher: typeof fetch = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      requests.push(url);
+      expect(new Headers(init?.headers).get("authorization")).toBe(
+        "Bearer synthetic-token",
+      );
+      expect(init?.method).toBe("GET");
+
+      switch (url.pathname) {
+        case "/api/v1/me":
+          return Response.json({
+            userId: REAR_ADMIRAL,
+            kind: "agent",
+            agentRank: "rearAdmiral",
+            fleetId: FLEET,
+          });
+        case "/api/v1/fleets/example-fleet":
+          return Response.json({
+            id: FLEET,
+            slug: "example-fleet",
+            agents: [
+              {
+                userId: REAR_ADMIRAL,
+                name: "example-admiral",
+                rank: "rearAdmiral",
+              },
+              {
+                userId: CAPTAIN_A,
+                name: "example-captain-a",
+                rank: "captain",
+                shipChannel: ships[0],
+              },
+              {
+                userId: CAPTAIN_B,
+                name: "example-captain-b",
+                rank: "captain",
+                shipChannel: ships[1],
+              },
+            ],
+            ships: ships.map((channel) => ({
+              name: channel.slice(1),
+              channel,
+            })),
+          });
+        case "/api/v1/initiatives":
+          return Response.json({ items: [{ id: INITIATIVE, fleetId: FLEET }] });
+        case "/api/v1/projects":
+          return Response.json({
+            items: [{ id: PROJECT, initiativeId: INITIATIVE }],
+          });
+        case "/api/v1/issues": {
+          const scoped = url.searchParams.get("projectIds") === PROJECT;
+          const activity = url.searchParams.has("activitySince");
+
+          return Response.json({
+            items:
+              fixture.issue && scoped && activity
+                ? [{ id: "example", updatedAt: recent, lastActivityAt: recent }]
+                : [],
+          });
+        }
+
+        case "/api/v1/decisions":
+          if (fixture.unavailable) {
+            return new Response(null, { status: 503 });
+          }
+
+          if (url.searchParams.get("cursor") === "next") {
+            return Response.json({
+              items: [
+                {
+                  projectId: PROJECT,
+                  recordedByUserId: CAPTAIN_A,
+                  updatedAt: fixture.decision ? recent : old,
+                },
+              ],
+            });
+          }
+
+          // Recent decisions outside this fleet are not activity for Starbase.
+          return Response.json({
+            items: [
+              {
+                projectId: OUTSIDE,
+                recordedByUserId: "other-agent",
+                updatedAt: recent,
+              },
+            ],
+            nextCursor: "next",
+          });
+        default:
+          throw new Error("Unexpected route");
+      }
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const ship = await IrcShip.create(registration, store, silent, {
+    env: { IRC_PASSWORD: "irc-pass" },
+    timing: { intervalMs: 2, burst: 20 },
+  });
+
+  const [rear] = ship.registrations;
+
+  if (!rear) {
+    throw new Error("Missing test rear admiral");
+  }
+
+  const prompts: { text: string; source?: PromptSourceContext["source"] }[] =
+    [];
+
+  const backend: AgentBackend = {
+    sessionID: "ses_admiral",
+    async createSession() {
+      return "ses_admiral";
+    },
+    async prompt(_session, text, _signal, _onText, _onInput, _files, context) {
+      prompts.push({
+        text,
+        ...(context && { source: context.source }),
+      });
+
+      return "Morning fleet summary\nExample progress and blockers.";
+    },
+    async close() {},
+  };
+
+  const gateway = new Gateway(
+    rear.settings,
+    rear.identity,
+    store,
+    backend,
+    rear.delivery,
+    silent,
+    undefined,
+    undefined,
+    rear.transport,
+  ).work(workers.signal);
+
+  ship.start(() => !workers.signal.aborted);
+
+  onTestFinished(async () => {
+    workers.abort();
+    await gateway;
+    await ship.close();
+    fake.stop();
+    store.close();
+    await removeDirectories();
+  });
+
+  await until(
+    () =>
+      [starbase, command, ...ships].every((channel) =>
+        rear.client.inChannel(channel),
+      ),
+    3000,
+    "fleet channels joined",
+  );
+
+  const start = (now: number) =>
+    startMorningSummary(
+      {
+        config: config.agentDispatch,
+        irc: config.irc,
+        ship: () => ship,
+        dataDirectory,
+        allowed: () => !workers.signal.aborted,
+        log: silent,
+        env: { DISPATCH_TOKEN: "synthetic-token" },
+        fetch: fetcher,
+      },
+      store,
+      () => now,
+    );
+
+  const run = (now: number) => {
+    const controller = new AbortController();
+    const running = start(now)?.run(controller.signal);
+
+    const stop = async () => {
+      controller.abort();
+      await running;
+    };
+
+    onTestFinished(stop);
+
+    return stop;
+  };
+
+  const posts = () =>
+    lineOf(fake.received("example-admiral"), "PRIVMSG").filter(
+      ({ params }) => params[0] === starbase,
+    );
+
+  return {
+    fake,
+    start,
+    run,
+    prompts,
+    requests,
+    posts,
+    post: (text: string) =>
+      until(
+        () => posts().some(({ params }) => params[1]?.includes(text)),
+        5000,
+        "summary posted in Starbase",
+      ),
+    job: (id: string) => store.queuedJob(rear.key, id),
+  };
+}
+
+test("a quiet morning posts directly, skips its own reports and deduplicates a restart", async () => {
+  const { fake, run, prompts, requests, post, posts, job } = await world();
+  fake.say(
+    { nick: "example-admiral", account: "example-admiral" },
+    starbase,
+    "Yesterday's summary",
+    { time: recent },
+  );
+  fake.say(
+    { nick: "example-captain-a", account: "example-captain-a" },
+    "#example-a",
+    "Old work",
+    { time: old },
+  );
+
+  const stop = run(at);
+  await post("no new activity in the last 24 hours");
+  await until(
+    () => job(eventId)?.status === "done",
+    3000,
+    "fixed reply settled",
+  );
+  await stop();
+
+  const count = requests.length;
+  const restarted = run(at + 60_000);
+  await delay(50);
+  await restarted();
+
+  expect(prompts).toEqual([]);
+  expect(requests).toHaveLength(count);
+  expect(
+    fake.historyRequests
+      .filter(([kind]) => kind === "LATEST")
+      .map((parts) => parts[1])
+      .toSorted(),
+  ).toEqual([starbase, command, ...ships].toSorted());
+  expect(posts()).toHaveLength(1);
+});
+
+for (const activity of ["irc", "issue", "decision"] as const) {
+  test(`recent ${activity} activity wakes the rear admiral once with fleet context`, async () => {
+    const { fake, run, prompts, post } = await world({
+      issue: activity === "issue",
+      decision: activity === "decision",
+    });
+
+    if (activity === "irc") {
+      // Only history contains this request. A history read must not admit it
+      // As a separate IRC turn when the original would ordinarily wake.
+      const start = fake.history.length;
+      fake.say(
+        { nick: "example-human", account: "example-human" },
+        "#not-joined",
+        "Review EXA-42 is blocked",
+        { time: recent },
+      );
+      const entry = fake.history[start];
+
+      if (!entry) {
+        throw new Error("Missing synthetic IRC history");
+      }
+
+      entry.target = "#example-b";
+      entry.line = entry.line.replace("#not-joined", "#example-b");
+    }
+
+    run(at);
+    await post("Example progress and blockers.");
+
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]?.source).toMatchObject({
+      transport: "fleet",
+      authority: "agent",
+      channel: starbase,
+      message: eventId,
+    });
+    expect(prompts[0]?.text).toContain("Check every ship");
+    expect(prompts[0]?.text).toContain("#example-a");
+    expect(prompts[0]?.text).toContain("#example-b");
+
+    if (activity === "irc") {
+      expect(prompts[0]?.text).toContain("Review EXA-42 is blocked");
+    }
+  });
+}
+
+test("unavailable evidence alone posts a fixed status and never wakes the rear admiral", async () => {
+  const { run, prompts, post } = await world({ unavailable: true });
+
+  run(at + 14 * 60_000);
+  await post("some activity sources were unavailable");
+  expect(prompts).toEqual([]);
+});
+
+test("opt-out is inert and an IANA timezone controls the 08:30 window", async () => {
+  const disabled = await world({ morningSummary: false });
+  expect(disabled.start(at)).toBeUndefined();
+  expect(disabled.requests).toEqual([]);
+
+  const lisbon = await world({ morningSummary: { timezone: "Europe/Lisbon" } });
+  const localDue = Date.parse(`${day}T07:30:00.000Z`);
+  const early = lisbon.run(localDue - 60_000);
+  await delay(20);
+  await early();
+
+  expect(lisbon.requests).toEqual([]);
+  lisbon.run(localDue);
+  await lisbon.post("no new activity");
+  expect(lisbon.prompts).toEqual([]);
+});

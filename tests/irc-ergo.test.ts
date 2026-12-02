@@ -491,6 +491,14 @@ test.skipIf(!available)(
     );
     expect(prompts).toEqual(["status?"]);
 
+    const history = await captain.client.recentChannelHistory(
+      "#galactica",
+      new Date(Date.now() - 60_000).toISOString(),
+      controller.signal,
+    );
+
+    expect(history.messages.some(isRequest)).toBe(true);
+
     const reply = jack.lines.filter(
       (m) => m.command === "PRIVMSG" && m.source?.startsWith("galactica!"),
     );

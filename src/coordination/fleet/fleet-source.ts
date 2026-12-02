@@ -35,3 +35,10 @@ export function fleetResultSource(job: {
     message: reference,
   };
 }
+
+/** Local gateway work has no wire message ID or human authority. */
+export function isMorningSummaryJob(job: { eventId?: string } | undefined) {
+  return /^stargate-morning-summary-\d{4}-\d{2}-\d{2}$/u.test(
+    job?.eventId ?? "",
+  );
+}

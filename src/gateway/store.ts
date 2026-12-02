@@ -116,7 +116,7 @@ export class Store {
     this.ircAdmission = new IrcAdmission(this.db, this, this.irc);
   }
 
-  public enqueue(input: Incoming): boolean {
+  public enqueue(input: Incoming, fixedReply?: string): boolean {
     if (
       this.db
         .query(
@@ -139,9 +139,12 @@ export class Store {
     return (
       this.db
         .query(`INSERT OR IGNORE INTO jobs
-      (eventId,botKey,conversation,channel,thread,ircRequestChannel,replyParent,user,text,input_files,deferDelivery,sender,gate,textMention,received,retry_at,fleet_context,notification_context,slack_reaction)
-      VALUES ($eventId,$botKey,$conversation,$channel,$thread,$ircRequestChannel,$replyParent,$user,$text,$files,$deferDelivery,$sender,$gate,$textMention,$received,$retryAt,$fleet,$notification,$slackReaction)`)
+      (eventId,botKey,conversation,channel,thread,ircRequestChannel,replyParent,user,text,input_files,deferDelivery,sender,gate,textMention,received,retry_at,fleet_context,notification_context,slack_reaction,status,response)
+      VALUES ($eventId,$botKey,$conversation,$channel,$thread,$ircRequestChannel,$replyParent,$user,$text,$files,$deferDelivery,$sender,$gate,$textMention,$received,$retryAt,$fleet,$notification,$slackReaction,$status,$response)`)
         .run({
+          $status: fixedReply === undefined ? "queued" : "responding",
+          $response:
+            fixedReply === undefined ? null : JSON.stringify([fixedReply]),
           $eventId: input.eventId,
           $botKey: input.botKey,
           $conversation: input.conversation,

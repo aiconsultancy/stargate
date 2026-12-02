@@ -480,6 +480,32 @@ function wireIrcGateway(
     gateway.answerQuestion(input, control);
 }
 
+function ircTransportStatus(
+  id: string,
+  ship: IrcShip,
+): () => NonNullable<Ready["transports"]> {
+  const seen = new Set<string>();
+
+  return () =>
+    ship.registrations.map((registration) => {
+      const key = `${id}:${registration.id}`;
+
+      if (registration.client.registered) {
+        seen.add(key);
+      }
+
+      return {
+        kind: "irc",
+        id: key,
+        state: registration.client.registered
+          ? "connected"
+          : seen.has(key)
+            ? "reconnecting"
+            : "connecting",
+      };
+    });
+}
+
 /**
  * Process ownership as one scope. Workers start only after every bot has
  * connected. Finalizers run in reverse order: one shared gate closes Slack
@@ -1269,26 +1295,7 @@ export function serve(
         connections.push(close);
         yield* Effect.addFinalizer(() => closeIntake(close));
         ship.start(() => open);
-        const seen = new Set<string>();
-        transportSources.push(() =>
-          ship.registrations.map((registration) => {
-            const id = `${irc.id}:${registration.id}`;
-
-            if (registration.client.registered) {
-              seen.add(id);
-            }
-
-            return {
-              kind: "irc",
-              id,
-              state: registration.client.registered
-                ? "connected"
-                : seen.has(id)
-                  ? "reconnecting"
-                  : "connecting",
-            };
-          }),
-        );
+        transportSources.push(ircTransportStatus(irc.id, ship));
         log.info({ irc: irc.id }, "IRC connecting");
       }
 
@@ -1299,6 +1306,7 @@ export function serve(
 
       workers.push(
         ...(yield* openFleetAutomation({
+          store,
           dispatch: {
             config: config.agentDispatch,
             irc: config.irc ?? [],

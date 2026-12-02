@@ -35,6 +35,7 @@ import {
 } from "../backends/quota/quota-watch";
 import { decodeSettings } from "./settings-errors";
 import {
+  type SubspaceAgentsConfig,
   absolutePath,
   agentDispatchConnections,
   checkAgentDispatchConnections,
@@ -45,10 +46,7 @@ import {
   dispatchTargetIssue,
   envName,
   incidentMonitoringFields,
-  normalisedPath,
   officerModelSchema,
-  reservedAuthenticatedRequestHeaders,
-  secureLocalOrHttpsURL,
   settingsCheck,
   settingsDefault,
   settingsPattern,
@@ -57,6 +55,7 @@ import {
   settingsStruct,
   settingsURL,
   settingsUUID,
+  subspaceAgentsSchema,
   teamsDesignReview,
 } from "./settings-schema";
 import { transcriptionSchema } from "../chat/transcription/config";
@@ -64,7 +63,11 @@ import { waitingSchema } from "./waiting";
 
 import { type BackendConfig, backendSchema } from "../backends/config";
 
-export { dispatchPrimaryApi } from "./settings-schema";
+export {
+  dispatchPrimaryApi,
+  type SubspaceAgentsConfig,
+  subspaceAgentsSchema,
+} from "./settings-schema";
 
 const userRule = Schema.Union([
   Schema.Literal("*"),
@@ -252,6 +255,31 @@ export const agentDispatchDefaults = {
   retryLadderSeconds: [3600, 10_800, 21_600, 43_200],
 } as const;
 
+const summaryTimezoneSchema = Schema.String.check(
+  settingsRefine(
+    (timezone) => {
+      try {
+        const resolved = new Intl.DateTimeFormat("en", {
+          timeZone: timezone,
+        }).resolvedOptions();
+
+        return Boolean(resolved.timeZone) && !/^[+-]/.test(timezone);
+      } catch {
+        return false;
+      }
+    },
+    { message: "Use an IANA timezone such as Europe/Lisbon" },
+  ),
+);
+
+const morningSummarySchema = Schema.Union([
+  Schema.Boolean,
+  settingsStruct({
+    channel: Schema.optional(ircChannel),
+    timezone: Schema.optional(summaryTimezoneSchema),
+  }),
+]);
+
 /** Outbound Subspace polling on the rear admiral's gateway. See docs/agent-dispatch.md. */
 export const agentDispatchSchema = settingsStruct({
   enabled: Schema.Boolean.pipe(settingsDefault(false)),
@@ -261,6 +289,7 @@ export const agentDispatchSchema = settingsStruct({
   ),
   ...agentDispatchConnections,
   readyOffers: Schema.optional(Schema.Boolean),
+  morningSummary: Schema.optional(morningSummarySchema),
   messaging: settingsStruct({
     /** IRC is the only messaging system today. */
     type: Schema.Literal("irc").pipe(settingsDefault("irc")),
@@ -339,132 +368,26 @@ export function agentDispatchTarget(
   return { registration, channel: joined };
 }
 
-const subspaceLine = (maximum: number) =>
-  Schema.Trim.check(Schema.isMinCodePoints(1))
-    .check(Schema.isMaxCodePoints(maximum))
-    .check(
-      settingsRefine((value) => !/\p{Cc}/u.test(value), {
-        message: "Use one line without control characters",
-      }),
-    );
+/** Recognise the installer metadata or the standard Starbase name. */
+export function morningSummaryChannel(
+  dispatch: AgentDispatchConfig,
+  target: Exclude<ReturnType<typeof agentDispatchTarget>, string>,
+) {
+  const options = dispatch.morningSummary;
 
-/** Headers the Subspace signing proxy and enrolment set or always drop. */
-const reservedSubspaceHeaders = new Set([
-  ...reservedAuthenticatedRequestHeaders,
-  "cookie",
-  "origin",
-  "x-subspace-agent",
-]);
+  const channel =
+    (typeof options === "object" ? options.channel : undefined) ??
+    target.registration.fleetChannels?.home ??
+    `#${dispatch.fleet}-starbase`;
 
-/** One officer whose Subspace API identity the gateway holds. */
-const subspaceOfficerSchema = settingsStruct({
-  /** The agent's name in the Subspace API; also its bundle's file name. */
-  name: Schema.String.check(settingsPattern(/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/)),
-  rank: Schema.Literals(["rearAdmiral", "captain"]),
-  /** A captain's ship; a rear admiral has none. */
-  ship: Schema.optional(subspaceLine(64)),
-  model: subspaceLine(100),
-  ircNick: Schema.optional(
-    Schema.String.check(settingsPattern(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/)),
-  ),
-  /** A registration whose gateway-launched (Claude) backend gets the bridge. */
-  registration: Schema.optional(
-    Schema.String.check(settingsPattern(/^[a-z0-9][a-z0-9_-]{0,63}$/)),
-  ),
-  /** Key and certificate; default `<stateDirectory>/<name>.pem`. */
-  bundlePath: Schema.optional(normalisedPath),
-  /** This officer's signing proxy; absent opens no endpoint for it. */
-  socketPath: Schema.optional(normalisedPath),
-}).check(
-  settingsCheck((officer, context) => {
-    if ((officer.rank === "captain") !== (officer.ship !== undefined)) {
-      context.addIssue({
-        code: "custom",
-        path: ["ship"],
-        message: "A captain needs a ship; a rear admiral has none",
-      });
-    }
-  }),
-);
-
-/**
- * Optional Subspace API agent identity (docs/subspace-agents.md): one key
- * per officer, enrolled with the API, and a signing proxy per officer.
- * Absent or `enabled: false` loads, opens and contacts nothing.
- */
-export const subspaceAgentsSchema = settingsStruct({
-  enabled: Schema.Literal(true),
-  api: settingsStruct({
-    /**
-     * The API's origin, with no path: its routes are `/api/v1/` and `/mcp`.
-     * HTTPS, or HTTP on loopback.
-     */
-    baseUrl: secureLocalOrHttpsURL.check(
-      settingsRefine((value) => new URL(value).pathname === "/", {
-        message: "Use the API's origin, with no path",
-      }),
-    ),
-    /**
-     * The API's public origin (its `AGENT_TOKEN_AUDIENCE`) for `aud`, when
-     * Stargate reaches it by another address; defaults to the origin of `baseUrl`.
-     */
-    audience: Schema.optional(
-      Schema.String.check(
-        settingsRefine(
-          (value) =>
-            URL.canParse(value) &&
-            /^https?:$/.test(new URL(value).protocol) &&
-            new URL(value).origin === value,
-          { message: "Use an origin: scheme, host and optional port only" },
-        ),
-      ),
-    ),
-    /** Extra headers for private access (for example a zero-trust service token). */
-    headersEnv: settingsRecord(
-      Schema.String.check(
-        settingsPattern(/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/),
-      ).check(
-        settingsRefine(
-          (name) => !reservedSubspaceHeaders.has(name.toLowerCase()),
-          { message: "Stargate sets or drops this header itself" },
-        ),
-      ),
-      envName,
-    ).pipe(settingsDefault({})),
-    /** Bound on each upstream request, in seconds. */
-    timeoutSeconds: dispatchSeconds(1, 300).pipe(settingsDefault(60)),
-  }),
-  /** The fleet's one-time enrolment token: a private file or a variable. */
-  enrolment: Schema.optional(
-    settingsStruct({
-      tokenFile: Schema.optional(normalisedPath),
-      tokenEnv: Schema.optional(envName),
-    }).check(
-      settingsCheck((enrolment, context) => {
-        if (
-          (enrolment.tokenFile === undefined) ===
-          (enrolment.tokenEnv === undefined)
-        ) {
-          context.addIssue({
-            code: "custom",
-            message: "Set exactly one of tokenFile or tokenEnv",
-          });
-        }
-      }),
-    ),
-  ),
-  /** Key type for new bundles; an existing bundle keeps its own. */
-  keyAlgorithm: Schema.Literals(["ed25519", "ecdsa-p256"]).pipe(
-    settingsDefault("ed25519"),
-  ),
-  /** Private (0700) directory for bundles and enrolment records. */
-  stateDirectory: Schema.optional(normalisedPath),
-  officers: Schema.mutable(Schema.Array(subspaceOfficerSchema))
-    .check(Schema.isMinLength(1))
-    .check(Schema.isMaxLength(64)),
-});
-
-export type SubspaceAgentsConfig = typeof subspaceAgentsSchema.Type;
+  return effectiveIrcConfig(target.registration).channels.find(
+    (name) =>
+      fold(name) === fold(channel) &&
+      fold(name) !== fold(target.channel) &&
+      (!target.registration.audit ||
+        fold(name) !== fold(target.registration.audit.channel)),
+  );
+}
 
 /**
  * The file name of an officer's Fleet API socket, in its socket directory.
@@ -771,6 +694,44 @@ const configFields = settingsStruct({
   subspaceAgents: Schema.optional(subspaceAgentsSection),
 });
 
+const checkDispatchConfiguration = settingsCheck<typeof configFields.Type>(
+  ({ agentDispatch, irc, subspaceAgents }, context) => {
+    // A disabled section is inert: it names nothing that must exist yet.
+    if (!agentDispatchActive(agentDispatch)) {
+      return;
+    }
+
+    const target = agentDispatchTarget(agentDispatch, irc);
+    const connection = dispatchPrimaryApi(agentDispatch);
+
+    const issue = dispatchTargetIssue(
+      target,
+      connection,
+      subspaceAgents?.officers ?? [],
+    );
+
+    if (issue) {
+      context.addIssue(issue);
+    }
+
+    const summary = agentDispatch.morningSummary;
+
+    if (
+      typeof target !== "string" &&
+      summary !== undefined &&
+      summary !== false &&
+      (!connection || !morningSummaryChannel(agentDispatch, target))
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["agentDispatch", "morningSummary"],
+        message:
+          "Morning summary requires the main API connection and a joined Starbase channel distinct from command and audit",
+      });
+    }
+  },
+);
+
 const configCheck = (liveNotificationPolicy = false) =>
   settingsCheck<typeof configFields.Type>(
     (
@@ -790,19 +751,6 @@ const configCheck = (liveNotificationPolicy = false) =>
       },
       context,
     ) => {
-      // A disabled section is inert: it names nothing that must exist yet.
-      if (agentDispatchActive(agentDispatch)) {
-        const issue = dispatchTargetIssue(
-          agentDispatchTarget(agentDispatch, irc),
-          dispatchPrimaryApi(agentDispatch),
-          subspaceAgents?.officers ?? [],
-        );
-
-        if (issue) {
-          context.addIssue(issue);
-        }
-      }
-
       checkIncidentMonitoring(incidentMonitoring, agentDispatch, context);
 
       if (subspaceAgents?.enabled) {
@@ -1052,6 +1000,7 @@ const usageGuardConfigCheck = settingsCheck<typeof configFields.Type>(
 );
 
 export const configSchema = configFields.check(
+  checkDispatchConfiguration,
   configCheck(),
   usageGuardConfigCheck,
 );
@@ -1059,6 +1008,7 @@ export const configSchema = configFields.check(
 /** Live access changes may revoke pending display work, never redirect it.
  * The reload planner still requires identical notification topology. */
 export const reloadConfigSchema = configFields.check(
+  checkDispatchConfiguration,
   configCheck(true),
   usageGuardConfigCheck,
 );

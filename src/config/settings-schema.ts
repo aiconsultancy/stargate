@@ -699,3 +699,130 @@ export const teamsDesignReview = {
     }
   },
 };
+
+const subspaceLine = (maximum: number) =>
+  Schema.Trim.check(Schema.isMinCodePoints(1))
+    .check(Schema.isMaxCodePoints(maximum))
+    .check(
+      settingsRefine((value) => !/\p{Cc}/u.test(value), {
+        message: "Use one line without control characters",
+      }),
+    );
+
+/** Headers the Subspace signing proxy and enrolment set or always drop. */
+const reservedSubspaceHeaders = new Set([
+  ...reservedAuthenticatedRequestHeaders,
+  "cookie",
+  "origin",
+  "x-subspace-agent",
+]);
+
+/** One officer whose Subspace API identity the gateway holds. */
+const subspaceOfficerSchema = settingsStruct({
+  /** The agent's name in the Subspace API; also its bundle's file name. */
+  name: Schema.String.check(settingsPattern(/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/)),
+  rank: Schema.Literals(["rearAdmiral", "captain"]),
+  /** A captain's ship; a rear admiral has none. */
+  ship: Schema.optional(subspaceLine(64)),
+  model: subspaceLine(100),
+  ircNick: Schema.optional(
+    Schema.String.check(settingsPattern(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/)),
+  ),
+  /** A registration whose gateway-launched (Claude) backend gets the bridge. */
+  registration: Schema.optional(
+    Schema.String.check(settingsPattern(/^[a-z0-9][a-z0-9_-]{0,63}$/)),
+  ),
+  /** Key and certificate; default `<stateDirectory>/<name>.pem`. */
+  bundlePath: Schema.optional(normalisedPath),
+  /** This officer's signing proxy; absent opens no endpoint for it. */
+  socketPath: Schema.optional(normalisedPath),
+}).check(
+  settingsCheck((officer, context) => {
+    if ((officer.rank === "captain") !== (officer.ship !== undefined)) {
+      context.addIssue({
+        code: "custom",
+        path: ["ship"],
+        message: "A captain needs a ship; a rear admiral has none",
+      });
+    }
+  }),
+);
+
+/**
+ * Optional Subspace API agent identity (docs/subspace-agents.md): one key
+ * per officer, enrolled with the API, and a signing proxy per officer.
+ * Absent or `enabled: false` loads, opens and contacts nothing.
+ */
+export const subspaceAgentsSchema = settingsStruct({
+  enabled: Schema.Literal(true),
+  api: settingsStruct({
+    /**
+     * The API's origin, with no path: its routes are `/api/v1/` and `/mcp`.
+     * HTTPS, or HTTP on loopback.
+     */
+    baseUrl: secureLocalOrHttpsURL.check(
+      settingsRefine((value) => new URL(value).pathname === "/", {
+        message: "Use the API's origin, with no path",
+      }),
+    ),
+    /**
+     * The API's public origin (its `AGENT_TOKEN_AUDIENCE`) for `aud`, when
+     * Stargate reaches it by another address; defaults to the origin of `baseUrl`.
+     */
+    audience: Schema.optional(
+      Schema.String.check(
+        settingsRefine(
+          (value) =>
+            URL.canParse(value) &&
+            /^https?:$/.test(new URL(value).protocol) &&
+            new URL(value).origin === value,
+          { message: "Use an origin: scheme, host and optional port only" },
+        ),
+      ),
+    ),
+    /** Extra headers for private access (for example a zero-trust service token). */
+    headersEnv: settingsRecord(
+      Schema.String.check(
+        settingsPattern(/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/),
+      ).check(
+        settingsRefine(
+          (name) => !reservedSubspaceHeaders.has(name.toLowerCase()),
+          { message: "Stargate sets or drops this header itself" },
+        ),
+      ),
+      envName,
+    ).pipe(settingsDefault({})),
+    /** Bound on each upstream request, in seconds. */
+    timeoutSeconds: dispatchSeconds(1, 300).pipe(settingsDefault(60)),
+  }),
+  /** The fleet's one-time enrolment token: a private file or a variable. */
+  enrolment: Schema.optional(
+    settingsStruct({
+      tokenFile: Schema.optional(normalisedPath),
+      tokenEnv: Schema.optional(envName),
+    }).check(
+      settingsCheck((enrolment, context) => {
+        if (
+          (enrolment.tokenFile === undefined) ===
+          (enrolment.tokenEnv === undefined)
+        ) {
+          context.addIssue({
+            code: "custom",
+            message: "Set exactly one of tokenFile or tokenEnv",
+          });
+        }
+      }),
+    ),
+  ),
+  /** Key type for new bundles; an existing bundle keeps its own. */
+  keyAlgorithm: Schema.Literals(["ed25519", "ecdsa-p256"]).pipe(
+    settingsDefault("ed25519"),
+  ),
+  /** Private (0700) directory for bundles and enrolment records. */
+  stateDirectory: Schema.optional(normalisedPath),
+  officers: Schema.mutable(Schema.Array(subspaceOfficerSchema))
+    .check(Schema.isMinLength(1))
+    .check(Schema.isMaxLength(64)),
+});
+
+export type SubspaceAgentsConfig = typeof subspaceAgentsSchema.Type;
