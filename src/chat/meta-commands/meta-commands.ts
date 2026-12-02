@@ -153,6 +153,8 @@ function unsafeMetadata(raw: unknown, depth = 0): boolean {
 }
 
 export interface MetaOptions {
+  /** The gateway passes this receipt sink to Slack decision questions. */
+  auditDecision?: (reference: string, outcome: "accepted" | "rejected") => void;
   listMutes?: () => MutePage | Promise<MutePage>;
   health?: (section?: string) => Promise<string>;
   now?: () => number;

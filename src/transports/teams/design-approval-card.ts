@@ -241,12 +241,14 @@ export class DesignCardUpdates {
       return;
     }
 
-    this.db
+    const result = this.db
       .query(`INSERT INTO design_review_card_updates
       (conversation,decisionId,decisionVersion,outcome,sentAt) VALUES(?,?,?,?,?)
       ON CONFLICT(conversation,decisionId,decisionVersion) DO UPDATE
       SET outcome=excluded.outcome,sentAt=excluded.sentAt WHERE outcome IS NULL AND editFinished=0`)
       .run(...key, option, now);
+
+    return result.changes ? option : undefined;
   }
 
   public async flush(

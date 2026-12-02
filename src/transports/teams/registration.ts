@@ -194,7 +194,14 @@ export class TeamsRegistration {
     private readonly store: Store,
     private readonly backend: AgentBackend,
     private readonly log: (message: string) => void,
-    io: { connector?: TeamsConnector; documents?: TeamsDocuments } = {},
+    io: {
+      connector?: TeamsConnector;
+      documents?: TeamsDocuments;
+      auditDecision?: (
+        reference: string,
+        outcome: "approved" | "changes requested",
+      ) => void;
+    } = {},
   ) {
     this.documents = io.documents ?? new TeamsDocuments(config);
     this.key = JSON.stringify([
@@ -211,6 +218,7 @@ export class TeamsRegistration {
       this.designReviews = new TeamsDesignReviews(this.db, {
         ...config.designReviews,
         tenant: config.tenantId,
+        auditDecision: io.auditDecision,
       });
     }
 

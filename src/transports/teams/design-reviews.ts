@@ -86,6 +86,9 @@ type Options = {
   relaySocket: string;
   approvalCards?: boolean | undefined;
   previewHost?: string | undefined;
+  auditDecision?:
+    | ((reference: string, outcome: "approved" | "changes requested") => void)
+    | undefined;
 };
 
 type Send = SendDesignActivity;
@@ -1054,22 +1057,37 @@ export class TeamsDesignReviews {
         payload,
       );
 
-      if (
-        response.ok ||
-        response.status === 409 ||
-        (response.status < 500 && response.status !== 429)
-      ) {
-        this.db.transaction(() => {
-          if (response.ok) {
-            this.cardUpdates.record(key, payload.optionId, this.clock());
-          }
+      if (response.status >= 500 || response.status === 429) {
+        return "failed";
+      }
 
-          this.db
-            .query(
-              `UPDATE design_review_replies SET complete=1,payload='' WHERE conversation=? AND message=?`,
-            )
-            .run(conversation, reply.message);
-        })();
+      const outcome = this.db.transaction(() => {
+        this.db
+          .query(
+            `UPDATE design_review_replies SET complete=1,payload='' WHERE conversation=? AND message=?`,
+          )
+          .run(conversation, reply.message);
+
+        return response.ok
+          ? this.cardUpdates.record(key, payload.optionId, this.clock())
+          : undefined;
+      })();
+
+      if (outcome && this.options.auditDecision) {
+        const prompt = this.db
+          .query<
+            { identifier: string },
+            [string, string, number]
+          >(`SELECT identifier
+            FROM design_review_prompts WHERE conversation=? AND decisionId=? AND decisionVersion=?`)
+          .get(...key);
+
+        if (prompt) {
+          this.options.auditDecision(
+            prompt.identifier,
+            outcome === "approve-design" ? "approved" : "changes requested",
+          );
+        }
       }
 
       return response.ok

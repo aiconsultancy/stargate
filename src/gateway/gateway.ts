@@ -375,7 +375,10 @@ export class Gateway {
               ),
             this.key,
             identity,
-            (job) => this.allowed(job),
+            {
+              allowed: (job) => this.allowed(job),
+              auditDecision: metaOptions?.auditDecision,
+            },
           )
         : undefined;
 

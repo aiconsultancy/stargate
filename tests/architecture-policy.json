@@ -1197,6 +1197,7 @@
       "files": [
         "src/cli.ts",
         "src/config-reload.ts",
+        "src/app/decision-audit.ts",
         "src/app/irc-reload.ts",
         "src/app/incident-monitoring.ts",
         "src/app/morning-summary.ts",
