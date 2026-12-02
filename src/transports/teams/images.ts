@@ -314,12 +314,7 @@ export async function inlineScreenshot(
 
     dimensions(info.width, info.height, MAX_SOURCE_EDGE);
 
-    const edges =
-      cardByteBudget !== undefined && maxBytes < MAX_CARD_PREVIEW_BYTES
-        ? [1024, 768, 512, 384, 256, 192, 128, 96, 64]
-        : [1024, 768, 512, 384, 256];
-
-    for (const edge of edges) {
+    const encode = async (edge: number) => {
       signal.throwIfAborted();
 
       const resized = source.resize(edge, edge, {
@@ -327,7 +322,7 @@ export async function inlineScreenshot(
         withoutEnlargement: true,
       });
 
-      const preview = await (
+      const output = await (
         file.mime === "image/jpeg"
           ? resized.jpeg({ quality: 74 })
           : resized.png()
@@ -335,8 +330,43 @@ export async function inlineScreenshot(
 
       signal.throwIfAborted();
 
-      if (preview.byteLength <= maxBytes) {
-        return inspectScreenshot(Buffer.from(preview));
+      return output;
+    };
+
+    if (cardByteBudget === undefined) {
+      let low = 1;
+
+      let high = Math.min(
+        MAX_IMAGE_DIMENSION,
+        Math.max(info.width, info.height),
+      );
+
+      let edge = high;
+      let best: Uint8Array | undefined;
+
+      while (low <= high) {
+        const candidate = await encode(edge);
+
+        if (candidate.byteLength <= maxBytes) {
+          best = candidate;
+          low = edge + 1;
+        } else {
+          high = edge - 1;
+        }
+
+        edge = Math.floor((low + high) / 2);
+      }
+
+      if (best) {
+        return inspectScreenshot(Buffer.from(best));
+      }
+    } else {
+      for (const edge of [1024, 768, 512, 384, 256, 192, 128, 96, 64]) {
+        const candidate = await encode(edge);
+
+        if (candidate.byteLength <= maxBytes) {
+          return inspectScreenshot(Buffer.from(candidate));
+        }
       }
     }
 

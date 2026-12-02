@@ -186,6 +186,23 @@ bun --config=/dev/null --no-env-file --no-install scripts/markdown-preview.ts \
 Use `--chromium` when the installation selects a specific reviewed executable.
 Prepare the resulting PNG from staging to get its publication marker.
 
+### Sharing an original image with a Teams preview
+
+Use `stargate_serve_image` with a preview `name` and a `fileName` directly in
+the officer's preview staging directory. The tool returns a seven-day URL
+for an HTML viewer. The original bytes are available from the viewer.
+PNG, JPEG, GIF and WebP are supported. The viewer and image share the 10 MiB
+bundle limit. Use it only when the intended recipients can access the private
+preview origin. Existing profiles that only grant `stargate_serve_publish` can
+pass the same `name` and `fileName` to that tool. Grant `stargate_serve_image`
+in the officer profile to use the dedicated tool.
+
+When `prepare_file` has `--preview-socket` set to the officer's private preview
+publisher socket, pass `viewerName` with an issue image, chat upload or staged
+image. Put `viewerUrl` in the reply as a link and include the returned file
+marker in the same reply. Teams renders the inline preview within its platform
+limits. The page served by Stargate keeps the original resolution and encoding.
+
 ### Live mockup previews
 
 The optional `stargate_serve` officer MCP server publishes static sites. The
