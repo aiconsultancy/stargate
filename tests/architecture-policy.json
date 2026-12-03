@@ -1629,6 +1629,7 @@
         "src/dispatch/irc.ts",
         "src/dispatch/ledger.ts",
         "src/dispatch/protocol.ts",
+        "src/coordination/fleet/dispatch/reply-dispatch.ts",
         "src/dispatch/routes.ts",
         "src/dispatch/start.ts",
         "src/fleet-irc.ts",

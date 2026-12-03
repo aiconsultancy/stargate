@@ -21,6 +21,7 @@ import {
 } from "./irc";
 import { DispatchLedger } from "./ledger";
 import type { AssignmentMode } from "./polling";
+import { ReplyDispatch } from "./reply-dispatch";
 
 /** What the gateway runtime supplies to agent dispatch. */
 export type AgentDispatchHost = {
@@ -148,6 +149,17 @@ export function startAgentDispatch(
     };
   }
 
+  const replyDispatch =
+    assignmentRequests && requestConfig?.commentReplyWake
+      ? new ReplyDispatch(
+          join(host.dataDirectory, "agent-dispatch-replies.sqlite"),
+          api,
+          assignmentRequests,
+          (a, b) => client.fold(a) === client.fold(b),
+          log,
+        )
+      : undefined;
+
   const dispatcher = new AgentDispatcher({
     settings: {
       fleet: dispatch.fleet,
@@ -167,6 +179,7 @@ export function startAgentDispatch(
     api,
     ...(decisionApi && api !== decisionApi && { decisionApi }),
     assignmentMode,
+    ...(replyDispatch && { replyDispatch }),
     messenger,
     ledger,
     log,
@@ -213,6 +226,7 @@ export function startAgentDispatch(
         ship.dispatchListener = undefined;
       }
 
+      replyDispatch?.close();
       ledger.close();
     },
   };

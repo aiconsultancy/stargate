@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -755,3 +755,61 @@ for (const variant of ["field missing", "filter refused"] as const) {
     ).toHaveLength(1);
   });
 }
+
+test("comment dispatch reads only the audit page of human replies", async () => {
+  const comment = "00000000-0000-4000-8000-000000000001";
+  const issue = "00000000-0000-4000-8000-000000000002";
+  const parent = "00000000-0000-4000-8000-000000000003";
+  const occurredAt = "2026-07-14T07:30:00.000Z";
+  const at = Date.parse(occurredAt);
+
+  const row = {
+    occurredAt,
+    action: "issueCommentAdded",
+    actorType: "human",
+    entityType: "IssueComment",
+    entityId: comment,
+    changes: { imported: false, issueId: issue, parentCommentId: parent },
+  };
+
+  const requested: URL[] = [];
+
+  const fetcher = Object.assign(
+    mock(async (url: string | URL | Request) => {
+      requested.push(new URL(String(url)));
+
+      return Response.json({
+        items: [
+          row,
+          { ...row, actorType: "agent" },
+          { ...row, changes: { ...row.changes, parentCommentId: null } },
+          { ...row, changes: { ...row.changes, imported: true } },
+        ],
+        nextCursor: "page-three",
+      });
+    }),
+    { preconnect: fetch.preconnect },
+  );
+
+  const api = new SubspaceApi({
+    baseUrl: "https://subspace.example.test/api/",
+    tokenEnv: "T",
+    headersEnv: {},
+    env: { T: TOKEN },
+    fetch: fetcher,
+  });
+
+  expect(await api.commentReplies(at, at, "page-two", signal)).toEqual({
+    items: [{ comment, issue, at }],
+    next: "page-three",
+  });
+  expect(requested[0]?.pathname).toBe("/api/v1/audit");
+  expect(Object.fromEntries(requested[0]?.searchParams ?? [])).toEqual({
+    limit: "20",
+    entityType: "IssueComment",
+    action: "issueCommentAdded",
+    from: occurredAt,
+    to: occurredAt,
+    cursor: "page-two",
+  });
+});

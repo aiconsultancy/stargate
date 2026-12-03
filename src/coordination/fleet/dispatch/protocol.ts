@@ -11,7 +11,11 @@ import { randomBytes } from "node:crypto";
 export const dispatchTag = "+stargate/dispatch";
 
 /** The dispatch markers that wake a captain. */
-export type DispatchRequestKind = "assigned" | "assignment" | "offer";
+export type DispatchRequestKind =
+  | "assigned"
+  | "assignment"
+  | "offer"
+  | "comment-reply";
 
 /** A captain's answer, sent through the Stargate answer tool. */
 export type DispatchAnswer = "accept" | "decline";
@@ -27,10 +31,12 @@ export type DispatchOutcome =
 export type DispatchMarker =
   | { kind: "assigned" | "assignment" | "gave-up"; issue: string }
   | { kind: "offer"; offerID: string; issue: string }
+  | { kind: "comment-reply"; issue: string; comment: string }
   | { kind: DispatchAnswer; offerID: string }
   | { kind: DispatchOutcome; offerID: string };
 
 const offerPattern = /^offer-[a-f0-9]{16}$/;
+export const commentIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const issuePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$/;
 
 const outcomes: ReadonlySet<string> = new Set([
@@ -60,6 +66,10 @@ export function formatDispatchMarker(marker: DispatchMarker): string {
     return `offer,${marker.offerID},${marker.issue}`;
   }
 
+  if (marker.kind === "comment-reply") {
+    return `comment-reply,${marker.issue},${marker.comment}`;
+  }
+
   return "issue" in marker
     ? `${marker.kind},${marker.issue}`
     : `${marker.kind},${marker.offerID}`;
@@ -84,6 +94,14 @@ export function parseDispatchMarker(
       offerPattern.test(argument) &&
       issuePattern.test(issue)
       ? { kind, offerID: argument, issue }
+      : undefined;
+  }
+
+  if (kind === "comment-reply") {
+    return issue !== undefined &&
+      issuePattern.test(argument) &&
+      commentIdPattern.test(issue)
+      ? { kind, issue: argument, comment: issue }
       : undefined;
   }
 

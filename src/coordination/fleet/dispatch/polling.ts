@@ -14,6 +14,7 @@ import type {
   IssueLabel,
   WithdrawReason,
 } from "./protocol";
+import type { ReplyDispatch } from "./reply-dispatch";
 
 export type { CaptainRef } from "./protocol";
 
@@ -111,6 +112,7 @@ export type AgentDispatcherOptions = {
   messenger: DispatchMessenger;
   ledger: DispatchLedger;
   assignmentMode: AssignmentMode;
+  replyDispatch?: ReplyDispatch;
   /** Injectable clock (ms since the epoch). */
   now?: () => number;
   /**
@@ -330,6 +332,24 @@ export class DispatchPolling {
         "Agent dispatch could not read assignments",
         error,
       );
+    }
+
+    if (this.options.replyDispatch) {
+      try {
+        await this.options.replyDispatch.poll(
+          this.roster.captains,
+          this.now(),
+          signal,
+        );
+        this.cleared("comment-replies");
+      } catch (error) {
+        signal.throwIfAborted();
+        this.apiFailed(
+          "comment-replies",
+          "Agent dispatch could not read comment replies",
+          error,
+        );
+      }
     }
 
     if (this.offersEnabled) {

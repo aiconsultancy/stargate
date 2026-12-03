@@ -32,6 +32,16 @@ export const dispatchRoutes = {
 
     return `${prefix}/issues?${query}`;
   },
+  commentReplies: (from: string, to: string, cursor?: string) => {
+    const query = new URLSearchParams(page(cursor, 20));
+
+    query.set("entityType", "IssueComment");
+    query.set("action", "issueCommentAdded");
+    query.set("from", from);
+    query.set("to", to);
+
+    return `${prefix}/audit?${query}`;
+  },
   decisions: (cursor?: string) => `${prefix}/decisions?${page(cursor)}`,
   /** Behaviour 1: issues assigned to these agents, changed since a time. */
   assignedIssues: (

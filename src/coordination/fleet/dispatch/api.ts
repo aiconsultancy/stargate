@@ -1,5 +1,6 @@
 import { Result, Schema } from "effect";
 import { checkServiceSocket } from "../../../lib/unix-socket";
+import { commentIdPattern } from "./protocol";
 import { commentBody, dispatchRoutes, issueEdit } from "./routes";
 
 /** A PATCH body built by `issueEdit`. */
@@ -49,6 +50,8 @@ export type DispatchIdentity = {
   agentRank: string | null;
   fleetId: string | null;
 };
+
+export type CommentReply = { comment: string; issue: string; at: number };
 
 /**
  * One poll's stretch of an issue listing: at most a page budget, so no
@@ -178,6 +181,19 @@ export class DecisionRelayError extends DispatchApiError {
 }
 
 const nullableString = Schema.optional(Schema.NullOr(Schema.String));
+
+const commentAuditSchema = Schema.Struct({
+  occurredAt: Schema.String,
+  action: Schema.String,
+  actorType: Schema.String,
+  entityType: Schema.String,
+  entityId: nullableString,
+  changes: Schema.Struct({
+    issueId: nullableString,
+    parentCommentId: nullableString,
+    imported: Schema.optional(Schema.Boolean),
+  }),
+});
 
 const issueSchema = Schema.Struct({
   id: Schema.String,
@@ -884,6 +900,47 @@ export class SubspaceApi implements DispatchApi {
         "The API refused the decision delivery receipt",
       );
     }
+  }
+
+  public async commentReplies(
+    from: number,
+    to: number,
+    cursor: string | undefined,
+    signal: AbortSignal,
+  ): Promise<ListingPart<CommentReply>> {
+    const route = (next?: string) =>
+      dispatchRoutes.commentReplies(
+        new Date(from).toISOString(),
+        new Date(to).toISOString(),
+        next,
+      );
+
+    const part = await this.walk(route, cursor, 1, signal);
+    const items: CommentReply[] = [];
+
+    for (const value of part.items) {
+      const row = decode(commentAuditSchema, value, "comment audit");
+      const changes = row.changes;
+      const at = Date.parse(row.occurredAt);
+
+      if (
+        row.action === "issueCommentAdded" &&
+        row.actorType === "human" &&
+        row.entityType === "IssueComment" &&
+        row.entityId &&
+        commentIdPattern.test(row.entityId) &&
+        changes.issueId &&
+        commentIdPattern.test(changes.issueId) &&
+        changes.parentCommentId &&
+        commentIdPattern.test(changes.parentCommentId) &&
+        changes.imported === false &&
+        Number.isFinite(at)
+      ) {
+        items.push({ comment: row.entityId, issue: changes.issueId, at });
+      }
+    }
+
+    return { items, next: part.next };
   }
 
   public async issue(reference: string, signal: AbortSignal) {

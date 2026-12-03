@@ -316,6 +316,7 @@ export const agentDispatchSchema = settingsStruct({
           settingsDefault(14_400),
         ),
         shipChannels: settingsRecord(ircAccount, ircChannel),
+        commentReplyWake: Schema.optional(Schema.Boolean),
       }),
     ),
   ),
@@ -356,6 +357,14 @@ export function agentDispatchTarget(
 
   if (registration.fleetPolicy?.role !== "rear_admiral") {
     return "Agent dispatch runs only on a rear admiral's IRC registration (fleetPolicy.role rear_admiral)";
+  }
+
+  if (
+    dispatch.enabled &&
+    dispatch.assignmentRequests?.commentReplyWake &&
+    !registration.audit
+  ) {
+    return "Agent dispatch comment replies require the rear admiral's IRC audit channel";
   }
 
   const channel =

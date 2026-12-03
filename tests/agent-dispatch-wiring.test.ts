@@ -236,6 +236,26 @@ test("configuration: enabled dispatch needs the rear admiral's own IRC registrat
   );
 });
 
+test("configuration: reply dispatch requires an IRC audit channel", () => {
+  const agentDispatch = {
+    ...dispatchRaw,
+    assignmentRequests: {
+      shipChannels: { "example-captain-a": "#example-captain-a" },
+      commentReplyWake: true,
+    },
+  };
+
+  expect(refusal({ irc: [admiralIrc()], agentDispatch })).toContain(
+    "comment replies require the rear admiral's IRC audit channel",
+  );
+  expect(
+    refusal({
+      irc: [{ ...admiralIrc(), audit: { channel: "#fleet-audit" } }],
+      agentDispatch,
+    }),
+  ).toBe("accepted");
+});
+
 test("configuration: Stargate's own headers cannot be set from headersEnv, and ranges are bounded", () => {
   const decode = (patch: Record<string, unknown>) =>
     Result.isSuccess(
@@ -1116,6 +1136,38 @@ test("a ship assignment opens one turn and posts a link to Fleet Audit", async (
     "unconfirmed assignment was admitted",
   );
   expect(auditLines()).toHaveLength(1);
+
+  fake.holdMessageConfirmation.delete(`rear-admiral ${home}`);
+  const comment = "00000000-0000-4000-8000-000000000001";
+  let reservations = 0;
+
+  const reserve = () => {
+    reservations += 1;
+  };
+
+  expect(
+    await requests.wakeForReply(target, "EX-4", comment, reserve, signal),
+  ).toBe(true);
+  expect(reservations).toBe(1);
+
+  await until(
+    () => auditLines().length === 2,
+    5000,
+    "comment delivery was audited",
+  );
+  const replyReceipt = auditLines()[1];
+  const replyPrefix = `[dispatch] Subspace reply ${comment} on EX-4 delivered to ${target.account}. subspace-irc:thread/${encodeURIComponent(home)}/`;
+
+  expect(replyReceipt?.params[1]).toStartWith(replyPrefix);
+  expect(replyReceipt?.tags.has(dispatchTag)).toBe(false);
+
+  const replyID = replyReceipt?.params[1]?.slice(replyPrefix.length);
+
+  await until(
+    () => store.jobByEvent(captain.key, `${home}:${replyID}`) !== null,
+    5000,
+    "the comment receipt names the captain's turn",
+  );
 }, 15_000);
 
 test("rear admiral intake: an answer reaches the dispatcher only past the registration's account and channel rules", async () => {

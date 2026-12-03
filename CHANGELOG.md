@@ -9,6 +9,8 @@
 - New flag: `agentDispatch.morningSummary` schedules a short Starbase briefing
   at 08:30 in the gateway's local timezone. The default is on when the rear
   admiral has the dispatch API connection and a Starbase channel.
+- New flag: `agentDispatch.assignmentRequests.commentReplyWake` wakes the
+  assigned captain when a human replies to an issue comment. The default is off.
 - Default changes: none.
 - Enabled by default: `agentDispatch.morningSummary` on eligible rear admirals.
 
