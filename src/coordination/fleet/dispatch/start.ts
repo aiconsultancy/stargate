@@ -165,6 +165,9 @@ export function startAgentDispatch(
           account: primary.account,
         }),
     });
+    primary.assignmentEscalation.channel = target.channel;
+    primary.assignmentEscalation.active = (cycle) =>
+      ledger.activeAssignmentEscalation(cycle);
     assignmentMode = { kind: "requests", work };
   }
 
@@ -270,6 +273,8 @@ export function startAgentDispatch(
     log,
     run: (signal) => dispatcher.run(signal),
     close() {
+      delete primary.assignmentEscalation.active;
+
       if (ship.dispatchListener === listener) {
         ship.dispatchListener = undefined;
       }

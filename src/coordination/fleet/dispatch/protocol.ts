@@ -162,15 +162,19 @@ function assignedAsk(issue: string) {
 
 export function assignmentControl(
   text: string,
-): { issue: string; blocker: string | null } | null {
+): { issue: string; blocker: string | null; cycle?: string } | null {
   const line = text.split("\n", 1)[0]?.trim() ?? "";
   const blocked = /^Blocked +([^ :]+): +(.+)$/iu.exec(line);
-  const resume = /^Resume +([^ ]+)$/iu.exec(line);
+  const resume = /^Resume +([^ ]+)(?: +([a-f0-9-]{36}))?$/iu.exec(line);
   const issue = blocked?.[1] ?? resume?.[1];
   const blocker = blocked?.[2] ? chatTitle(blocked[2], 400) : null;
 
   if (issue && isMarkerIssue(issue) && (!blocked || blocker)) {
-    return { issue: issue.toUpperCase(), blocker };
+    return {
+      issue: issue.toUpperCase(),
+      blocker,
+      ...(resume?.[2] && { cycle: resume[2] }),
+    };
   }
 
   return null;

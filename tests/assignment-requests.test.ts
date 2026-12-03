@@ -421,6 +421,10 @@ test("only the assignee can report a blocker, and resume enables a fresh request
       },
       async comment(_issue, text) {
         comments.push(text);
+        throw new Error("Comment response lost after recording");
+      },
+      async hasComment(_issue, receipt) {
+        return comments.some((text) => text.endsWith(receipt));
       },
     },
     requests: {

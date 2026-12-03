@@ -75,6 +75,7 @@ type QueuedAssignmentControl = {
   account: string;
   blocker: string | null;
   receipt: string;
+  cycle: string | null;
 };
 
 export type AssignmentRequestState = {
@@ -124,7 +125,7 @@ export class DispatchLedger {
       CREATE INDEX IF NOT EXISTS dispatch_notified_captain ON dispatch_notified(assignee, sent, at);
       CREATE TABLE IF NOT EXISTS dispatch_assignment_controls (
         issue TEXT NOT NULL, account TEXT NOT NULL, blocker TEXT,
-        receipt TEXT NOT NULL, PRIMARY KEY (issue, account)
+        receipt TEXT NOT NULL, cycle TEXT, PRIMARY KEY (issue, account)
       );
       CREATE TABLE IF NOT EXISTS dispatch_assignment_requests (
         issue TEXT PRIMARY KEY, assignee TEXT NOT NULL, cycle TEXT NOT NULL,
@@ -300,8 +301,14 @@ export class DispatchLedger {
 
   public queueAssignmentControl(control: QueuedAssignmentControl) {
     this.db.run(
-      "INSERT OR REPLACE INTO dispatch_assignment_controls (issue,account,blocker,receipt) VALUES (?,?,?,?)",
-      [control.issue, control.account, control.blocker, control.receipt],
+      "INSERT OR REPLACE INTO dispatch_assignment_controls (issue,account,blocker,receipt,cycle) VALUES (?,?,?,?,?)",
+      [
+        control.issue,
+        control.account,
+        control.blocker,
+        control.receipt,
+        control.cycle,
+      ],
     );
   }
 
@@ -356,6 +363,31 @@ export class DispatchLedger {
         state.escalated,
       ],
     );
+  }
+
+  public activeAssignmentEscalation(cycle: string) {
+    return (
+      this.db
+        .query(
+          "SELECT 1 FROM dispatch_assignment_requests WHERE cycle=? AND blocker IS NOT NULL",
+        )
+        .get(cycle) !== null
+    );
+  }
+
+  public recordAssignmentAttempt(
+    state: AssignmentRequestState,
+    identifier: string,
+    at: number,
+  ) {
+    this.db.transaction(() => {
+      this.saveAssignmentRequest({
+        ...state,
+        attempts: state.attempts + 1,
+        lastAt: at,
+      });
+      this.recordAssignmentRequest(state.issue, state.assignee, identifier, at);
+    })();
   }
 
   public forgetFinishedAssignments(

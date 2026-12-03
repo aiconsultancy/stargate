@@ -1036,6 +1036,23 @@ export class SubspaceApi implements DispatchApi {
     return this.edit(reference, issueEdit.clearReady(version), signal);
   }
 
+  public async hasComment(
+    reference: string,
+    receipt: string,
+    signal: AbortSignal,
+  ) {
+    const comments = await this.pages(
+      (cursor) => dispatchRoutes.commentListing(reference, cursor),
+      signal,
+    );
+
+    const commentSchema = Schema.Struct({ body: Schema.String });
+
+    return comments.some((value) =>
+      decode(commentSchema, value, "issue comment").body.endsWith(receipt),
+    );
+  }
+
   /** A 2xx is a recorded comment; its body is not needed. */
   public async comment(reference: string, body: string, signal: AbortSignal) {
     const { status } = await this.request(

@@ -11,7 +11,7 @@
     "src/runtime.ts"
   ],
   "sourceFiles": 395,
-  "sourceEdges": 1619,
+  "sourceEdges": 1622,
   "rootFiles": ["src/config.ts", "src/main.ts"],
   "largestCycle": 0,
   "cycleComponents": [],

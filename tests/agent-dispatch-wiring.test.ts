@@ -29,7 +29,10 @@ import {
   dispatchTag,
   parseDispatchMarker,
 } from "../src/coordination/fleet/dispatch/protocol";
-import { startAgentDispatch } from "../src/coordination/fleet/dispatch/start";
+import {
+  type AgentDispatchHost,
+  startAgentDispatch,
+} from "../src/coordination/fleet/dispatch/start";
 import { fleetRequest } from "../src/coordination/fleet/client";
 import {
   FleetControl,
@@ -42,7 +45,10 @@ import { formatMessage, parseMessage } from "../src/transports/irc/protocol";
 import { ircResultJobAllowed } from "../src/transports/irc/routing";
 import { IrcShip } from "../src/transports/irc/ship";
 import { serve } from "../src/app/runtime";
-import { startIncidentMonitoring } from "../src/app/incident-monitoring";
+import {
+  queueAssignmentEscalation,
+  startIncidentMonitoring,
+} from "../src/app/incident-monitoring";
 import { decodeSettings } from "../src/config/settings-errors";
 import { checkCredentials } from "../src/app/setup";
 import { openStore } from "../src/app/open-store";
@@ -2251,23 +2257,28 @@ test("assigned-work controls are limited to the captain's ship and the admiral c
 
   expect(config.assignmentRequests?.reminderSeconds).toBe(86_400);
 
-  const runtime = startAgentDispatch(
-    {
-      config: { ...config, pollIntervalSeconds: 0.06 },
-      irc: [irc],
-      ship: () => ship,
-      dataDirectory: directory,
-      allowed: () => true,
-      log: silent,
-      fetch: http.fetch,
-      env: { DISPATCH_TOKEN: TOKEN, DISPATCH_ACCESS: ACCESS },
-    },
-    ({ identifier }) => {
-      escalated.push(identifier);
+  const host: AgentDispatchHost = {
+    config: { ...config, pollIntervalSeconds: 0.06 },
+    irc: [irc],
+    ship: () => ship,
+    dataDirectory: directory,
+    allowed: () => true,
+    log: silent,
+    fetch: http.fetch,
+    env: { DISPATCH_TOKEN: TOKEN, DISPATCH_ACCESS: ACCESS },
+  };
 
-      return true;
-    },
-  );
+  const enqueue = queueAssignmentEscalation(host, store);
+
+  const runtime = startAgentDispatch(host, (input) => {
+    const queued = enqueue(input);
+
+    if (queued) {
+      escalated.push(`stargate-assignment-escalation-${input.cycle}`);
+    }
+
+    return queued;
+  });
 
   if (!runtime) {
     throw new Error("missing dispatcher");
@@ -2308,12 +2319,28 @@ test("assigned-work controls are limited to the captain's ship and the admiral c
       { issue: "EX-1", body: expect.stringContaining("Waiting for approval.") },
     ]);
 
-    await admiral.client.privmsg(command, "Resume EX-1", {}, () => true);
+    const eventId = escalated[0] ?? "";
+    const job = store.jobByEvent(admiral.key, eventId);
+    expect(job?.status).toBe("queued");
+    expect(job?.text).toContain("Review the stalled assignment for EX-1");
+    expect(
+      admiral.transport.allowed(admiral.account, command, job ?? undefined),
+    ).toBe(true);
+    const cycle = ledger.assignmentRequest("EX-1", CAPTAIN_A)?.cycle;
+    await admiral.client.privmsg(
+      command,
+      `Resume EX-1 ${cycle}`,
+      {},
+      () => true,
+    );
     await until(
       () => ledger.assignmentRequest("EX-1", CAPTAIN_A)?.blocker === null,
       4000,
       "the admiral's resume reached the dispatcher",
     );
+    expect(
+      admiral.transport.allowed(admiral.account, command, job ?? undefined),
+    ).toBe(false);
   } finally {
     ledger.close();
   }

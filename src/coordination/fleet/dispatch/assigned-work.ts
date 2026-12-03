@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
-import { type DispatchApi, DispatchApiError, type DispatchIssue } from "./api";
+import {
+  type DispatchApi,
+  DispatchApiError,
+  type DispatchIssue,
+  type SubspaceApi,
+} from "./api";
 import type { AssignmentRequestState, DispatchLedger } from "./ledger";
 import { type CaptainRef, isMarkerIssue } from "./protocol";
 
@@ -17,9 +22,15 @@ export type AssignmentControl = {
   issue: string;
   account?: string;
   blocker: string | null;
+  cycle?: string;
 };
 
-export type AssignmentEscalation = { cycle: string; identifier: string };
+export type AssignmentEscalation = {
+  cycle: string;
+  identifier: string;
+  assignee: string;
+  commented: boolean;
+};
 
 function waiting(issue: DispatchIssue) {
   return (
@@ -59,7 +70,8 @@ export class AssignedWork {
 
   public constructor(
     private readonly options: {
-      api: Pick<DispatchApi, "assignedIssues" | "issue" | "comment">;
+      api: Pick<DispatchApi, "assignedIssues" | "issue" | "comment"> &
+        Partial<Pick<SubspaceApi, "hasComment">>;
       ledger: DispatchLedger;
       requests: AssignmentRequests;
       reminderMs: number;
@@ -76,6 +88,7 @@ export class AssignedWork {
     this.options.ledger.queueAssignmentControl({
       ...input,
       account: input.account ?? "",
+      cycle: input.cycle ?? null,
       receipt: randomUUID(),
     });
   }
@@ -109,7 +122,10 @@ export class AssignedWork {
         const state = ledger.assignmentRequest(issue.id, captain.userId);
 
         if (input.blocker === null) {
-          if (state?.blocker) {
+          if (
+            state?.blocker &&
+            (input.cycle === null || input.cycle === state.cycle)
+          ) {
             ledger.saveAssignmentRequest(newRequest(issue.id, captain.userId));
           }
         } else if (!state?.blocker) {
@@ -131,16 +147,47 @@ export class AssignedWork {
     state.blocker ??= noPickup;
     ledger.saveAssignmentRequest(state);
 
-    if (!state.commented) {
-      const body = `${state.blocker}\n\nAssignment reminders are paused. The rear admiral can review the assignment, help resolve the blocker, or resume reminders.`;
-      await api.comment(issue.id, body, signal);
-      state.commented = 1;
-      ledger.saveAssignmentRequest(state);
+    if (state.commented !== 1) {
+      const receipt = `<!-- assignment-escalation:${state.cycle} -->`;
+      const body = `${state.blocker}\n\nAssignment reminders are paused. The rear admiral can review the assignment, help resolve the blocker, or resume reminders.\n\n${receipt}`;
+
+      try {
+        const recorded =
+          state.commented === -1 &&
+          (await api.hasComment?.(issue.id, receipt, signal));
+
+        if (!recorded) {
+          state.commented = -1;
+          ledger.saveAssignmentRequest(state);
+          await api.comment(issue.id, body, signal);
+        }
+
+        state.commented = 1;
+        ledger.saveAssignmentRequest(state);
+      } catch (error) {
+        signal.throwIfAborted();
+        this.options.log.warn(
+          {
+            issue: issue.identifier,
+            status:
+              error instanceof DispatchApiError ? error.status : undefined,
+          },
+          "Assignment escalation could not record the issue comment",
+        );
+      }
     }
 
     signal.throwIfAborted();
 
-    if (escalate({ cycle: state.cycle, identifier: issue.identifier })) {
+    if (
+      !state.escalated &&
+      escalate({
+        cycle: state.cycle,
+        identifier: issue.identifier,
+        assignee: state.assignee,
+        commented: state.commented === 1,
+      })
+    ) {
       state.escalated = 1;
       ledger.saveAssignmentRequest(state);
     }
@@ -250,7 +297,7 @@ export class AssignedWork {
 
       const needsEscalation =
         state !== null &&
-        !state.escalated &&
+        (!state.escalated || state.commented !== 1) &&
         (state.blocker !== null || (state.attempts >= maxAttempts && due));
 
       if (
@@ -320,7 +367,7 @@ export class AssignedWork {
         signal.throwIfAborted();
         const state = ledger.assignmentRequest(issue.id, captain.userId);
 
-        if (state?.escalated) {
+        if (state?.escalated && state.commented === 1) {
           continue;
         }
 
@@ -381,15 +428,16 @@ export class AssignedWork {
         if (sent === true || sent === "unconfirmed") {
           const sentAt = Math.floor(now());
           const next = state ?? newRequest(current.id, captain.userId);
-          next.attempts++;
-          next.lastAt = sentAt;
-          ledger.saveAssignmentRequest(next);
-          ledger.recordAssignmentRequest(
-            current.id,
-            captain.userId,
-            current.identifier,
-            sentAt,
-          );
+
+          if (
+            !state &&
+            ledger.lastAssignmentRequest(current.id, captain.userId) !==
+              undefined
+          ) {
+            next.attempts = 1;
+          }
+
+          ledger.recordAssignmentAttempt(next, current.identifier, sentAt);
 
           if (sent === "unconfirmed") {
             log.warn(

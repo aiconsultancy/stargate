@@ -82,6 +82,10 @@ import { ircLines } from "./text";
 export type IrcRegistration = IrcMember & {
   /** The runtime binds this local source only when the daily job is enabled. */
   morningSummary: { channel?: string };
+  assignmentEscalation: {
+    channel?: string;
+    active?: (cycle: string) => boolean;
+  };
   /** Set by the runtime: stop the active turn of one request. */
   stopTurn?: (conversation: string, thread: string) => boolean;
   assignmentCapacity?: (signal: AbortSignal) => Promise<boolean>;
@@ -733,7 +737,8 @@ export class IrcShip {
       ? this.options.subspaceUpload?.(member.id)
       : undefined;
 
-    const identity: IrcMember & Pick<IrcRegistration, "morningSummary"> = {
+    const identity: IrcMember &
+      Pick<IrcRegistration, "morningSummary" | "assignmentEscalation"> = {
       id: member.id,
       role: member.role,
       account: member.account,
@@ -741,6 +746,7 @@ export class IrcShip {
       channels: member.channels,
       key,
       morningSummary: {},
+      assignmentEscalation: {},
     };
 
     const lifetime: Lifetime = { controller: new AbortController() };
