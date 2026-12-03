@@ -2,7 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import pino from "pino";
 import { AssignedWork } from "../src/coordination/fleet/dispatch/assigned-work";
-import type { DispatchIssue } from "../src/coordination/fleet/dispatch/api";
+import {
+  DispatchApiError,
+  type DispatchIssue,
+} from "../src/coordination/fleet/dispatch/api";
 import { DispatchLedger } from "../src/coordination/fleet/dispatch/ledger";
 import {
   CAPTAIN_A,
@@ -432,7 +435,11 @@ test("only the assignee can report a blocker, and resume enables a fresh request
       async assignedIssues() {
         return { items: [ticket], next: undefined };
       },
-      async issue() {
+      async issue(reference) {
+        if (reference === "EX-2") {
+          throw new DispatchApiError(403, "Issue is inaccessible");
+        }
+
         return ticket;
       },
       async comment(_issue, text) {
@@ -473,6 +480,11 @@ test("only the assignee can report a blocker, and resume enables a fresh request
   try {
     await work.poll([captain], signal);
     available = false;
+    work.control({
+      issue: "EX-2",
+      account: captain.account,
+      blocker: "Wrong issue",
+    });
     work.control({
       issue: ticket.identifier,
       account: "different-captain",

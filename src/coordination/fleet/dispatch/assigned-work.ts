@@ -101,8 +101,31 @@ export class AssignedWork {
 
     for (const input of ledger.assignmentControls()) {
       signal.throwIfAborted();
-      const issue = await api.issue(input.issue, signal);
+
+      const issue = await api
+        .issue(input.issue, signal)
+        .catch((error: unknown) => {
+          signal.throwIfAborted();
+
+          const status =
+            error instanceof DispatchApiError ? error.status : undefined;
+
+          this.options.log.warn(
+            { issue: input.issue, status },
+            "Could not read the issue for an assignment reply",
+          );
+
+          // Drop invalid or inaccessible issue references. Keep transient failures queued.
+          return status === 400 || status === 403 || status === 422
+            ? undefined
+            : null;
+        });
+
       signal.throwIfAborted();
+
+      if (issue === null) {
+        continue;
+      }
 
       const captain =
         issue?.assignee?.kind === "agent"
