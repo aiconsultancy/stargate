@@ -544,7 +544,7 @@ export class SubspaceApi implements DispatchApi {
   public async publishInitiativeDailyUpdate(
     initiativeId: string,
     reportDate: string,
-    window: { from: string; through: string },
+    window: { from: string; through: string; timeZone: string },
     signal: AbortSignal,
   ): Promise<void> {
     const { status } = await this.request(

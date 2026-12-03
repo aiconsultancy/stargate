@@ -66,7 +66,7 @@ export class InitiativeUpdateRecords {
         [string, number]
       >(`SELECT initiativeId,reportDate,windowStart,windowEnd,nextAttempt
       FROM initiative_update_outbox WHERE stream=? AND nextAttempt<=?
-      ORDER BY reportDate,initiativeId LIMIT 1`)
+      ORDER BY nextAttempt,reportDate,initiativeId LIMIT 1`)
       .get(stream, now);
   }
 

@@ -83,7 +83,7 @@ type Fixture = {
   wrongIdentity?: "rank" | "forbidden";
   morningSummary?: false | { timezone: string };
   initiatives?: "active" | "quiet";
-  delayPublication?: boolean;
+  firstPublicationStatus?: number;
 };
 
 async function world(fixture: Fixture = {}) {
@@ -142,8 +142,8 @@ async function world(fixture: Fixture = {}) {
       if (init?.method === "PUT") {
         writes.push({ url: url.pathname, body: JSON.parse(String(init.body)) });
 
-        if (fixture.delayPublication && writes.length === 1) {
-          return new Response(null, { status: 503 });
+        if (fixture.firstPublicationStatus && writes.length === 1) {
+          return new Response(null, { status: fixture.firstPublicationStatus });
         }
 
         return Response.json({});
@@ -697,6 +697,26 @@ test("opt-out is inert and an IANA timezone controls the 08:30 window", async ()
   expect(lisbon.prompts).toEqual([]);
 });
 
+test("the API-only initiative schedule can run without a Starbase channel", () => {
+  const registration = rawRegistration(12_345);
+
+  const config = decodeSettings(configSchema, {
+    irc: [{ ...registration, channels: [command] }],
+    agentDispatch: {
+      ...rawDispatch,
+      morningSummary: {
+        scope: "initiative",
+        socketPath: "/run/fixture/updates.sock",
+      },
+    },
+  });
+
+  expect(config.agentDispatch?.morningSummary).toEqual({
+    scope: "initiative",
+    socketPath: "/run/fixture/updates.sock",
+  });
+});
+
 test("initiative updates use the local cut-off without an agent turn", async () => {
   const { run, prompts, requests, writes, posts } = await world({
     initiatives: "active",
@@ -725,6 +745,7 @@ test("initiative updates use the local cut-off without an agent turn", async () 
       body: {
         from: "2026-03-28T08:30:00.000Z",
         through: "2026-03-29T07:30:00.000Z",
+        timeZone: "Europe/London",
       },
     },
   ]);
@@ -756,7 +777,7 @@ test("a quiet initiative starts no turn and publishes no update", async () => {
 test("initiative updates retry an old delivery and catch up a missed cut-off on restart", async () => {
   const { run, writes, prompts } = await world({
     initiatives: "active",
-    delayPublication: true,
+    firstPublicationStatus: 404,
   });
 
   const first = run(Date.parse("2026-03-29T07:30:00Z"));
@@ -771,7 +792,7 @@ test("initiative updates retry an old delivery and catch up a missed cut-off on 
   );
   await restart();
 
-  expect(writes[1]).toEqual(writes[0]);
-  expect(writes[2]?.url).toEndWith("/2026-03-30");
+  expect(writes[1]?.url).toEndWith("/2026-03-30");
+  expect(writes[2]).toEqual(writes[0]);
   expect(prompts).toEqual([]);
 });

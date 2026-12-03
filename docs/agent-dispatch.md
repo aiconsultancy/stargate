@@ -115,8 +115,9 @@ Use a Subspace API version with initiative daily-update routes before switching 
 At 08:30 local time, Stargate checks each initiative's recorded activity since the previous
 scheduled cut-off. The API builds each update from current, authorised evidence at publication.
 It saves the schedule progress and any unpublished updates locally to recover after a restart.
-The gateway publishes to the initiative's dated feed and retries temporary failures. This mode publishes to Subspace only and cannot
-be combined with a Teams or Slack destination.
+The gateway publishes to the initiative's dated feed. It retries failed deliveries,
+with a 15-minute wait after an authentication, permission or missing-route response.
+New updates go before retries. This mode publishes to Subspace only.
 
 ## Decision outcomes by direct message
 

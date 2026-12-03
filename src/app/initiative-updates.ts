@@ -8,6 +8,7 @@ import type { Store } from "../gateway/store";
 import type { Logger } from "pino";
 
 const retryMs = 30_000;
+const scopeRetryMs = 15 * 60_000;
 
 export function startInitiativeUpdates({
   api,
@@ -121,7 +122,11 @@ export function startInitiativeUpdates({
             await api.publishInitiativeDailyUpdate(
               pending.initiativeId,
               pending.reportDate,
-              { from: pending.windowStart, through: pending.windowEnd },
+              {
+                from: pending.windowStart,
+                through: pending.windowEnd,
+                timeZone: timezone,
+              },
               write,
             );
             records.remove(stream, pending);
@@ -133,12 +138,7 @@ export function startInitiativeUpdates({
             const status =
               error instanceof DispatchApiError ? error.status : undefined;
 
-            if (
-              status === 400 ||
-              status === 403 ||
-              status === 404 ||
-              status === 409
-            ) {
+            if (status === 400 || status === 409) {
               log.warn(
                 {
                   status,
@@ -160,7 +160,12 @@ export function startInitiativeUpdates({
                 );
               }
 
-              records.retry(stream, pending, time + retryMs);
+              const retryAfter =
+                status === 401 || status === 403 || status === 404
+                  ? scopeRetryMs
+                  : retryMs;
+
+              records.retry(stream, pending, time + retryAfter);
             }
           }
         }

@@ -751,10 +751,14 @@ const checkDispatchConfiguration = settingsCheck<typeof configFields.Type>(
 
     const summary = agentDispatch.morningSummary;
 
+    const initiativeUpdates =
+      typeof summary === "object" && summary.scope === "initiative";
+
     if (
       typeof target !== "string" &&
       summary !== undefined &&
       summary !== false &&
+      !initiativeUpdates &&
       (!connection || !morningSummaryChannel(agentDispatch, target))
     ) {
       context.addIssue({
@@ -769,8 +773,7 @@ const checkDispatchConfiguration = settingsCheck<typeof configFields.Type>(
       typeof summary === "object" ? summary.destination : undefined;
 
     if (
-      typeof summary === "object" &&
-      summary.scope === "initiative" &&
+      initiativeUpdates &&
       (destination ||
         (!summary.socketPath && !(connection && "socketPath" in connection)))
     ) {
