@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Schema } from "effect";
 import {
   absolutePath,
@@ -43,3 +44,73 @@ export const opencodeBackendSchema = settingsStruct({
     ),
   ).pipe(settingsDefault([{ action: "*", resource: "*", effect: "deny" }])),
 });
+
+type Rule = {
+  action: string;
+  resource: string;
+  effect: "allow" | "deny" | "ask";
+};
+
+const browserGrants = [
+  { action: "browser", resource: "*", effect: "allow" },
+  { action: "skill", resource: "browser", effect: "allow" },
+] as const;
+
+function matches(input: string, pattern: string, flags = "is") {
+  const escaped = pattern
+    .replaceAll("\\", "/")
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replaceAll("*", ".*")
+    .replaceAll("?", ".")
+    .replace(/ \.\*$/, "( .*)?");
+
+  return new RegExp(`^${escaped}$`, flags).test(input);
+}
+
+export function pinnedPermissionState(
+  expected: readonly Rule[],
+  actual: readonly Rule[] | undefined,
+) {
+  if (isDeepStrictEqual(actual, expected)) {
+    return "commissioned";
+  }
+
+  // Only accept attachment rules that the commissioned policy already allows.
+  // A later matching restriction can override an earlier wildcard browser grant.
+  const browser = expected.findLast((rule) => matches("browser", rule.action));
+
+  const skill = expected.findLast(
+    (rule) =>
+      matches("skill", rule.action) && matches("browser", rule.resource),
+  );
+
+  if (
+    browser?.action !== "browser" ||
+    browser.resource !== "*" ||
+    browser.effect !== "allow" ||
+    skill?.effect !== "allow" ||
+    !matches("skill", skill.action, "s") ||
+    !matches("browser", skill.resource, "s")
+  ) {
+    return "mismatch";
+  }
+
+  // OpenCode 2.3.2 strips its two exact allows, then appends both on attach.
+  const detached = expected.filter(
+    (rule) =>
+      !browserGrants.some(
+        (grant) =>
+          rule.effect === grant.effect &&
+          rule.action === grant.action &&
+          rule.resource === grant.resource,
+      ),
+  );
+
+  if (isDeepStrictEqual(actual, detached)) {
+    return "browser-detached";
+  }
+
+  return isDeepStrictEqual(actual, [...detached, ...browserGrants])
+    ? "browser-attached"
+    : "mismatch";
+}

@@ -21,6 +21,7 @@ import {
   type ActivityOutcome,
   type ActivityRequest,
   type AgentBackend,
+  type BackendContext,
   type PromptSourceContext,
   type SteerInput,
   type SteerResult,
@@ -31,7 +32,7 @@ import {
   latestInput,
   sourceLine,
 } from "../backend";
-import type { opencodeBackendSchema } from "./config";
+import { type opencodeBackendSchema, pinnedPermissionState } from "./config";
 import { redactCredentials, secret } from "../../lib/credentials";
 import {
   crewCompletionMessageID,
@@ -408,6 +409,7 @@ export class OpenCodeBackend implements AgentBackend {
   public readonly history: OpenCodeHistory;
   private readonly client;
   private readonly crewStatusProbe: OpenCodeCrewStatus;
+  private permissionState?: ReturnType<typeof pinnedPermissionState>;
   /** Stops the crew turn collector on close. */
   private readonly lifetime = new AbortController();
   private readonly notices: OpenCodeNotices;
@@ -427,6 +429,7 @@ export class OpenCodeBackend implements AgentBackend {
     verifiedClient?: OpenCodeClient,
     private readonly observeTurn?: OpenCodeTurnObserver,
     crewActivity?: OpenCodeCrewActivity,
+    private readonly log?: BackendContext["log"],
   ) {
     const options = {
       baseUrl: config.url,
@@ -699,15 +702,16 @@ export class OpenCodeBackend implements AgentBackend {
           session.fork !== undefined ||
           session.location.directory !== this.config.directory ||
           (this.config.agent !== undefined &&
-            session.agent !== this.config.agent) ||
-          (this.config.enforcePermissions === true &&
-            JSON.stringify(session.permissions) !==
-              JSON.stringify(this.config.permissions))
+            session.agent !== this.config.agent)
         ) {
           throw new Error("Incompatible pinned session");
         }
 
-        // Operator-selected roots retain their stored model and permissions.
+        if (this.config.enforcePermissions === true) {
+          this.verifyPinnedPermissions(session.permissions);
+        }
+
+        // Operator-selected roots retain their stored model and permission state.
         return this.sessionID;
       } catch {
         signal.throwIfAborted();
@@ -727,6 +731,35 @@ export class OpenCodeBackend implements AgentBackend {
     );
 
     return session.id;
+  }
+
+  private verifyPinnedPermissions(
+    permissions: ReturnType<typeof decodePinnedSession>["permissions"],
+  ) {
+    const state = pinnedPermissionState(this.config.permissions, permissions);
+
+    if (state !== this.permissionState) {
+      const details = {
+        permissionState: state,
+        expectedRules: this.config.permissions.length,
+        observedRules: permissions?.length,
+      };
+
+      if (state === "mismatch") {
+        this.log?.warn(details, "Pinned OpenCode permissions differ");
+      } else if (
+        this.permissionState !== undefined ||
+        state !== "commissioned"
+      ) {
+        this.log?.info(details, "Pinned OpenCode permission state observed");
+      }
+
+      this.permissionState = state;
+    }
+
+    if (state === "mismatch") {
+      throw new Error("Incompatible pinned session");
+    }
   }
 
   /**

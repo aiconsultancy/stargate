@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Schema } from "effect";
 import type { AgentBackend } from "../src/backends/backend";
 import { OpenCodeBackend } from "../src/backends/opencode/opencode";
+import { pinnedPermissionState } from "../src/backends/opencode/config";
 import { backendSchema, configSchema } from "../src/config";
 import { buildUpdateSnapshot } from "../src/automation/maintenance/update-notice";
 import { bot } from "./fixtures";
@@ -82,7 +83,11 @@ test("update notice admission queues local context via RPC, never native input",
   }
 });
 
-function backend(url: string, options: Record<string, unknown> = {}) {
+function backend(
+  url: string,
+  options: Record<string, unknown> = {},
+  log?: ConstructorParameters<typeof OpenCodeBackend>[4],
+) {
   const config = Schema.decodeUnknownSync(backendSchema)({
     type: "opencode",
     url,
@@ -96,8 +101,128 @@ function backend(url: string, options: Record<string, unknown> = {}) {
     throw new Error("Invalid fixture");
   }
 
-  return new OpenCodeBackend(config);
+  return new OpenCodeBackend(config, undefined, undefined, undefined, log);
 }
+
+const browserRule = {
+  action: "browser",
+  resource: "*",
+  effect: "allow",
+} as const;
+
+const browserSkill = {
+  action: "skill",
+  resource: "browser",
+  effect: "allow",
+} as const;
+
+const baseRules = [
+  { action: "*", resource: "*", effect: "deny" },
+  { action: "skill", resource: "*", effect: "allow" },
+  { action: "read", resource: "*", effect: "allow" },
+] as const;
+
+test("OpenCode accepts the browser plugin snapshots and logs observed changes", async () => {
+  const expected = [...baseRules.slice(0, 2), browserRule, baseRules[2]];
+  let actual: Parameters<typeof pinnedPermissionState>[0] = expected;
+  const info: unknown[] = [];
+  const warnings: unknown[] = [];
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      expect(request.method).toBe("GET");
+
+      if (new URL(request.url).pathname.startsWith("/api/agent/")) {
+        return Response.json({
+          location: session.location,
+          data: { id: session.agent },
+        });
+      }
+
+      return Response.json({ data: { ...session, permissions: actual } });
+    },
+  });
+
+  const adapter = backend(
+    server.url.href,
+    { enforcePermissions: true, permissions: expected },
+    {
+      info: (details: unknown) => {
+        info.push(details);
+      },
+      warn: (details: unknown) => {
+        warnings.push(details);
+      },
+    },
+  );
+
+  const open = () =>
+    adapter.createSession({
+      key: "fixture",
+      title: "fixture",
+      signal: AbortSignal.timeout(3000),
+    });
+
+  try {
+    await expect(open()).resolves.toBe(sessionID);
+    actual = [...baseRules, browserRule, browserSkill];
+    await expect(open()).resolves.toBe(sessionID);
+    await expect(open()).resolves.toBe(sessionID);
+    actual = [...baseRules];
+    await expect(open()).resolves.toBe(sessionID);
+    actual = [baseRules[0], baseRules[1]];
+    await expect(open()).rejects.toThrow(
+      "Pinned OpenCode session unavailable or incompatible",
+    );
+    expect(info).toEqual([
+      {
+        permissionState: "browser-attached",
+        expectedRules: 4,
+        observedRules: 5,
+      },
+      {
+        permissionState: "browser-detached",
+        expectedRules: 4,
+        observedRules: 3,
+      },
+    ]);
+    expect(warnings).toEqual([
+      { permissionState: "mismatch", expectedRules: 4, observedRules: 2 },
+    ]);
+  } finally {
+    await server.stop(true);
+  }
+});
+
+test("temporary browser allows require the full commissioned browser authority", () => {
+  for (const restriction of [
+    { action: "skill", resource: "brow?er", effect: "deny" },
+    { action: "browser *", resource: "some-resource", effect: "ask" },
+  ] as const) {
+    const expected = [...baseRules, browserRule, restriction];
+
+    expect(
+      pinnedPermissionState(expected, [
+        ...baseRules,
+        restriction,
+        browserRule,
+        browserSkill,
+      ]),
+    ).toBe("mismatch");
+  }
+
+  expect(
+    pinnedPermissionState(baseRules, [...baseRules, browserRule, browserSkill]),
+  ).toBe("mismatch");
+  expect(
+    pinnedPermissionState(
+      [...baseRules, browserRule],
+      [...baseRules, browserSkill],
+    ),
+  ).toBe("mismatch");
+});
 
 test("OpenCode session pin validates a bounded native session ID", () => {
   for (const value of ["ses_captain", `ses_${"a".repeat(252)}`]) {

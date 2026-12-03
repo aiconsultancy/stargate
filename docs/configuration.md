@@ -266,6 +266,14 @@ with OpenCode V2 `action`, `resource`, and `effect` rules to permit tools.
 Stargate accepts `allow` and `deny`, not `ask`: Slack approval UI is not implemented.
 Consult the server's V2 permission documentation before permitting tools.
 
+With `sessionID` and `enforcePermissions` set, Stargate checks the existing
+root's ordered rules against the commissioned list. If the list already permits
+all browser actions and the browser skill, the check also recognises the exact
+rule lists that OpenCode 2.3.2 produces when a browser attaches or disconnects.
+The gateway logs the observed state when it changes. Other permission changes
+are logged as mismatches and block the request. Log entries contain rule counts
+and the registration, with the rules and request content omitted.
+
 ### Pi Durable
 
 Stargate embeds `@earendil-works/pi-durable` **1.5.2**, using SQLite on Bun.

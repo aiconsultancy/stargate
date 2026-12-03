@@ -428,6 +428,7 @@ function registrationBackends(
           bridged.backend(registration.id, registration.backend),
           {
             dataDirectory,
+            log: log.child({ backend: registration.id }),
             ...(activity && {
               activity: activity.recorder(registration.id),
               ...(registration.role !== "crew" &&
