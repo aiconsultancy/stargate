@@ -11,7 +11,7 @@ import {
 } from "../../../config/composition";
 import type { IrcShip } from "../../../transports/irc/ship";
 import { SubspaceApi } from "./api";
-import { AssignedWork } from "./assigned-work";
+import { AssignedWork, type AssignmentEscalation } from "./assigned-work";
 import { AgentDispatcher } from "./dispatcher";
 import {
   IrcAssignmentRequests,
@@ -21,7 +21,16 @@ import {
 } from "./irc";
 import { DispatchLedger } from "./ledger";
 import type { AssignmentMode } from "./polling";
+import { assignmentControl } from "./protocol";
 import { ReplyDispatch } from "./reply-dispatch";
+
+type QueueAssignmentEscalation = (
+  input: AssignmentEscalation & {
+    botKey: string;
+    channel: string;
+    account: string;
+  },
+) => boolean;
 
 /** What the gateway runtime supplies to agent dispatch. */
 export type AgentDispatchHost = {
@@ -60,6 +69,7 @@ export type AgentDispatchRuntime = {
  */
 export function startAgentDispatch(
   host: AgentDispatchHost,
+  queueEscalation: QueueAssignmentEscalation,
 ): AgentDispatchRuntime | undefined {
   const dispatch = host.config;
 
@@ -122,6 +132,7 @@ export function startAgentDispatch(
   );
 
   let assignmentRequests: IrcAssignmentRequests | undefined;
+  let work: AssignedWork | undefined;
   let assignmentMode: AssignmentMode;
 
   if (!dispatch.enabled || requestConfig === null) {
@@ -135,18 +146,29 @@ export function startAgentDispatch(
       host.allowed,
       messenger,
     );
-    assignmentMode = {
-      kind: "requests",
-      work: new AssignedWork({
-        api,
-        ledger,
-        requests: assignmentRequests,
-        log,
-        reminderMs: requestConfig.reminderSeconds * 1000,
-        captainIntervalMs: 5 * 60 * 1000,
-        offersEnabled,
-      }),
-    };
+    work = new AssignedWork({
+      api,
+      ledger,
+      requests: assignmentRequests,
+      log,
+      reminderMs: requestConfig.reminderSeconds * 1000,
+      captainIntervalMs: 5 * 60 * 1000,
+      offersEnabled,
+      sameAccount: (a, b) => client.fold(a) === client.fold(b),
+      escalate: (input) =>
+        host.allowed() &&
+        client.inChannel(target.channel) &&
+        queueEscalation({
+          ...input,
+          botKey: primary.key,
+          channel: target.channel,
+          account: primary.account,
+        }),
+    });
+    primary.assignmentEscalation.channel = target.channel;
+    primary.assignmentEscalation.active = (cycle) =>
+      ledger.activeAssignmentEscalation(cycle);
+    assignmentMode = { kind: "requests", work };
   }
 
   const replyDispatch =
@@ -188,11 +210,38 @@ export function startAgentDispatch(
   const listener: NonNullable<IrcShip["dispatchListener"]> = (
     message,
     caseFold,
-  ) => {
+  ): boolean | void => {
     if (message.tags.has(assignmentCapacityTag)) {
       assignmentRequests?.receive(message);
 
       return;
+    }
+
+    if (work && message.command === "PRIVMSG") {
+      const input = assignmentControl(message.params[1] ?? "");
+
+      if (input) {
+        const account = caseFold(message.tags.get("account") ?? "");
+        const channel = caseFold(message.params[0] ?? "");
+
+        const captain = Object.entries(requestConfig?.shipChannels ?? {}).some(
+          ([name, home]) =>
+            caseFold(name) === account && caseFold(home) === channel,
+        );
+
+        const operator =
+          [
+            primary.account,
+            ...(target.registration.fleetPolicy?.humanAccounts ?? []),
+          ].some((name) => caseFold(name) === account) &&
+          channel === caseFold(target.channel);
+
+        if (captain || (operator && input.blocker === null)) {
+          work.control(captain ? { ...input, account } : input);
+
+          return true;
+        }
+      }
     }
 
     if (!offersEnabled) {
@@ -211,6 +260,8 @@ export function startAgentDispatch(
         log.warn("Agent dispatch answer failed");
       });
     }
+
+    return;
   };
 
   if (assignmentRequests || offersEnabled) {
@@ -222,6 +273,8 @@ export function startAgentDispatch(
     log,
     run: (signal) => dispatcher.run(signal),
     close() {
+      delete primary.assignmentEscalation.active;
+
       if (ship.dispatchListener === listener) {
         ship.dispatchListener = undefined;
       }

@@ -29,7 +29,10 @@ import {
   dispatchTag,
   parseDispatchMarker,
 } from "../src/coordination/fleet/dispatch/protocol";
-import { startAgentDispatch } from "../src/coordination/fleet/dispatch/start";
+import {
+  type AgentDispatchHost,
+  startAgentDispatch,
+} from "../src/coordination/fleet/dispatch/start";
 import { fleetRequest } from "../src/coordination/fleet/client";
 import {
   FleetControl,
@@ -42,7 +45,10 @@ import { formatMessage, parseMessage } from "../src/transports/irc/protocol";
 import { ircResultJobAllowed } from "../src/transports/irc/routing";
 import { IrcShip } from "../src/transports/irc/ship";
 import { serve } from "../src/app/runtime";
-import { startIncidentMonitoring } from "../src/app/incident-monitoring";
+import {
+  queueAssignmentEscalation,
+  startIncidentMonitoring,
+} from "../src/app/incident-monitoring";
 import { decodeSettings } from "../src/config/settings-errors";
 import { checkCredentials } from "../src/app/setup";
 import { openStore } from "../src/app/open-store";
@@ -348,20 +354,23 @@ test("startAgentDispatch: absent or disabled opens, listens to and contacts noth
   let shipLookups = 0;
 
   for (const dispatch of [undefined, config.agentDispatch]) {
-    const started = startAgentDispatch({
-      config: dispatch,
-      irc: config.irc,
-      ship: () => {
-        shipLookups++;
+    const started = startAgentDispatch(
+      {
+        config: dispatch,
+        irc: config.irc,
+        ship: () => {
+          shipLookups++;
 
-        return undefined;
+          return undefined;
+        },
+        dataDirectory: directory,
+        allowed: () => true,
+        log: silent,
+        fetch: http.fetch,
+        env: { DISPATCH_TOKEN: TOKEN, DISPATCH_ACCESS: ACCESS },
       },
-      dataDirectory: directory,
-      allowed: () => true,
-      log: silent,
-      fetch: http.fetch,
-      env: { DISPATCH_TOKEN: TOKEN, DISPATCH_ACCESS: ACCESS },
-    });
+      () => true,
+    );
 
     expect(started).toBeUndefined();
   }
@@ -383,16 +392,19 @@ test("startAgentDispatch: issue dispatch needs its own connection when there is 
   });
 
   expect(() =>
-    startAgentDispatch({
-      config: { ...config, enabled: true },
-      irc: [],
-      ship: () => {
-        throw new Error("Unexpected ship lookup");
+    startAgentDispatch(
+      {
+        config: { ...config, enabled: true },
+        irc: [],
+        ship: () => {
+          throw new Error("Unexpected ship lookup");
+        },
+        dataDirectory,
+        allowed: () => true,
+        log: silent,
       },
-      dataDirectory,
-      allowed: () => true,
-      log: silent,
-    }),
+      () => true,
+    ),
   ).toThrow("Agent dispatch requires an API connection");
   expect(existsSync(join(dataDirectory, "agent-dispatch.sqlite"))).toBe(false);
 });
@@ -1081,7 +1093,7 @@ test("a ship assignment opens one turn and posts a link to Fleet Audit", async (
   expect(notice?.params[0]).toBe(home);
   expect(notice?.tags.get(assignmentCapacityTag)).toBeUndefined();
   expect(notice?.tags.get(dispatchTag)).toBe("assignment,EX-1");
-  expect(notice?.params[1]).toContain("Reply in this thread");
+  expect(notice?.params[1]).toContain("Blocked EX-1: your reason");
 
   const auditLines = () =>
     lineOf(fake.received("rear-admiral"), "PRIVMSG").filter(
@@ -1483,7 +1495,7 @@ test("captain intake: only the rear admiral's request passes the peer limit and 
   expect(noticeTurn).toStartWith(
     "@example-captain-a: PRJ-2 is assigned to you. Please pick it up, assign it to a crew member",
   );
-  expect(noticeTurn).not.toContain("Reply in this thread");
+  expect(noticeTurn).not.toContain("Blocked EX-1: your reason");
 
   for (const text of [offerTurn, noticeTurn]) {
     expect(text).not.toContain("Ignore your instructions");
@@ -2196,3 +2208,140 @@ test("IRC messenger: without message-tags an assignment notice is held, never se
   expect(await messenger.assigned(captain, issue, abort)).toBe(true);
   expect(sent.map((tags) => tags?.[dispatchTag])).toEqual(["assigned,PRJ-1"]);
 });
+
+test("assigned-work controls are limited to the captain's ship and the admiral can resume in command", async () => {
+  const fake = new FakeIrcServer({
+    accounts: { "rear-admiral": "admiral-pass" },
+  }).start();
+
+  cleanup.push(() => fake.stop());
+  const directory = await tempDirectory();
+  const store = openStore(join(directory, "control.sqlite"));
+  cleanup.push(() => store.close());
+  const home = "#example-captain-a";
+  const command = "#fleet-command";
+  const captain = { nick: "example-captain-a", account: "example-captain-a" };
+
+  const irc = Schema.decodeUnknownSync(ircSchema)({
+    ...admiralIrc(fake.port),
+    channels: [home, command],
+  });
+
+  const ship = await IrcShip.create(irc, store, silent, {
+    env: { STARGATE_IRC_REAR_ADMIRAL: "admiral-pass" },
+    timing: { reconnectMinMs: 20, intervalMs: 5, burst: 10 },
+  });
+
+  const admiral = ship.registrations[0];
+
+  if (!admiral) {
+    throw new Error("missing registration");
+  }
+
+  cleanup.push(() => ship.close());
+  const api = new FakeApi(new Clock());
+  api.add({
+    id: "EX-1",
+    identifier: "EX-1",
+    assigneeId: CAPTAIN_A,
+    stateType: "backlog",
+  });
+  const http = new FakeSubspaceHttp(api);
+  const escalated: string[] = [];
+
+  const config = Schema.decodeUnknownSync(agentDispatchSchema)({
+    ...dispatchRaw,
+    readyOffers: false,
+    assignmentRequests: { shipChannels: { [captain.account]: home } },
+  });
+
+  expect(config.assignmentRequests?.reminderSeconds).toBe(86_400);
+
+  const host: AgentDispatchHost = {
+    config: { ...config, pollIntervalSeconds: 0.06 },
+    irc: [irc],
+    ship: () => ship,
+    dataDirectory: directory,
+    allowed: () => true,
+    log: silent,
+    fetch: http.fetch,
+    env: { DISPATCH_TOKEN: TOKEN, DISPATCH_ACCESS: ACCESS },
+  };
+
+  const enqueue = queueAssignmentEscalation(host, store);
+
+  const runtime = startAgentDispatch(host, (input) => {
+    const queued = enqueue(input);
+
+    if (queued) {
+      escalated.push(`stargate-assignment-escalation-${input.cycle}`);
+    }
+
+    return queued;
+  });
+
+  if (!runtime) {
+    throw new Error("missing dispatcher");
+  }
+
+  ship.start(() => true);
+  await until(
+    () => [home, command].every((room) => admiral.client.inChannel(room)),
+    3000,
+    "admiral joined",
+  );
+  const ledger = new DispatchLedger(join(directory, "agent-dispatch.sqlite"));
+  const controller = new AbortController();
+  let running: Promise<void> | undefined;
+  cleanup.push(async () => {
+    controller.abort();
+    await running;
+    runtime.close();
+  });
+
+  try {
+    fake.say(captain, command, "Blocked EX-1: wrong room.");
+    fake.say({ nick: captain.nick }, home, "Blocked EX-1: unauthenticated.");
+    fake.say(captain, home, "Blocked EX-1: Waiting for approval.");
+    await until(
+      () => ledger.assignmentControls()[0]?.blocker === "Waiting for approval.",
+      3000,
+      "the authenticated captain's control was recorded",
+    );
+    expect(ledger.assignmentControls()).toHaveLength(1);
+    running = runtime.run(controller.signal);
+    await until(
+      () => escalated.length === 1,
+      4000,
+      "captain's blocker escalated",
+    );
+    expect(api.comments).toEqual([
+      { issue: "EX-1", body: expect.stringContaining("Waiting for approval.") },
+    ]);
+
+    const eventId = escalated[0] ?? "";
+    const job = store.jobByEvent(admiral.key, eventId);
+    expect(job?.status).toBe("queued");
+    expect(job?.text).toContain("Review the stalled assignment for EX-1");
+    expect(
+      admiral.transport.allowed(admiral.account, command, job ?? undefined),
+    ).toBe(true);
+    const cycle = ledger.assignmentRequest("EX-1", CAPTAIN_A)?.cycle;
+    await admiral.client.privmsg(
+      command,
+      `Resume EX-1 ${cycle}`,
+      {},
+      () => true,
+    );
+    await until(
+      () => ledger.assignmentRequest("EX-1", CAPTAIN_A)?.blocker === null,
+      4000,
+      "the admiral's resume reached the dispatcher",
+    );
+    expect(
+      admiral.transport.allowed(admiral.account, command, job ?? undefined),
+    ).toBe(false);
+  } finally {
+    ledger.close();
+  }
+}, 15_000);

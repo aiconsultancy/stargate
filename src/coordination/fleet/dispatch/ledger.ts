@@ -70,6 +70,25 @@ const walkSchema = Schema.Struct({
   hold: Schema.optional(Schema.String),
 });
 
+type QueuedAssignmentControl = {
+  issue: string;
+  account: string;
+  blocker: string | null;
+  receipt: string;
+  cycle: string | null;
+};
+
+export type AssignmentRequestState = {
+  issue: string;
+  assignee: string;
+  cycle: string;
+  attempts: number;
+  lastAt: number | null;
+  blocker: string | null;
+  commented: number;
+  escalated: number;
+};
+
 export type AssignmentWalk = typeof walkSchema.Type;
 
 export type DispatchOfferRecord = typeof offerSchema.Type;
@@ -104,6 +123,15 @@ export class DispatchLedger {
         PRIMARY KEY(issue, assignee)
       );
       CREATE INDEX IF NOT EXISTS dispatch_notified_captain ON dispatch_notified(assignee, sent, at);
+      CREATE TABLE IF NOT EXISTS dispatch_assignment_controls (
+        issue TEXT NOT NULL, account TEXT NOT NULL, blocker TEXT,
+        receipt TEXT PRIMARY KEY, cycle TEXT
+      );
+      CREATE TABLE IF NOT EXISTS dispatch_assignment_requests (
+        issue TEXT PRIMARY KEY, assignee TEXT NOT NULL, cycle TEXT NOT NULL,
+        attempts INTEGER NOT NULL, lastAt INTEGER, blocker TEXT,
+        commented INTEGER NOT NULL, escalated INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS dispatch_decision_outcomes (
         id TEXT PRIMARY KEY
       );
@@ -252,7 +280,7 @@ export class DispatchLedger {
     return (
       this.db
         .query<{ at: number | null }, [string]>(
-          "SELECT max(at) AS at FROM dispatch_notified WHERE assignee=? AND sent=1",
+          "SELECT max(at) AS at FROM dispatch_notified WHERE assignee=? AND sent IN (1,2)",
         )
         .get(assignee)?.at ?? undefined
     );
@@ -269,6 +297,146 @@ export class DispatchLedger {
         "INSERT INTO dispatch_notified(issue, assignee, identifier, at, sent) VALUES(?,?,?,?,1) ON CONFLICT(issue,assignee) DO UPDATE SET identifier=excluded.identifier, at=excluded.at, sent=1",
       )
       .run(issue, assignee, identifier, Math.floor(at));
+  }
+
+  public queueAssignmentControl(control: QueuedAssignmentControl) {
+    this.db.run(
+      "INSERT INTO dispatch_assignment_controls (issue,account,blocker,receipt,cycle) VALUES (?,?,?,?,?)",
+      [
+        control.issue,
+        control.account,
+        control.blocker,
+        control.receipt,
+        control.cycle,
+      ],
+    );
+  }
+
+  public assignmentControls() {
+    return this.db
+      .query<QueuedAssignmentControl, []>(
+        "SELECT * FROM dispatch_assignment_controls ORDER BY rowid",
+      )
+      .all();
+  }
+
+  public consumeAssignmentControl(
+    input: QueuedAssignmentControl,
+    apply: () => void,
+  ) {
+    this.db.transaction(() => {
+      const clear = this.db.run(
+        "DELETE FROM dispatch_assignment_controls WHERE issue=? AND account=? AND receipt=?",
+        [input.issue, input.account, input.receipt],
+      );
+
+      if (clear.changes) {
+        apply();
+      }
+    })();
+  }
+
+  public assignmentRequest(issue: string, assignee: string) {
+    return this.db
+      .query<AssignmentRequestState, [string, string]>(
+        "SELECT * FROM dispatch_assignment_requests WHERE issue=? AND assignee=?",
+      )
+      .get(issue, assignee);
+  }
+
+  public saveAssignmentRequest(state: AssignmentRequestState) {
+    this.db.transaction(() => {
+      const previous = this.db
+        .query<{ assignee: string }, [string]>(
+          "SELECT assignee FROM dispatch_assignment_requests WHERE issue=?",
+        )
+        .get(state.issue);
+
+      if (previous && previous.assignee !== state.assignee) {
+        this.retireAssignmentNotice(state.issue, previous.assignee);
+      }
+
+      this.db.run(
+        `INSERT INTO dispatch_assignment_requests
+        (issue, assignee, cycle, attempts, lastAt, blocker, commented, escalated)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(issue) DO UPDATE SET assignee=excluded.assignee,
+         cycle=excluded.cycle, attempts=excluded.attempts, lastAt=excluded.lastAt,
+         blocker=excluded.blocker, commented=excluded.commented, escalated=excluded.escalated`,
+        [
+          state.issue,
+          state.assignee,
+          state.cycle,
+          state.attempts,
+          state.lastAt,
+          state.blocker,
+          state.commented,
+          state.escalated,
+        ],
+      );
+    })();
+  }
+
+  private retireAssignmentNotice(issue: string, assignee: string) {
+    // Keep the captain cooldown without treating a finished assignment as a prior request.
+    this.db.run(
+      "UPDATE dispatch_notified SET sent=2 WHERE issue=? AND assignee=? AND sent=1",
+      [issue, assignee],
+    );
+  }
+
+  public activeAssignmentEscalation(cycle: string) {
+    return (
+      this.db
+        .query(
+          "SELECT 1 FROM dispatch_assignment_requests WHERE cycle=? AND blocker IS NOT NULL",
+        )
+        .get(cycle) !== null
+    );
+  }
+
+  public recordAssignmentAttempt(
+    state: AssignmentRequestState,
+    identifier: string,
+    at: number,
+  ) {
+    this.db.transaction(() => {
+      this.saveAssignmentRequest({
+        ...state,
+        attempts: state.attempts + 1,
+        lastAt: at,
+      });
+      this.recordAssignmentRequest(state.issue, state.assignee, identifier, at);
+    })();
+  }
+
+  public forgetFinishedAssignments(
+    scanned: ReadonlyMap<string, unknown>,
+    waiting: ReadonlyMap<string, string>,
+  ) {
+    const rows = this.db
+      .query<{ issue: string; assignee: string }, []>(
+        "SELECT issue, assignee FROM dispatch_assignment_requests",
+      )
+      .all();
+
+    const remove = this.db.query(
+      "DELETE FROM dispatch_assignment_requests WHERE issue=?",
+    );
+
+    this.db.transaction(() => {
+      for (const { issue, assignee } of rows) {
+        const current = waiting.get(issue);
+
+        if (
+          current !== assignee &&
+          (current !== undefined || scanned.has(assignee))
+        ) {
+          remove.run(issue);
+          this.retireAssignmentNotice(issue, assignee);
+        }
+      }
+    })();
   }
 
   public decisionOutcomeSent(id: string) {

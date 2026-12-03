@@ -42,3 +42,15 @@ export const morningSummaryTag = "+stargate/morning-summary";
 export function isMorningSummaryID(eventId: string | undefined) {
   return /^stargate-morning-summary-\d{4}-\d{2}-\d{2}$/u.test(eventId ?? "");
 }
+
+export const assignmentEscalationPrefix = "stargate-assignment-escalation-";
+
+export function assignmentEscalationCycle(eventId: string | undefined) {
+  const cycle = eventId?.startsWith(assignmentEscalationPrefix)
+    ? eventId.slice(assignmentEscalationPrefix.length)
+    : "";
+
+  return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(cycle)
+    ? cycle
+    : undefined;
+}

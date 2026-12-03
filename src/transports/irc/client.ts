@@ -126,6 +126,8 @@ export type IrcClientOptions = {
 };
 
 export interface IrcEvents {
+  /** A labeled channel PRIVMSG confirmed for this connection's own account. */
+  ownChannelMessage?(message: IrcMessage): void;
   /** PRIVMSG/NOTICE/TAGMSG, including own echoes. `replay`: chathistory. */
   message?(message: IrcMessage, replay: boolean): void;
   /**
@@ -1919,6 +1921,20 @@ export class IrcClient {
     // A labeled echo confirms our own send; it is not new input.
     if (label === undefined) {
       this.events.message?.(message, replay);
+    } else if (
+      !replay &&
+      message.command === "PRIVMSG" &&
+      this.isChannel(target) &&
+      validMsgid(msgid) &&
+      account &&
+      this.fold(account) === this.fold(this.options.account) &&
+      this.fold(nick) === this.fold(this.currentNick)
+    ) {
+      try {
+        this.events.ownChannelMessage?.(message);
+      } catch {
+        this.options.log.warn("IRC own-channel message handler failed");
+      }
     }
   }
 

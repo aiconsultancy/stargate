@@ -313,7 +313,7 @@ export const agentDispatchSchema = settingsStruct({
     Schema.NullOr(
       settingsStruct({
         reminderSeconds: dispatchSeconds(3600, 604_800).pipe(
-          settingsDefault(14_400),
+          settingsDefault(86_400),
         ),
         shipChannels: settingsRecord(ircAccount, ircChannel),
         commentReplyWake: Schema.optional(Schema.Boolean),

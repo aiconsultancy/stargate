@@ -100,6 +100,8 @@ export const dispatchRoutes = {
   issue: (reference: string) => `${prefix}/issues/${segment(reference)}`,
   comments: (reference: string) =>
     `${prefix}/issues/${segment(reference)}/comments`,
+  commentListing: (reference: string, cursor?: string) =>
+    `${prefix}/issues/${segment(reference)}/comments?${page(cursor)}`,
 } as const;
 
 /** Body fields of the versioned issue edit. */
