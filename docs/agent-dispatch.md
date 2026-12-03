@@ -104,6 +104,21 @@ hours. A send with an uncertain result is held to avoid duplicate posts.
 Pending copies stay bound to the original destination. Use a destination
 whose members can receive the fleet-wide briefing.
 
+### Initiative daily updates
+
+Set `agentDispatch.morningSummary` to `{ "scope": "initiative", "timezone": "Europe/London" }`
+to publish the morning update to Subspace. Use the Rear Admiral's signed API socket. If issue
+dispatch uses a separate connection, set `morningSummary.socketPath` to the signed socket.
+The socket must allow identity and fleet reads, activity discovery and daily-update publication.
+Use a Subspace API version with initiative daily-update routes before switching this setting on.
+
+At 08:30 local time, Stargate checks each initiative's recorded activity since the previous
+scheduled cut-off. The API builds each update from current, authorised evidence at publication.
+It saves the schedule progress and any unpublished updates locally to recover after a restart.
+The gateway publishes to the initiative's dated feed. It retries failed deliveries,
+with a 15-minute wait after an authentication, permission or missing-route response.
+New updates go before retries. This mode publishes to Subspace only.
+
 ## Decision outcomes by direct message
 
 Set `agentDispatch.decisionOutcomeDms` to `true` when the Subspace API

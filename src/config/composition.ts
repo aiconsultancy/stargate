@@ -56,6 +56,7 @@ import {
   settingsURL,
   settingsUUID,
   subspaceAgentsSchema,
+  summaryTimezoneSchema,
   teamsDesignReview,
 } from "./settings-schema";
 import { transcriptionSchema } from "../chat/transcription/config";
@@ -255,23 +256,6 @@ export const agentDispatchDefaults = {
   retryLadderSeconds: [3600, 10_800, 21_600, 43_200],
 } as const;
 
-const summaryTimezoneSchema = Schema.String.check(
-  settingsRefine(
-    (timezone) => {
-      try {
-        const resolved = new Intl.DateTimeFormat("en", {
-          timeZone: timezone,
-        }).resolvedOptions();
-
-        return Boolean(resolved.timeZone) && !/^[+-]/.test(timezone);
-      } catch {
-        return false;
-      }
-    },
-    { message: "Use an IANA timezone such as Europe/Lisbon" },
-  ),
-);
-
 const summaryRegistration = Schema.String.check(
   settingsPattern(/^[a-z0-9][a-z0-9_-]{0,63}$/),
 );
@@ -299,6 +283,8 @@ const morningSummarySchema = Schema.Union([
     channel: Schema.optional(ircChannel),
     timezone: Schema.optional(summaryTimezoneSchema),
     destination: Schema.optional(summaryDestinationSchema),
+    scope: Schema.optional(Schema.Literal("initiative")),
+    socketPath: Schema.optional(absolutePath),
   }),
 ]);
 
@@ -765,10 +751,14 @@ const checkDispatchConfiguration = settingsCheck<typeof configFields.Type>(
 
     const summary = agentDispatch.morningSummary;
 
+    const initiativeUpdates =
+      typeof summary === "object" && summary.scope === "initiative";
+
     if (
       typeof target !== "string" &&
       summary !== undefined &&
       summary !== false &&
+      !initiativeUpdates &&
       (!connection || !morningSummaryChannel(agentDispatch, target))
     ) {
       context.addIssue({
@@ -781,6 +771,19 @@ const checkDispatchConfiguration = settingsCheck<typeof configFields.Type>(
 
     const destination =
       typeof summary === "object" ? summary.destination : undefined;
+
+    if (
+      initiativeUpdates &&
+      (destination ||
+        (!summary.socketPath && !(connection && "socketPath" in connection)))
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["agentDispatch", "morningSummary"],
+        message:
+          "Initiative updates require a signed API socket and publish to Subspace only",
+      });
+    }
 
     if (destination && !summaryDestinationAvailable(destination, bots, teams)) {
       context.addIssue({
