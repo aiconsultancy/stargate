@@ -24,8 +24,17 @@ const directory = Schema.String.check(
   ),
 );
 
-/** Projects a crew configuration may add to its default context. */
-export const MAX_CREW_PROJECTS = 8;
+/**
+ * Projects a crew configuration may add to its default context.
+ *
+ * Each project context costs something even when idle: every plugin location
+ * opens its state database, active question polling adds a loop per context,
+ * and the captain's completion-wake pass visits contexts in turn, up to 10
+ * seconds each. Sessions, worktrees and report rows grow with members times
+ * contexts, which `MAX_CREW_CONTEXTS` bounds separately and first for crews
+ * of three or more.
+ */
+export const MAX_CREW_PROJECTS = 16;
 
 const projectRecordSchema = settingsRecord(
   effectProjectKeySchema,
@@ -43,8 +52,7 @@ const projectRecordSchema = settingsRecord(
     ) {
       context.addIssue({
         code: "custom",
-        message:
-          "Configure at most eight additional projects; default is the existing context.",
+        message: `Configure at most ${MAX_CREW_PROJECTS} additional projects; default is the existing context.`,
       });
     }
   }),
