@@ -42,6 +42,28 @@ no agent turn. Upgrade the captains with the rear admiral so the crew plugin
 can answer. A request with an uncertain server receipt waits until its next
 reminder window before it can repeat.
 
+## Wake captains on issue replies
+
+Enable `agentDispatch.assignmentRequests.commentReplyWake` on a rear admiral
+whose IRC registration has an audit channel. Use a Subspace API version that
+records `issueCommentAdded` events in its audit feed. New human replies queue
+a request for the issue's currently assigned captain in that
+captain's configured ship channel. Root comments, imported comments and
+agent replies are excluded. People can reply without mentioning the captain.
+
+The request carries the issue key and reply ID. The captain reads the reply
+in Subspace. After the IRC server confirms the request, Stargate queues an
+audit entry with the captain and a link to the request. The receipt confirms
+IRC acceptance. The captain's response follows separately.
+
+The first poll starts a checkpoint without replaying older comments. A
+private SQLite ledger records pending replies and suppresses duplicates
+across polls and restarts. Stargate retries when the captain is offline,
+the recipient changes before sending, or the queued send expires. It holds
+an uncertain send to avoid waking the captain twice. A private
+API relay must permit the scoped issue-comment audit query and retain its
+paging cursor.
+
 ## Morning fleet summary
 
 At 08:30 every day, Stargate checks the previous 24 hours for activity before
