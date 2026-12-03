@@ -217,11 +217,13 @@ URL. The Teams manifest needs a personal bot scope and `supportsFiles: true`.
 Installers can require the `teamsAttachmentFiles: 1` officer-tools contract
 marker when the host list is nonempty to detect releases that can read it.
 
-Attach a PDF, UTF-8 plain text, Markdown, CSV or JSON file to a personal message.
-The limit is 10 MiB per file and 25 MiB total across all attachments in the
-message. Stargate passes the file bytes to the backend with a generated name.
-Use a backend that accepts the selected file type. Pasted inline screenshots
-continue to use the Bot Connector.
+Attach a PDF (`.pdf`), UTF-8 plain text (`.txt`), Markdown (`.md`), CSV, JSON,
+Word (`.docx`) or Excel (`.xlsx`) file to a personal message. The limit is
+10 MiB per file and 25 MiB total per message. Stargate accepts macro-free
+Word and Excel files and keeps their filename when it is safe to use.
+Stargate passes the original file bytes to the backend. Use a backend that
+accepts the selected file type. Pasted inline screenshots continue to use
+the Bot Connector.
 
 Stargate uses the registration's managed identity to request a file token
 for the exact configured download host. It checks the file tenant against the

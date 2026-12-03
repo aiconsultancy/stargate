@@ -1,11 +1,14 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { Result, Schema } from "effect";
 import pino from "pino";
 import { maxAttachmentBytes } from "../src/chat/attachments/attachments";
 import { Gateway } from "../src/gateway/gateway";
 import { teamsSchema } from "../src/config";
 import { decodeSettings } from "../src/config/settings-errors";
+import { activitySchema } from "../src/transports/teams/activity";
 import { TeamsDocuments } from "../src/transports/teams/inbound-documents";
+import { wordMime } from "../src/transports/teams/office-document";
 import { allowedActivity } from "../src/transports/teams/registration";
 import {
   activity,
@@ -21,6 +24,17 @@ const host = "example-my.sharepoint.com";
 const path = "/_layouts/15/download.aspx?token=+%2B'%22";
 const documentUrl = `https://${host}${path}`;
 const fileType = "application/vnd.microsoft.teams.file.download.info";
+
+const excelMime =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+const workbook = readFileSync(
+  new URL("./fixtures/teams-workbook.xlsx", import.meta.url),
+);
+
+const wordDocument = readFileSync(
+  new URL("./fixtures/teams-document.docx", import.meta.url),
+);
 
 function file(content: object = {}) {
   return {
@@ -519,6 +533,64 @@ describe("Teams shared conversations and quoted replies", () => {
 });
 
 describe("Teams personal document receipt", () => {
+  test.each([
+    [
+      excelMime,
+      "Daily Trade Example.xlsx",
+      "Daily Trade Example.xlsx",
+      workbook,
+    ],
+    ["application/octet-stream", "../unsafe.xlsx", "document-1.xlsx", workbook],
+    ["text/plain", "Daily Trade Example.xlsx", undefined, workbook],
+    [excelMime, "Fake workbook.xlsx", undefined, "<html>Sign in</html>"],
+    [wordMime, "Example.docx", "Example.docx", wordDocument],
+    ["application/pdf", "Example.pdf", "document-1.pdf", "%PDF-1.7\n"],
+    ["text/plain", "Example.txt", "document-1.txt", "Plain text example\n"],
+  ])(
+    "validates a Teams document served as %s (%s)",
+    async (mime, name, savedName, body) => {
+      const extension = name.split(".").at(-1);
+      const headers = { "content-type": mime };
+      const fixture = documentFixture(() => new Response(body, { headers }));
+      const signal = AbortSignal.timeout(2000);
+
+      try {
+        const current = Schema.decodeUnknownSync(activitySchema)(
+          activity({
+            attachments: [{ ...file({ fileType: extension }), name }],
+          }),
+        );
+
+        const job = await fixture.running(current);
+        const transport = fixture.registration.delivery.files;
+
+        if (!transport) {
+          throw new Error("Missing attachment transport");
+        }
+
+        const refs = fixture.store.attachmentRecords.inputFiles(job.id);
+        const download = transport.download(refs, job.channel, signal);
+
+        if (!savedName) {
+          await expect(download).rejects.toThrow();
+
+          return;
+        }
+
+        const attachments = await download;
+        expect(attachments[0]).toMatchObject({
+          name: savedName,
+          mime: mime === "application/octet-stream" ? excelMime : mime,
+        });
+        expect(Buffer.from(attachments[0]?.data ?? [])).toEqual(
+          Buffer.from(body),
+        );
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
   test("the gateway reports unavailable documents to the original Teams request", async () => {
     const fixture = documentFixture(() => new Response(null, { status: 403 }));
 
@@ -790,6 +862,7 @@ describe("Teams personal document receipt", () => {
         file({ downloadUrl: documentUrl.replace(host, host + ":443") }),
         file({ downloadUrl: documentUrl + "\n" }),
         file({ fileType: "exe" }),
+        file({ fileType: "xlsm" }),
       ];
 
       for (const [index, attachment] of invalid.entries()) {

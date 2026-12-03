@@ -11,6 +11,12 @@ import {
 } from "../../chat/attachments/attachments";
 import type { TeamsConfig } from "../../config";
 import { ManagedIdentityTokenProvider, untilAborted } from "./connector";
+import {
+  excelMime,
+  isOfficeDocument,
+  officeDocumentTypes,
+  wordMime,
+} from "./office-document";
 import { readAttachmentResponse } from "./inbound-body";
 import type { TeamsActivity } from "./activity";
 
@@ -28,6 +34,8 @@ const documentTypes: ReadonlyMap<string, string> = new Map([
   ["csv", "text/csv"],
   ["json", "application/json"],
   ["pdf", "application/pdf"],
+  ["xlsx", excelMime],
+  ["docx", wordMime],
 ]);
 
 const contentSchema = Schema.Struct({
@@ -44,6 +52,7 @@ type DocumentSource = {
   path: string;
   extension: string;
   mime: string;
+  name?: string;
   expires: number;
 };
 
@@ -60,10 +69,10 @@ export function isDocumentRef(ref: string) {
 
 function documentSource(
   activity: TeamsActivity,
-  content: unknown,
+  document: NonNullable<TeamsActivity["attachments"]>[number],
   tenant: string,
 ) {
-  const decoded = decodeContent(content);
+  const decoded = decodeContent(document.content);
 
   if (Result.isFailure(decoded)) {
     return;
@@ -94,12 +103,21 @@ function documentSource(
     return;
   }
 
+  const name = document.name;
+
   return {
     channel: activity.conversation.id,
     hostname,
     path,
     extension,
     mime,
+    ...(officeDocumentTypes.has(mime) &&
+      typeof name === "string" &&
+      name.length <= 200 &&
+      name.trim() === name &&
+      name.length > extension.length + 1 &&
+      name.toLowerCase().endsWith(`.${extension}`) &&
+      !/[\p{Cc}\p{Cf}/\\:*?"<>|]/u.test(name) && { name }),
     expires: Date.now() + documentTTL,
   };
 }
@@ -155,12 +173,20 @@ export function requestDocument(
   });
 }
 
-function validateDocument(data: Uint8Array, mime: string, declared: string) {
+async function validateDocument(
+  data: Uint8Array,
+  mime: string,
+  declared: string,
+  signal: AbortSignal,
+) {
+  const officePartType = officeDocumentTypes.get(mime);
+  const textDocument = mime !== "application/pdf" && !officePartType;
+
   if (
     declared &&
     declared !== "application/octet-stream" &&
     declared !== mime &&
-    !(declared === "text/plain" && mime !== "application/pdf")
+    !(declared === "text/plain" && textDocument)
   ) {
     throw new Error("Unexpected Teams document content type");
   }
@@ -168,6 +194,20 @@ function validateDocument(data: Uint8Array, mime: string, declared: string) {
   if (mime === "application/pdf") {
     if (Buffer.from(data.subarray(0, 5)).toString("ascii") !== "%PDF-") {
       throw new Error("Invalid Teams PDF");
+    }
+
+    return;
+  }
+
+  if (officePartType) {
+    const valid = await isOfficeDocument(data, officePartType, signal).catch(
+      () => false,
+    );
+
+    signal.throwIfAborted();
+
+    if (!valid) {
+      throw new Error("Invalid Teams Office document");
     }
 
     return;
@@ -245,11 +285,7 @@ export class TeamsDocuments {
     const pending = new Map<string, DocumentSource>();
 
     for (const document of documents) {
-      const source = documentSource(
-        activity,
-        document.content,
-        this.config.tenantId,
-      );
+      const source = documentSource(activity, document, this.config.tenantId);
 
       if (!source || !this.tokens.has(source.hostname)) {
         return refused;
@@ -330,11 +366,11 @@ export class TeamsDocuments {
           ?.trim()
           .toLowerCase() ?? "";
 
-      validateDocument(data, source.mime, declared);
+      await validateDocument(data, source.mime, declared, signal);
       signal.throwIfAborted();
 
       files.push({
-        name: `document-${files.length + 1}.${source.extension}`,
+        name: source.name ?? `document-${files.length + 1}.${source.extension}`,
         mime: source.mime,
         data,
       });

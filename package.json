@@ -38,12 +38,15 @@
     "croner": "^11.0.1",
     "effect": "4.1.0",
     "jose": "6.2.17",
-    "pino": "^10.4.0"
+    "pino": "^10.4.0",
+    "saxes": "6.0.0",
+    "yauzl": "3.4.0"
   },
   "devDependencies": {
     "@hona/strobe": "0.44.0",
     "@oxlint/plugins": "1.93.0",
     "@types/bun": "^1.4.4",
+    "@types/yauzl": "3.4.0",
     "oxfmt": "0.79.0",
     "oxlint": "1.93.0",
     "playwright-core": "1.65.1",
