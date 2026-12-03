@@ -1888,9 +1888,21 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
     },
   });
 
+  const annotated = { ...outcome, answerNotes: "Keep the comment private." };
+  expect(await messenger.decisionOutcome(captain, annotated, signal)).toBe(
+    true,
+  );
+  expect(messages[2]).toEqual({
+    target: "Captain-A-Current",
+    text: "Captain-A-Current: D-00042-NAV was rejected.",
+    tags: {
+      "+draft/fleet-decision-outcome": "1",
+      "+draft/fleet-decision-comment": "1",
+    },
+  });
   sameRecipient = false;
   expect(await messenger.decisionOutcome(captain, design, signal)).toBe(false);
-  expect(messages).toHaveLength(2);
+  expect(messages).toHaveLength(3);
 
   sameRecipient = true;
   messageId = undefined;
