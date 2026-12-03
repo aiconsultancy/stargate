@@ -70,6 +70,24 @@ const walkSchema = Schema.Struct({
   hold: Schema.optional(Schema.String),
 });
 
+type QueuedAssignmentControl = {
+  issue: string;
+  account: string;
+  blocker: string | null;
+  receipt: string;
+};
+
+export type AssignmentRequestState = {
+  issue: string;
+  assignee: string;
+  cycle: string;
+  attempts: number;
+  lastAt: number | null;
+  blocker: string | null;
+  commented: number;
+  escalated: number;
+};
+
 export type AssignmentWalk = typeof walkSchema.Type;
 
 export type DispatchOfferRecord = typeof offerSchema.Type;
@@ -104,6 +122,15 @@ export class DispatchLedger {
         PRIMARY KEY(issue, assignee)
       );
       CREATE INDEX IF NOT EXISTS dispatch_notified_captain ON dispatch_notified(assignee, sent, at);
+      CREATE TABLE IF NOT EXISTS dispatch_assignment_controls (
+        issue TEXT NOT NULL, account TEXT NOT NULL, blocker TEXT,
+        receipt TEXT NOT NULL, PRIMARY KEY (issue, account)
+      );
+      CREATE TABLE IF NOT EXISTS dispatch_assignment_requests (
+        issue TEXT PRIMARY KEY, assignee TEXT NOT NULL, cycle TEXT NOT NULL,
+        attempts INTEGER NOT NULL, lastAt INTEGER, blocker TEXT,
+        commented INTEGER NOT NULL, escalated INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS dispatch_decision_outcomes (
         id TEXT PRIMARY KEY
       );
@@ -269,6 +296,89 @@ export class DispatchLedger {
         "INSERT INTO dispatch_notified(issue, assignee, identifier, at, sent) VALUES(?,?,?,?,1) ON CONFLICT(issue,assignee) DO UPDATE SET identifier=excluded.identifier, at=excluded.at, sent=1",
       )
       .run(issue, assignee, identifier, Math.floor(at));
+  }
+
+  public queueAssignmentControl(control: QueuedAssignmentControl) {
+    this.db.run(
+      "INSERT OR REPLACE INTO dispatch_assignment_controls (issue,account,blocker,receipt) VALUES (?,?,?,?)",
+      [control.issue, control.account, control.blocker, control.receipt],
+    );
+  }
+
+  public assignmentControls() {
+    return this.db
+      .query<QueuedAssignmentControl, []>(
+        "SELECT * FROM dispatch_assignment_controls ORDER BY rowid",
+      )
+      .all();
+  }
+
+  public consumeAssignmentControl(
+    input: QueuedAssignmentControl,
+    apply: () => void,
+  ) {
+    this.db.transaction(() => {
+      const clear = this.db.run(
+        "DELETE FROM dispatch_assignment_controls WHERE issue=? AND account=? AND receipt=?",
+        [input.issue, input.account, input.receipt],
+      );
+
+      if (clear.changes) {
+        apply();
+      }
+    })();
+  }
+
+  public assignmentRequest(issue: string, assignee: string) {
+    return this.db
+      .query<AssignmentRequestState, [string, string]>(
+        "SELECT * FROM dispatch_assignment_requests WHERE issue=? AND assignee=?",
+      )
+      .get(issue, assignee);
+  }
+
+  public saveAssignmentRequest(state: AssignmentRequestState) {
+    this.db.run(
+      `INSERT INTO dispatch_assignment_requests
+        (issue, assignee, cycle, attempts, lastAt, blocker, commented, escalated)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(issue) DO UPDATE SET assignee=excluded.assignee,
+         cycle=excluded.cycle, attempts=excluded.attempts, lastAt=excluded.lastAt,
+         blocker=excluded.blocker, commented=excluded.commented, escalated=excluded.escalated`,
+      [
+        state.issue,
+        state.assignee,
+        state.cycle,
+        state.attempts,
+        state.lastAt,
+        state.blocker,
+        state.commented,
+        state.escalated,
+      ],
+    );
+  }
+
+  public forgetFinishedAssignments(
+    scanned: ReadonlyMap<string, unknown>,
+    waiting: ReadonlyMap<string, string>,
+  ) {
+    const rows = this.db
+      .query<{ issue: string; assignee: string }, []>(
+        "SELECT issue, assignee FROM dispatch_assignment_requests",
+      )
+      .all();
+
+    const remove = this.db.query(
+      "DELETE FROM dispatch_assignment_requests WHERE issue=?",
+    );
+
+    this.db.transaction(() => {
+      for (const { issue, assignee } of rows) {
+        if (scanned.has(assignee) && waiting.get(issue) !== assignee) {
+          remove.run(issue);
+        }
+      }
+    })();
   }
 
   public decisionOutcomeSent(id: string) {

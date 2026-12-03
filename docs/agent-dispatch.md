@@ -20,10 +20,21 @@ under `src/coordination/fleet/dispatch/`.
    ship channel. The captain's gateway first checks for an idle crew member
    with no queued work and no usage cooldown. The request asks the captain
    to reply in its thread and move the issue to In Progress when work starts.
-   A still-waiting issue is eligible for a reminder after four hours, when
-   crew are available again. That includes assigned trackers in Backlog or
-   Todo. The rear admiral leaves at least five minutes between requests to
-   the same captain. Assignments to crew, the rear admiral or people are skipped.
+   A still-waiting issue is eligible for up to two reminders, each at least
+   24 hours after the last request by default. This includes assigned trackers
+   in Backlog or Todo. The rear admiral leaves at least five minutes between
+   requests to the same captain. Assignments to crew, the rear admiral or
+   people are skipped.
+
+   A captain can reply `Blocked EX-1: reason` as the first line in the ship
+   channel. Stargate records the reason on the issue, pauses requests and
+   queues a review for the rear admiral. An assignment still waiting one
+   reminder interval after the third request gets the same handoff, with an
+   unknown blocker. The captain can reply `Resume EX-1` in the ship channel
+   after the blocker clears. The rear admiral or a configured fleet operator
+   can also use `Resume EX-1` in fleet command. Reassigning an issue lets the
+   new captain receive their own requests.
+
 2. **Ready for agents.** When an unassigned issue in this fleet is flagged
    _Ready for agents_, the rear admiral offers it to the captains one at a
    time. Each captain has `answerTimeoutSeconds` (default 5 minutes) to accept
@@ -228,7 +239,7 @@ that changes it is refused as restart-only.
     },
     "captainAccounts": { "example-captain": "example-captain-irc" },
     "assignmentRequests": {
-      "reminderSeconds": 14400,
+      "reminderSeconds": 86400,
       "shipChannels": { "example-captain-irc": "#example-ship" }
     },
     "pollIntervalSeconds": 120,

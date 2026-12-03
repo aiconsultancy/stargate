@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { join } from "node:path";
 import pino from "pino";
 import { AssignedWork } from "../src/coordination/fleet/dispatch/assigned-work";
 import type { DispatchIssue } from "../src/coordination/fleet/dispatch/api";
@@ -12,6 +13,7 @@ import {
   answer,
   fixture,
   removeDirectories,
+  tempDirectory,
 } from "./agent-dispatch-fixture";
 
 afterEach(removeDirectories);
@@ -56,8 +58,10 @@ test("assigned work waits for crew and reminds a captain only while the issue is
   const asks: string[] = [];
 
   const work = new AssignedWork({
+    escalate: () => true,
     offersEnabled: true,
     api: {
+      async comment() {},
       async assignedIssues(accounts, since, _cursor, _signal, filter) {
         expect(accounts).toEqual([CAPTAIN_A]);
         expect(since).toBeUndefined();
@@ -125,8 +129,10 @@ test("an issue reassigned during the capacity probe is not sent to its former ca
   let asked = false;
 
   const work = new AssignedWork({
+    escalate: () => true,
     offersEnabled: true,
     api: {
+      async comment() {},
       async assignedIssues() {
         return { items: [issue], next: undefined };
       },
@@ -188,6 +194,7 @@ test("a stalled capacity check leaves other captains and Ready for agents answer
   const sent = Promise.withResolvers<string>();
 
   const work = new AssignedWork({
+    escalate: () => true,
     offersEnabled: true,
     api: f.api,
     ledger: f.ledger,
@@ -243,8 +250,10 @@ test("a new assignment comes before reminders on an earlier page", async () => {
   );
 
   const work = new AssignedWork({
+    escalate: () => true,
     offersEnabled: true,
     api: {
+      async comment() {},
       async assignedIssues(_accounts, _since, cursor) {
         return cursor
           ? { items: [fresh], next: undefined }
@@ -291,6 +300,194 @@ test("a new assignment comes before reminders on an earlier page", async () => {
     await work.poll([captain], signal);
     await work.poll([captain], signal);
     expect(asked).toEqual(["EX-2", "EX-1"]);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("three requests survive a restart and lead to one escalation after the final response window", async () => {
+  const clock = new Clock();
+  const directory = await tempDirectory();
+  const path = join(directory, "dispatch.sqlite");
+  let ledger = new DispatchLedger(path);
+  let ticket = pending();
+  let capacity = true;
+  let asks = 0;
+  const comments: string[] = [];
+  const escalations: string[] = [];
+
+  const open = () =>
+    new AssignedWork({
+      api: {
+        async assignedIssues() {
+          return { items: [ticket], next: undefined };
+        },
+        async issue() {
+          return ticket;
+        },
+        async comment(_issue, text) {
+          comments.push(text);
+        },
+      },
+      requests: {
+        async hasCapacity() {
+          return capacity;
+        },
+        async ask() {
+          asks++;
+
+          return true;
+        },
+      },
+      ledger,
+      reminderMs: 24 * HOUR,
+      captainIntervalMs: 5 * MINUTE,
+      offersEnabled: false,
+      escalate: ({ identifier }) => {
+        escalations.push(identifier);
+
+        return true;
+      },
+      log: pino({ level: "silent" }),
+      now: clock.now,
+    });
+
+  try {
+    const initial = open();
+    await initial.poll([captain], signal);
+    clock.advance(24 * HOUR);
+    await initial.poll([captain], signal);
+    expect(asks).toBe(2);
+    ledger.close();
+    ledger = new DispatchLedger(path);
+    const restarted = open();
+    clock.advance(24 * HOUR);
+    await restarted.poll([captain], signal);
+    expect(asks).toBe(3);
+    capacity = false;
+    clock.advance(24 * HOUR - 1);
+    await restarted.poll([captain], signal);
+    expect(comments).toEqual([]);
+    clock.advance(1);
+    await restarted.poll([captain], signal);
+    expect(comments).toEqual([
+      expect.stringContaining(
+        "No pickup after three requests. Blocker unknown.",
+      ),
+    ]);
+    expect(escalations).toEqual([ticket.identifier]);
+    clock.advance(24 * HOUR);
+    await restarted.poll([captain], signal);
+    expect(asks).toBe(3);
+    expect(escalations).toHaveLength(1);
+    expect(comments).toHaveLength(1);
+
+    ticket = {
+      ...ticket,
+      assignee: ticket.assignee && { ...ticket.assignee, userId: CAPTAIN_B },
+    };
+    capacity = true;
+
+    const successor = {
+      userId: CAPTAIN_B,
+      account: "captain-b",
+      name: "captain-b",
+    };
+
+    await restarted.poll([captain, successor], signal);
+    expect(asks).toBe(4);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("only the assignee can report a blocker, and resume enables a fresh request", async () => {
+  const clock = new Clock();
+  const ledger = new DispatchLedger(":memory:");
+  const ticket = pending();
+  let asks = 0;
+  let available = true;
+  let canQueue = false;
+  const comments: string[] = [];
+  const review = { attempted: 0, queued: 0 };
+
+  const work = new AssignedWork({
+    api: {
+      async assignedIssues() {
+        return { items: [ticket], next: undefined };
+      },
+      async issue() {
+        return ticket;
+      },
+      async comment(_issue, text) {
+        comments.push(text);
+      },
+    },
+    requests: {
+      async hasCapacity() {
+        return available;
+      },
+      async ask() {
+        asks++;
+
+        return true;
+      },
+    },
+    ledger,
+    reminderMs: 24 * HOUR,
+    captainIntervalMs: 5 * MINUTE,
+    offersEnabled: false,
+    escalate: () => {
+      review.attempted++;
+
+      if (canQueue) {
+        review.queued++;
+      }
+
+      return canQueue;
+    },
+    log: pino({ level: "silent" }),
+    now: clock.now,
+  });
+
+  try {
+    await work.poll([captain], signal);
+    available = false;
+    work.control({
+      issue: ticket.identifier,
+      account: "different-captain",
+      blocker: "wrong sender",
+    });
+    await work.poll([captain], signal);
+    expect(comments).toEqual([]);
+    work.control({
+      issue: ticket.identifier,
+      account: captain.account,
+      blocker: "Waiting for approval.",
+    });
+    await work.poll([captain], signal);
+    expect(comments).toEqual([
+      expect.stringContaining("Waiting for approval."),
+    ]);
+    expect(review).toEqual({ attempted: 1, queued: 0 });
+    canQueue = true;
+    await work.poll([captain], signal);
+    expect(review).toEqual({ attempted: 2, queued: 1 });
+    expect(comments).toHaveLength(1);
+    clock.advance(24 * HOUR);
+    available = true;
+    await work.poll([captain], signal);
+    expect(asks).toBe(1);
+    work.control({
+      issue: ticket.identifier,
+      account: captain.account,
+      blocker: null,
+    });
+    await work.poll([captain], signal);
+    expect(asks).toBe(2);
+    expect(ledger.assignmentRequest(ticket.id, captain.userId)?.attempts).toBe(
+      1,
+    );
   } finally {
     ledger.close();
   }

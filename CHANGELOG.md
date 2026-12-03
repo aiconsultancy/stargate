@@ -11,10 +11,14 @@
   admiral has the dispatch API connection and a Starbase channel.
 - New flag: `agentDispatch.assignmentRequests.commentReplyWake` wakes the
   assigned captain when a human replies to an issue comment. The default is off.
-- Default changes: none.
+- Default change: assigned-work reminders wait 24 hours between requests.
 - Enabled by default: `agentDispatch.morningSummary` on eligible rear admirals.
 
 ### Changes
+
+- Assigned work gets at most three requests before Stargate asks the rear
+  admiral to review it. Captains can report a blocker to pause reminders and
+  resume them once the blocker clears.
 
 - Slack decision cards direct choices that require notes to Subspace Decisions.
 

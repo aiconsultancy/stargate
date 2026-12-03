@@ -23,6 +23,7 @@ import {
   isRearAdmiral,
 } from "../../coordination/fleet/dispatch/irc";
 import {
+  assignmentControl,
   dispatchTag,
   parseDispatchMarker,
 } from "../../coordination/fleet/dispatch/protocol";
@@ -338,7 +339,7 @@ export class IrcShip {
    * account and reply are still unchecked.
    */
   public dispatchListener:
-    | ((message: IrcMessage, fold: (value: string) => string) => void)
+    | ((message: IrcMessage, fold: (value: string) => string) => boolean | void)
     | undefined;
   public assignmentPrompt:
     | ((dispatchID: string) => string | undefined)
@@ -1003,6 +1004,16 @@ export class IrcShip {
             this.receive(identity, client, message, attachments, replay);
           }
         },
+        ownChannelMessage: (message) => {
+          if (
+            !detached() &&
+            this.open() &&
+            this.config.fleetPolicy?.role === "rear_admiral" &&
+            assignmentControl(message.params[1] ?? "")
+          ) {
+            this.dispatchListener?.(message, client.fold);
+          }
+        },
         sent: (sent) => {
           if (!detached()) {
             this.mirrorOutgoing(identity, client, sent);
@@ -1263,6 +1274,27 @@ export class IrcShip {
     const oldest = Date.now() - this.config.catchUpHours * 3_600_000;
 
     if (replay && (!time || Date.parse(time) < oldest)) {
+      return;
+    }
+
+    if (
+      !replay &&
+      member.role === "captain" &&
+      this.dispatchListener &&
+      message.command === "PRIVMSG" &&
+      assignmentControl(message.params[1] ?? "") &&
+      (ircDispatchAnswerAllowed(message, {
+        config: this.config,
+        member,
+        fold: client.fold,
+        joined: (channel) => client.inChannel(channel),
+      }) ||
+        (this.config.fleetPolicy?.role === "rear_admiral" &&
+          client.fold(message.tags.get("account") ?? "") ===
+            client.fold(member.account) &&
+          client.inChannel(message.params[0] ?? ""))) &&
+      this.dispatchListener(message, client.fold)
+    ) {
       return;
     }
 

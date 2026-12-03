@@ -212,7 +212,9 @@ export class DispatchPolling {
       case "requests":
         this.pollAssignmentMode = (signal) => {
           mode.work.start(
-            this.eligibleCaptains(),
+            [...(this.roster?.captains.values() ?? [])].filter((captain) =>
+              this.authorisedCaptain(captain),
+            ),
             AbortSignal.any([signal, this.assignmentIdentity.signal]),
           );
         };
@@ -384,21 +386,14 @@ export class DispatchPolling {
     this.options.ledger.prune(this.now());
   }
 
-  private eligibleCaptain(captain: Captain) {
+  private authorisedCaptain(captain: Captain) {
     const account = captain.registeredAccount;
 
     return (
-      captain.available &&
       captain.reachable &&
       (!account ||
         (this.settings.sameAccount?.(account, captain.account) ??
           account === captain.account))
-    );
-  }
-
-  private eligibleCaptains() {
-    return [...(this.roster?.captains.values() ?? [])].filter((captain) =>
-      this.eligibleCaptain(captain),
     );
   }
 
@@ -431,7 +426,8 @@ export class DispatchPolling {
 
           if (
             !captain?.registeredAccount ||
-            !this.eligibleCaptain(captain) ||
+            !captain.available ||
+            !this.authorisedCaptain(captain) ||
             !(await messenger.decisionOutcome(captain, outcome, signal))
           ) {
             continue;

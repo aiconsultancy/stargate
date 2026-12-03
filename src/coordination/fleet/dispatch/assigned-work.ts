@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
 import { type DispatchApi, DispatchApiError, type DispatchIssue } from "./api";
-import type { DispatchLedger } from "./ledger";
+import type { AssignmentRequestState, DispatchLedger } from "./ledger";
 import { type CaptainRef, isMarkerIssue } from "./protocol";
 
 export interface AssignmentRequests {
@@ -12,6 +13,14 @@ export interface AssignmentRequests {
   ): Promise<boolean | "skip" | "unconfirmed">;
 }
 
+export type AssignmentControl = {
+  issue: string;
+  account?: string;
+  blocker: string | null;
+};
+
+export type AssignmentEscalation = { cycle: string; identifier: string };
+
 function waiting(issue: DispatchIssue) {
   return (
     isMarkerIssue(issue.identifier) &&
@@ -21,6 +30,23 @@ function waiting(issue: DispatchIssue) {
 }
 
 const capacityChecksAtOnce = 4;
+const maxAttempts = 3;
+const noPickup = "No pickup after three requests. Blocker unknown.";
+
+function newRequest(issue: string, assignee: string): AssignmentRequestState {
+  return {
+    issue,
+    assignee,
+    cycle: randomUUID(),
+    attempts: 0,
+    lastAt: null,
+    blocker: null,
+    commented: 0,
+    escalated: 0,
+  };
+}
+
+type AssignmentCaptain = CaptainRef & { available?: boolean };
 
 type Candidate = { issue: DispatchIssue; priority: number };
 
@@ -29,21 +55,98 @@ export class AssignedWork {
   private cursor: string | undefined;
   private rosterKey: string | undefined;
   private candidates = new Map<string, Map<string, Candidate>>();
+  private readonly waiting = new Map<string, string>();
 
   public constructor(
     private readonly options: {
-      api: Pick<DispatchApi, "assignedIssues" | "issue">;
+      api: Pick<DispatchApi, "assignedIssues" | "issue" | "comment">;
       ledger: DispatchLedger;
       requests: AssignmentRequests;
       reminderMs: number;
       captainIntervalMs: number;
       offersEnabled: boolean;
       log: Logger;
+      sameAccount?: (a: string, b: string) => boolean;
+      escalate: (input: AssignmentEscalation) => boolean;
       now?: () => number;
     },
   ) {}
 
-  public start(captains: readonly CaptainRef[], signal: AbortSignal) {
+  public control(input: AssignmentControl) {
+    this.options.ledger.queueAssignmentControl({
+      ...input,
+      account: input.account ?? "",
+      receipt: randomUUID(),
+    });
+  }
+
+  private async applyControls(
+    captains: ReadonlyMap<string, CaptainRef>,
+    signal: AbortSignal,
+  ) {
+    const { api, ledger, sameAccount = (a, b) => a === b } = this.options;
+
+    for (const input of ledger.assignmentControls()) {
+      signal.throwIfAborted();
+      const issue = await api.issue(input.issue, signal);
+      signal.throwIfAborted();
+
+      const captain =
+        issue?.assignee?.kind === "agent"
+          ? captains.get(issue.assignee.userId)
+          : undefined;
+
+      ledger.consumeAssignmentControl(input, () => {
+        if (
+          !issue ||
+          !captain ||
+          !waiting(issue) ||
+          (input.account && !sameAccount(input.account, captain.account))
+        ) {
+          return;
+        }
+
+        const state = ledger.assignmentRequest(issue.id, captain.userId);
+
+        if (input.blocker === null) {
+          if (state?.blocker) {
+            ledger.saveAssignmentRequest(newRequest(issue.id, captain.userId));
+          }
+        } else if (!state?.blocker) {
+          ledger.saveAssignmentRequest({
+            ...(state ?? newRequest(issue.id, captain.userId)),
+            blocker: `Captain ${captain.account} reported a blocker or could not take the work.\n\n${input.blocker}`,
+          });
+        }
+      });
+    }
+  }
+
+  private async escalate(
+    state: AssignmentRequestState,
+    issue: DispatchIssue,
+    signal: AbortSignal,
+  ) {
+    const { api, ledger, escalate } = this.options;
+    state.blocker ??= noPickup;
+    ledger.saveAssignmentRequest(state);
+
+    if (!state.commented) {
+      const body = `${state.blocker}\n\nAssignment reminders are paused. The rear admiral can review the assignment, help resolve the blocker, or resume reminders.`;
+      await api.comment(issue.id, body, signal);
+      state.commented = 1;
+      ledger.saveAssignmentRequest(state);
+    }
+
+    signal.throwIfAborted();
+
+    if (escalate({ cycle: state.cycle, identifier: issue.identifier })) {
+      state.escalated = 1;
+      ledger.saveAssignmentRequest(state);
+    }
+  }
+
+  public start(captains: readonly AssignmentCaptain[], signal: AbortSignal) {
     if (this.running || signal.aborted) {
       return;
     }
@@ -69,7 +172,10 @@ export class AssignedWork {
     await this.running;
   }
 
-  public async poll(captains: readonly CaptainRef[], signal: AbortSignal) {
+  public async poll(
+    captains: readonly AssignmentCaptain[],
+    signal: AbortSignal,
+  ) {
     const {
       api,
       ledger,
@@ -86,11 +192,14 @@ export class AssignedWork {
       this.rosterKey = rosterKey;
       this.cursor = undefined;
       this.candidates.clear();
+      this.waiting.clear();
     }
 
     if (ids.length === 0) {
       return;
     }
+
+    await this.applyControls(byId, signal);
 
     const page = await api
       .assignedIssues(ids, undefined, this.cursor, signal, {
@@ -104,6 +213,7 @@ export class AssignedWork {
         ) {
           this.cursor = undefined;
           this.candidates.clear();
+          this.waiting.clear();
 
           return api.assignedIssues(ids, undefined, undefined, signal, {
             waitingOnly: true,
@@ -127,16 +237,31 @@ export class AssignedWork {
         continue;
       }
 
-      const last = ledger.lastAssignmentRequest(issue.id, captain.userId);
+      this.waiting.set(issue.id, captain.userId);
+      const state = ledger.assignmentRequest(issue.id, captain.userId);
+
+      const last = state
+        ? (state.lastAt ?? undefined)
+        : ledger.lastAssignmentRequest(issue.id, captain.userId);
+
       const recent = ledger.lastRequestForCaptain(captain.userId);
       const offer = ledger.tracked(issue.id);
+      const due = last === undefined || now() - last >= reminderMs;
+
+      const needsEscalation =
+        state !== null &&
+        !state.escalated &&
+        (state.blocker !== null || (state.attempts >= maxAttempts && due));
 
       if (
-        (last !== undefined && now() - last < reminderMs) ||
-        (recent !== undefined && now() - recent < captainIntervalMs) ||
-        (this.options.offersEnabled &&
-          offer?.state === "accepting" &&
-          offer.offer?.captain === captain.userId)
+        !needsEscalation &&
+        (captain.available === false ||
+          !due ||
+          state?.blocker ||
+          (recent !== undefined && now() - recent < captainIntervalMs) ||
+          (this.options.offersEnabled &&
+            offer?.state === "accepting" &&
+            offer.offer?.captain === captain.userId))
       ) {
         continue;
       }
@@ -156,6 +281,8 @@ export class AssignedWork {
       return;
     }
 
+    ledger.forgetFinishedAssignments(byId, this.waiting);
+    this.waiting.clear();
     const candidates = this.candidates;
     this.candidates = new Map();
     const pending = candidates.entries();
@@ -184,14 +311,34 @@ export class AssignedWork {
     const { api, ledger, requests, log, now = Date.now } = this.options;
 
     try {
-      if (signal.aborted || !(await requests.hasCapacity(captain, signal))) {
-        return;
-      }
-
+      signal.throwIfAborted();
+      let capacity: boolean | undefined;
+      let asked = false;
       queue.sort((a, b) => a.priority - b.priority);
 
       for (const { issue } of queue) {
         signal.throwIfAborted();
+        const state = ledger.assignmentRequest(issue.id, captain.userId);
+
+        if (state?.escalated) {
+          continue;
+        }
+
+        const shouldEscalate =
+          state !== null &&
+          (state.blocker !== null || state.attempts >= maxAttempts);
+
+        if (!shouldEscalate) {
+          if (asked) {
+            continue;
+          }
+
+          capacity ??= await requests.hasCapacity(captain, signal);
+
+          if (!capacity) {
+            continue;
+          }
+        }
 
         const current = await api
           .issue(issue.id, signal)
@@ -218,18 +365,30 @@ export class AssignedWork {
           continue;
         }
 
+        if (state && shouldEscalate) {
+          await this.escalate(state, current, signal);
+          continue;
+        }
+
         const sent = await requests.ask(captain, current, signal);
 
         if (sent === "skip") {
           continue;
         }
 
+        asked = true;
+
         if (sent === true || sent === "unconfirmed") {
+          const sentAt = Math.floor(now());
+          const next = state ?? newRequest(current.id, captain.userId);
+          next.attempts++;
+          next.lastAt = sentAt;
+          ledger.saveAssignmentRequest(next);
           ledger.recordAssignmentRequest(
             current.id,
             captain.userId,
             current.identifier,
-            now(),
+            sentAt,
           );
 
           if (sent === "unconfirmed") {
@@ -244,8 +403,6 @@ export class AssignedWork {
             );
           }
         }
-
-        return;
       }
     } catch {
       if (!signal.aborted) {
