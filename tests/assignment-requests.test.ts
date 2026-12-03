@@ -397,15 +397,20 @@ test("three requests survive a restart and lead to one escalation after the fina
     const oldCycle =
       ledger.assignmentRequest(ticket.id, CAPTAIN_A)?.cycle ?? "";
 
+    restarted.control({
+      issue: ticket.identifier,
+      account: successor.account,
+      blocker: "Waiting for approval.",
+    });
     await restarted.poll([successor], signal);
-    expect(asks).toBe(4);
+    expect(asks).toBe(3);
     expect(ledger.activeAssignmentEscalation(oldCycle)).toBe(false);
     ticket = {
       ...ticket,
       assignee: ticket.assignee && { ...ticket.assignee, userId: CAPTAIN_A },
     };
     await restarted.poll([captain, successor], signal);
-    expect(asks).toBe(5);
+    expect(asks).toBe(4);
     expect(ledger.assignmentRequest(ticket.id, CAPTAIN_A)?.attempts).toBe(1);
   } finally {
     ledger.close();

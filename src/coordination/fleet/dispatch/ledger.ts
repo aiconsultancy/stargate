@@ -345,23 +345,43 @@ export class DispatchLedger {
   }
 
   public saveAssignmentRequest(state: AssignmentRequestState) {
-    this.db.run(
-      `INSERT INTO dispatch_assignment_requests
+    this.db.transaction(() => {
+      const previous = this.db
+        .query<{ assignee: string }, [string]>(
+          "SELECT assignee FROM dispatch_assignment_requests WHERE issue=?",
+        )
+        .get(state.issue);
+
+      if (previous && previous.assignee !== state.assignee) {
+        this.retireAssignmentNotice(state.issue, previous.assignee);
+      }
+
+      this.db.run(
+        `INSERT INTO dispatch_assignment_requests
         (issue, assignee, cycle, attempts, lastAt, blocker, commented, escalated)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(issue) DO UPDATE SET assignee=excluded.assignee,
          cycle=excluded.cycle, attempts=excluded.attempts, lastAt=excluded.lastAt,
          blocker=excluded.blocker, commented=excluded.commented, escalated=excluded.escalated`,
-      [
-        state.issue,
-        state.assignee,
-        state.cycle,
-        state.attempts,
-        state.lastAt,
-        state.blocker,
-        state.commented,
-        state.escalated,
-      ],
+        [
+          state.issue,
+          state.assignee,
+          state.cycle,
+          state.attempts,
+          state.lastAt,
+          state.blocker,
+          state.commented,
+          state.escalated,
+        ],
+      );
+    })();
+  }
+
+  private retireAssignmentNotice(issue: string, assignee: string) {
+    // Keep the captain cooldown without treating a finished assignment as a prior request.
+    this.db.run(
+      "UPDATE dispatch_notified SET sent=2 WHERE issue=? AND assignee=? AND sent=1",
+      [issue, assignee],
     );
   }
 
@@ -413,11 +433,7 @@ export class DispatchLedger {
           (current !== undefined || scanned.has(assignee))
         ) {
           remove.run(issue);
-          // Keep the captain cooldown without treating a finished assignment as a prior request.
-          this.db.run(
-            "UPDATE dispatch_notified SET sent=2 WHERE issue=? AND assignee=? AND sent=1",
-            [issue, assignee],
-          );
+          this.retireAssignmentNotice(issue, assignee);
         }
       }
     })();
