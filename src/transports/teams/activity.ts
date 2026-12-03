@@ -54,6 +54,7 @@ export const activitySchema = Schema.Struct({
   attachments: Schema.optional(
     Schema.Array(
       Schema.Struct({
+        name: Schema.optional(Schema.Unknown),
         contentType: Schema.optional(Schema.String),
         contentUrl: Schema.optional(Schema.String),
         content: Schema.optional(Schema.Unknown),
