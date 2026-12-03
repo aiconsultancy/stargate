@@ -125,7 +125,7 @@ export class DispatchLedger {
       CREATE INDEX IF NOT EXISTS dispatch_notified_captain ON dispatch_notified(assignee, sent, at);
       CREATE TABLE IF NOT EXISTS dispatch_assignment_controls (
         issue TEXT NOT NULL, account TEXT NOT NULL, blocker TEXT,
-        receipt TEXT NOT NULL, cycle TEXT, PRIMARY KEY (issue, account)
+        receipt TEXT PRIMARY KEY, cycle TEXT
       );
       CREATE TABLE IF NOT EXISTS dispatch_assignment_requests (
         issue TEXT PRIMARY KEY, assignee TEXT NOT NULL, cycle TEXT NOT NULL,
@@ -280,7 +280,7 @@ export class DispatchLedger {
     return (
       this.db
         .query<{ at: number | null }, [string]>(
-          "SELECT max(at) AS at FROM dispatch_notified WHERE assignee=? AND sent=1",
+          "SELECT max(at) AS at FROM dispatch_notified WHERE assignee=? AND sent IN (1,2)",
         )
         .get(assignee)?.at ?? undefined
     );
@@ -301,7 +301,7 @@ export class DispatchLedger {
 
   public queueAssignmentControl(control: QueuedAssignmentControl) {
     this.db.run(
-      "INSERT OR REPLACE INTO dispatch_assignment_controls (issue,account,blocker,receipt,cycle) VALUES (?,?,?,?,?)",
+      "INSERT INTO dispatch_assignment_controls (issue,account,blocker,receipt,cycle) VALUES (?,?,?,?,?)",
       [
         control.issue,
         control.account,
@@ -406,8 +406,18 @@ export class DispatchLedger {
 
     this.db.transaction(() => {
       for (const { issue, assignee } of rows) {
-        if (scanned.has(assignee) && waiting.get(issue) !== assignee) {
+        const current = waiting.get(issue);
+
+        if (
+          current !== assignee &&
+          (current !== undefined || scanned.has(assignee))
+        ) {
           remove.run(issue);
+          // Keep the captain cooldown without treating a finished assignment as a prior request.
+          this.db.run(
+            "UPDATE dispatch_notified SET sent=2 WHERE issue=? AND assignee=? AND sent=1",
+            [issue, assignee],
+          );
         }
       }
     })();

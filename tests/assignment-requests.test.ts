@@ -394,8 +394,19 @@ test("three requests survive a restart and lead to one escalation after the fina
       name: "captain-b",
     };
 
-    await restarted.poll([captain, successor], signal);
+    const oldCycle =
+      ledger.assignmentRequest(ticket.id, CAPTAIN_A)?.cycle ?? "";
+
+    await restarted.poll([successor], signal);
     expect(asks).toBe(4);
+    expect(ledger.activeAssignmentEscalation(oldCycle)).toBe(false);
+    ticket = {
+      ...ticket,
+      assignee: ticket.assignee && { ...ticket.assignee, userId: CAPTAIN_A },
+    };
+    await restarted.poll([captain, successor], signal);
+    expect(asks).toBe(5);
+    expect(ledger.assignmentRequest(ticket.id, CAPTAIN_A)?.attempts).toBe(1);
   } finally {
     ledger.close();
   }
@@ -482,10 +493,16 @@ test("only the assignee can report a blocker, and resume enables a fresh request
     available = true;
     await work.poll([captain], signal);
     expect(asks).toBe(1);
+    const cycle = ledger.assignmentRequest(ticket.id, CAPTAIN_A)?.cycle;
     work.control({
       issue: ticket.identifier,
-      account: captain.account,
       blocker: null,
+      ...(cycle && { cycle }),
+    });
+    work.control({
+      issue: ticket.identifier,
+      blocker: null,
+      cycle: "old-cycle",
     });
     await work.poll([captain], signal);
     expect(asks).toBe(2);
