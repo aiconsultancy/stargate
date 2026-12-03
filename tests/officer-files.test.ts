@@ -63,6 +63,7 @@ test("officer file tools prepare requested local and written documents without s
       { source: "staged", fileName: "pipe.txt" },
       { source: "staged", fileName: "../output.pdf" },
       { source: "text", fileName: "secrets.txt", text: "private" },
+      { source: "staged", fileName: "sample.pdf", viewerName: "not-an-image" },
       { source: "issue", issue: "X-1", mediaId: "invalid", exports: "/tmp" },
     ];
 
@@ -104,6 +105,8 @@ prototype.chmod = function (mode) {
       exports,
       "--socket",
       join(root, "unused.sock"),
+      "--preview-socket",
+      join(root, "preview.sock"),
     ];
 
     const child = spawnSync(process.execPath, command, {
@@ -148,6 +151,7 @@ prototype.chmod = function (mode) {
     });
 
     const beforeFailure = readdirSync(exports).sort();
+    expect(beforeFailure).toHaveLength(2);
 
     const failure = spawnSync(process.execPath, command, {
       input: requests[0] + "\n",
@@ -161,6 +165,7 @@ prototype.chmod = function (mode) {
 
     expect(files).toEqual(["other", "Requested minutes"]);
     expect(replies.slice(2).map(({ result }) => result.isError)).toEqual([
+      true,
       true,
       true,
       true,

@@ -348,6 +348,9 @@ export const sourceSchema = settingsStruct({
   reference: identifier,
   transport: Schema.Literals(["irc", "teams", "fleet"]),
   account: identifier,
+  displayName: Schema.optional(
+    Schema.String.check(Schema.isBetweenCodePoints(1, 200)),
+  ),
   authority: Schema.Literals(["human", "agent", "context"]),
   role: Schema.optional(Schema.Literals(["rear_admiral", "captain", "crew"])),
   text: Schema.String.check(

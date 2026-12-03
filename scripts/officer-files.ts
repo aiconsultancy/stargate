@@ -15,6 +15,12 @@ import {
 } from "./officer-stdio";
 import { type PreviewBrowser, renderMarkdownPreview } from "./markdown-preview";
 
+import { publishViewerImage } from "./image-viewer";
+import {
+  PreviewRefused,
+  previewName,
+  previewNamePattern,
+} from "./preview-bundle";
 import { RestFiles } from "./officer-rest-files";
 
 const fileLimit = 10 * 1024 * 1024;
@@ -45,7 +51,7 @@ const textTypes = new Set(["md", "markdown", "txt", "text", "csv"]);
 const prepareTool = {
   name: "prepare_file",
   description:
-    "Prepare an issue attachment, an existing Subspace chat upload reference, a named file in your configured staging directory, or a new text document for a requested reply. Default output is a local file publication marker. To create an IRC attachment card readable by all active Subspace members for 30 days, supply a fresh chatUploadId and reuse it on retry. For a labelled Teams image preview of Markdown or text, set preview to teams and use page for additional pages.",
+    "For a Teams image with an original-resolution viewer, supply viewerName when the private preview service is enabled. Prepare an issue attachment, an existing Subspace chat upload reference, a named file in your configured staging directory, or a new text document for a requested reply. Default output is a local file publication marker. To create an IRC attachment card readable by all active Subspace members for 30 days, supply a fresh chatUploadId and reuse it on retry. For a labelled Teams image preview of Markdown or text, set preview to teams and use page for additional pages.",
   inputSchema: {
     type: "object",
     properties: {
@@ -57,6 +63,7 @@ const prepareTool = {
       fileName: { type: "string" },
       text: { type: "string", maxLength: textLimit },
       preview: { type: "string", enum: ["teams"] },
+      viewerName: { type: "string", pattern: previewNamePattern.source },
       page: { type: "integer", minimum: 1, maximum: 100 },
     },
     required: ["source"],
@@ -83,6 +90,7 @@ const chatUploadId = Schema.optionalKey(Schema.String);
 
 const previewFields = {
   preview: Schema.optionalKey(Schema.Literal("teams")),
+  viewerName: Schema.optionalKey(previewName),
   page: Schema.optionalKey(Schema.Int),
 };
 
@@ -172,6 +180,7 @@ type FileConfig = {
   staging: string;
   exports: string;
   browser?: PreviewBrowser;
+  previewSocket?: string;
   rest: boolean;
 };
 
@@ -778,11 +787,35 @@ async function prepareOutput(
   config: FileConfig,
   name: string,
   data: Buffer,
-  options: { preview?: "teams"; page?: number },
+  options: { preview?: "teams"; page?: number; viewerName?: string },
   signal: AbortSignal,
 ) {
   if (!options.preview) {
-    return saveFile(config.exports, name, data);
+    if (!options.viewerName) {
+      return saveFile(config.exports, name, data);
+    }
+
+    if (!config.previewSocket) {
+      throw new Refused(
+        "The private image viewer is unavailable for this officer.",
+      );
+    }
+
+    const viewer = await publishViewerImage(
+      config.previewSocket,
+      options.viewerName,
+      name,
+      data,
+      signal,
+    );
+
+    const link = { viewerUrl: viewer.url, viewerExpiresAt: viewer.expiresAt };
+
+    try {
+      return { ...(await saveFile(config.exports, name, data)), ...link };
+    } catch {
+      return { fileName: name, ...link, inlineUnavailable: true };
+    }
   }
 
   if (!config.browser) {
@@ -876,10 +909,13 @@ async function prepare(input: unknown, config: Config, signal: AbortSignal) {
 
   if (
     (args.page !== undefined && args.preview === undefined) ||
+    (args.viewerName !== undefined &&
+      (args.preview !== undefined ||
+        ("chatUploadId" in args && args.chatUploadId !== undefined))) ||
     (args.preview && "chatUploadId" in args && args.chatUploadId !== undefined)
   ) {
     throw new Refused(
-      "Choose a Teams preview or a chat upload, and use page only for a preview.",
+      "Choose a document preview, image viewer or chat upload. Use page only for a document preview.",
     );
   }
 
@@ -1005,7 +1041,7 @@ async function serve(config: Config) {
         } catch (error) {
           let detail = "Could not prepare the requested file.";
 
-          if (error instanceof Refused) {
+          if (error instanceof Refused || error instanceof PreviewRefused) {
             detail = error.message;
           } else if (deadline.aborted) {
             detail =
@@ -1048,6 +1084,7 @@ async function config(): Promise<Config> {
       playwright: { type: "string" },
       chromium: { type: "string" },
       "browser-cache": { type: "string" },
+      "preview-socket": { type: "string" },
       rest: { type: "boolean" },
       "legacy-upload": { type: "boolean" },
     },
@@ -1116,6 +1153,14 @@ async function config(): Promise<Config> {
     exports,
     rest: values.rest ?? false,
   };
+
+  if (values["preview-socket"]) {
+    if (!isAbsolute(values["preview-socket"])) {
+      throw new Refused("Configure an absolute private preview socket path.");
+    }
+
+    result.previewSocket = values["preview-socket"];
+  }
 
   if (values.playwright) {
     if (

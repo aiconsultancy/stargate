@@ -176,15 +176,28 @@ repository or credential directory. Stargate's prepared-file checks validate the
 path and file identity before reading the bytes; the Teams image adapter reads
 no filesystem paths itself.
 
-Teams accepts PNG, JPEG, WebP and GIF sources up to 10 MiB. PNG and JPEG images up to 22,000 bytes and 1024 pixels per edge retain their original encoding.
-For other supported images Stargate prepares a still JPEG preview, preserving the aspect
-ratio. Source images can be up to 10 MiB and 4096 pixels per edge. The preview
-is at most 1024 pixels per edge and 22,000 bytes. Stargate checks the full activity,
-including its caption and reply metadata, against the Teams 80 KB budget.
-The gateway can reduce the longest edge to 256 pixels to fit the preview byte limit. Up to two native decoders run at once. GIF previews show the first frame. Animated PNG and animated WebP are refused. JPEG previews flatten transparency. A busy decoder can retry before publication.
+Stargate accepts PNG, JPEG, WebP and GIF sources up to 10 MiB and 4096 pixels
+per edge. Standalone image attachments use Teams' separate limit of 1 MB and
+1024 pixels per edge. PNG and JPEG files within both limits are sent unchanged.
+Larger PNGs and images from WebP or GIF become still PNG previews. JPEG sources
+remain JPEG. Previews preserve aspect ratio and use the largest supported size
+that fits the byte limit. GIF previews show the first frame. Animated PNG and
+animated WebP are refused. Two native decodes may run at once.
+
+The 80 KB message budget still applies to captions and reply metadata. Images
+embedded in approval cards also have to fit the card's payload budget.
+See [Microsoft's inline image limits](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/agents-inline-images).
 Images are never truncated or
 silently replaced by their captions. No arbitrary image URLs are fetched, and
 no extra public file endpoint is needed. Paste a screenshot into a Teams message for the officer to inspect. The registration option `incomingImages: false` disables incoming screenshot downloads. In groups and channels, mention the bot unless the conversation has opted into messages without a mention. Stargate downloads inline images from the authenticated Bot Connector for the admitted turn. PNG, JPEG, WebP and GIF can be up to 10 MiB each, 25 MiB total, and 4096 pixels per edge. HTML image sources and links to files in Microsoft 365 are separate from inline images.
+
+When Teams supplies a sender display name, the agent receives it as display
+metadata. Access and source verification continue to use the Entra object ID.
+Teams emoji in the activity text stay in the prompt. Only authenticated
+Connector attachment views are downloaded. Text and valid images still reach
+the agent when another image is unavailable. The agent can report missing
+images when relevant to the request. An unsupported image-only message still
+reports an unavailable attachment.
 
 The local encoded receipt stays in private delivery state. Publication uses the
 original authenticated conversation and reply activity with a fresh access

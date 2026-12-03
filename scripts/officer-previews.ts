@@ -15,6 +15,7 @@ import {
   previewNamePattern,
   readBundle,
 } from "./preview-bundle";
+import { publishViewerImage, readViewerImage } from "./image-viewer";
 import { previewStore } from "./preview-store";
 
 const nameSchema = Schema.Struct({ name: previewName });
@@ -36,6 +37,11 @@ const decodeCommand = Schema.decodeUnknownResult(commandSchema, {
   onExcessProperty: "error",
 });
 
+const decodeImage = Schema.decodeUnknownResult(
+  Schema.Struct({ name: previewName, fileName: Schema.String }),
+  { onExcessProperty: "error" },
+);
+
 const decodeBrokerError = Schema.decodeUnknownResult(
   Schema.Struct({ error: Schema.String }),
 );
@@ -47,12 +53,23 @@ const toolSchema = {
   additionalProperties: false,
 };
 
+const viewerToolSchema = {
+  ...toolSchema,
+  properties: { ...toolSchema.properties, fileName: { type: "string" } },
+};
+
 const tools = [
+  {
+    name: "image",
+    description:
+      "Publish one staged PNG, JPEG, GIF or WebP in a viewer with a link to its original bytes. Use only for an audience with access to the private preview origin. The link expires in seven days.",
+    inputSchema: { ...viewerToolSchema, required: ["name", "fileName"] },
+  },
   {
     name: "publish",
     description:
-      "Publish a staged static mockup directory of this name. Reuse the same name to update its URL and renew its seven-day lifetime.",
-    inputSchema: toolSchema,
+      "Publish a staged static mockup directory, or supply fileName for a staged image viewer. Reuse the name to update its URL and renew its seven-day lifetime.",
+    inputSchema: viewerToolSchema,
   },
   {
     name: "unpublish",
@@ -67,6 +84,29 @@ async function callTool(
   tool: string,
   args: unknown,
 ) {
+  const signal = AbortSignal.timeout(30_000);
+
+  if (
+    tool === "image" ||
+    (tool === "publish" &&
+      typeof args === "object" &&
+      args !== null &&
+      "fileName" in args)
+  ) {
+    const input = decodeImage(args);
+
+    if (Result.isFailure(input)) {
+      throw new PreviewRefused(
+        "Supply a preview name and a staged image file name.",
+      );
+    }
+
+    const { name, fileName } = input.success;
+    const data = await readViewerImage(staging, fileName);
+
+    return publishViewerImage(socket, name, fileName, data, signal);
+  }
+
   const parsed = decodeName(args);
 
   if (Result.isFailure(parsed)) {
@@ -76,7 +116,6 @@ async function callTool(
   }
 
   const { name } = parsed.success;
-  const signal = AbortSignal.timeout(30_000);
 
   const command =
     tool === "publish"
@@ -144,7 +183,9 @@ async function serveMcp(socket: string, staging: string) {
       console.log(JSON.stringify({ ...reply, result: {} }));
     } else if (
       method === "tools/call" &&
-      (params?.name === "publish" || params?.name === "unpublish")
+      (params?.name === "publish" ||
+        params?.name === "unpublish" ||
+        params?.name === "image")
     ) {
       let text: string;
       let isError = false;

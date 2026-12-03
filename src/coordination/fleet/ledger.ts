@@ -238,10 +238,17 @@ export class FleetLedger {
             JSON.parse(old.value),
           );
 
+          // Display labels may be absent on older records or change on redelivery.
+          const { displayName: _originalName, ...originalEvidence } = original;
+          const { displayName: _incomingName, ...incomingEvidence } = source;
+
           if (
             old.ownerSessionID !== ownerSessionID ||
-            old.value !==
-              JSON.stringify({ ...source, receivedAt: original.receivedAt })
+            JSON.stringify(originalEvidence) !==
+              JSON.stringify({
+                ...incomingEvidence,
+                receivedAt: original.receivedAt,
+              })
           ) {
             throw new FleetError(
               "Source reference already belongs to different authenticated evidence.",

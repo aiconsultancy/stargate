@@ -149,6 +149,14 @@ export function extractText(
   }
 
   text = text.replace(/<at>(.*?)<\/at>/gi, "$1");
+  text = text.replace(
+    /<((?:custom)?emoji)\b([^<>]*)>(?:<\/\1\s*>)?/giu,
+    (_tag, _kind: string, attributes: string) => {
+      const alt = /\s+alt\s*=\s*(?:"([^"]*)"|'([^']*)')/iu.exec(attributes);
+
+      return alt?.[1] ?? alt?.[2] ?? "[emoji]";
+    },
+  );
 
   return decodeEntities(text)
     .replace(/\u00a0/g, " ")

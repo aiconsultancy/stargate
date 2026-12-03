@@ -609,14 +609,28 @@ export class TeamsRegistration {
 
     const personal = activity.conversation.conversationType === "personal";
 
-    const images =
-      this.config.incomingImages === false
-        ? []
-        : incomingImageRefs(activity.serviceUrl, activity.attachments);
+    const displayName = activity.from.name
+      ?.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")
+      .trim();
+
+    const senderName =
+      displayName && Array.from(displayName).slice(0, 200).join("");
 
     const quote = quotedReplies(activity.text, activity.entities);
     const body = extractText({ ...activity, text: quote.body });
-    const prepared = this.documents.prepare(activity, images);
+
+    const images =
+      this.config.incomingImages === false
+        ? { refs: [], unavailable: false }
+        : incomingImageRefs(activity.serviceUrl, activity.attachments);
+
+    const prepared = this.documents.prepare(
+      activity,
+      !body && images.unavailable && images.refs.length === 0
+        ? ["teams:image-unavailable"]
+        : images.refs,
+    );
+
     const { files } = prepared;
 
     if (!body && files.length === 0) {
@@ -660,6 +674,7 @@ export class TeamsRegistration {
         ),
         transport: "teams",
         account: user,
+        ...(senderName && { displayName: senderName }),
         authority: fleetAuthority(this.config.fleetPolicy, user),
         text: activity.text,
         channel: conversation,
@@ -687,7 +702,16 @@ export class TeamsRegistration {
           : Date.now(),
       }),
       user,
-      text: [request, quote.context].filter(Boolean).join("\n\n"),
+      text: [
+        senderName &&
+          `Teams sender display name (metadata): ${JSON.stringify(senderName)}`,
+        request,
+        quote.context,
+        images.unavailable &&
+          "Teams attachment status: an image could not be retrieved. Teams can send emoji this way. If the request refers to a missing image, say it was unavailable.",
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
       files,
     };
 

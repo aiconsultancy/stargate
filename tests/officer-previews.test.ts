@@ -58,12 +58,15 @@ test("an officer can publish, replace and withdraw only its own static mockup", 
       body: JSON.stringify(message),
     });
 
-  async function mcp(tool: string, name: string) {
+  async function mcp(tool: string, name: string, fileName?: string) {
     const input = JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
-      params: { name: tool, arguments: { name } },
+      params: {
+        name: tool,
+        arguments: { name, ...(fileName && { fileName }) },
+      },
     });
 
     const child = Bun.spawn(
@@ -111,6 +114,27 @@ test("an officer can publish, replace and withdraw only its own static mockup", 
     await writeFile(join(demo, "@slot~example", "feed.xml"), "<feed/>");
     await writeFile(join(demo, "x".repeat(77) + ".js.map"), "private source");
 
+    const original = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+      "base64",
+    );
+
+    await writeFile(join(staging, "example diagram.png"), original);
+    expect(
+      await mcp("image", "example-diagram", "example diagram.png"),
+    ).toContain(`${baseUrl}p/atlas/example-diagram/`);
+    expect(
+      await mcp("publish", "example-diagram", "example diagram.png"),
+    ).toContain(`${baseUrl}p/atlas/example-diagram/`);
+    const viewer = join(live, "atlas", "example-diagram");
+    expect(await readFile(join(viewer, "index.html"), "utf8")).toContain(
+      '<img src="original.png"',
+    );
+    expect(await readFile(join(viewer, "original.png"))).toEqual(original);
+    expect(await mcp("image", "outside", "../example diagram.png")).toContain(
+      "plain PNG",
+    );
+
     const first = await mcp("publish", "demo");
     expect(first).toContain(`${baseUrl}p/atlas/demo/`);
     expect(first).toContain("expiresAt");
@@ -155,7 +179,7 @@ test("an officer can publish, replace and withdraw only its own static mockup", 
     await broker.exited;
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 15_000);
 
 test("the publisher validates contributed paths and retires expired links", async () => {
   const data = Buffer.from("<h1>Demo</h1>").toString("base64");
