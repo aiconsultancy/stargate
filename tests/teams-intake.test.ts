@@ -8,6 +8,7 @@ import { teamsSchema } from "../src/config";
 import { decodeSettings } from "../src/config/settings-errors";
 import { activitySchema } from "../src/transports/teams/activity";
 import { TeamsDocuments } from "../src/transports/teams/inbound-documents";
+import { wordMime } from "../src/transports/teams/office-document";
 import { allowedActivity } from "../src/transports/teams/registration";
 import {
   activity,
@@ -29,6 +30,10 @@ const excelMime =
 
 const workbook = readFileSync(
   new URL("./fixtures/teams-workbook.xlsx", import.meta.url),
+);
+
+const wordDocument = readFileSync(
+  new URL("./fixtures/teams-document.docx", import.meta.url),
 );
 
 function file(content: object = {}) {
@@ -529,23 +534,31 @@ describe("Teams shared conversations and quoted replies", () => {
 
 describe("Teams personal document receipt", () => {
   test.each([
-    [excelMime, "Daily Trade Example.xlsx", "Daily Trade Example.xlsx"],
-    ["application/octet-stream", "../unsafe.xlsx", "document-1.xlsx"],
-    ["text/plain", "Daily Trade Example.xlsx", undefined],
-    [excelMime, "Fake workbook.xlsx", undefined],
+    [
+      excelMime,
+      "Daily Trade Example.xlsx",
+      "Daily Trade Example.xlsx",
+      workbook,
+    ],
+    ["application/octet-stream", "../unsafe.xlsx", "document-1.xlsx", workbook],
+    ["text/plain", "Daily Trade Example.xlsx", undefined, workbook],
+    [excelMime, "Fake workbook.xlsx", undefined, "<html>Sign in</html>"],
+    [wordMime, "Example.docx", "Example.docx", wordDocument],
+    ["application/pdf", "Example.pdf", "document-1.pdf", "%PDF-1.7\n"],
+    ["text/plain", "Example.txt", "document-1.txt", "Plain text example\n"],
   ])(
-    "validates an Excel attachment served as %s (%s)",
-    async (mime, name, savedName) => {
-      const body =
-        name === "Fake workbook.xlsx" ? "<html>Sign in</html>" : workbook;
-
+    "validates a Teams document served as %s (%s)",
+    async (mime, name, savedName, body) => {
+      const extension = name.split(".").at(-1);
       const headers = { "content-type": mime };
       const fixture = documentFixture(() => new Response(body, { headers }));
       const signal = AbortSignal.timeout(2000);
 
       try {
         const current = Schema.decodeUnknownSync(activitySchema)(
-          activity({ attachments: [{ ...file({ fileType: "xlsx" }), name }] }),
+          activity({
+            attachments: [{ ...file({ fileType: extension }), name }],
+          }),
         );
 
         const job = await fixture.running(current);
@@ -567,9 +580,11 @@ describe("Teams personal document receipt", () => {
         const attachments = await download;
         expect(attachments[0]).toMatchObject({
           name: savedName,
-          mime: excelMime,
+          mime: mime === "application/octet-stream" ? excelMime : mime,
         });
-        expect(Buffer.from(attachments[0]?.data ?? [])).toEqual(workbook);
+        expect(Buffer.from(attachments[0]?.data ?? [])).toEqual(
+          Buffer.from(body),
+        );
       } finally {
         await fixture.close();
       }

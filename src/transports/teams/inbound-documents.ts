@@ -11,7 +11,12 @@ import {
 } from "../../chat/attachments/attachments";
 import type { TeamsConfig } from "../../config";
 import { ManagedIdentityTokenProvider, untilAborted } from "./connector";
-import { isExcelWorkbook } from "./excel-workbook";
+import {
+  excelMime,
+  isOfficeDocument,
+  officeDocumentTypes,
+  wordMime,
+} from "./office-document";
 import { readAttachmentResponse } from "./inbound-body";
 import type { TeamsActivity } from "./activity";
 
@@ -22,9 +27,6 @@ const maxQueuedDocuments = 128;
 const documentTTL = 2 * 60_000;
 const maxDownloadUrl = 8192;
 
-const excelMime =
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-
 const documentTypes: ReadonlyMap<string, string> = new Map([
   ["txt", "text/plain"],
   ["md", "text/markdown"],
@@ -33,6 +35,7 @@ const documentTypes: ReadonlyMap<string, string> = new Map([
   ["json", "application/json"],
   ["pdf", "application/pdf"],
   ["xlsx", excelMime],
+  ["docx", wordMime],
 ]);
 
 const contentSchema = Schema.Struct({
@@ -108,11 +111,12 @@ function documentSource(
     path,
     extension,
     mime,
-    ...(mime === excelMime &&
+    ...(officeDocumentTypes.has(mime) &&
       typeof name === "string" &&
       name.length <= 200 &&
       name.trim() === name &&
-      /^.+\.xlsx$/i.test(name) &&
+      name.length > extension.length + 1 &&
+      name.toLowerCase().endsWith(`.${extension}`) &&
       !/[\p{Cc}\p{Cf}/\\:*?"<>|]/u.test(name) && { name }),
     expires: Date.now() + documentTTL,
   };
@@ -175,7 +179,8 @@ async function validateDocument(
   declared: string,
   signal: AbortSignal,
 ) {
-  const textDocument = mime !== "application/pdf" && mime !== excelMime;
+  const officePartType = officeDocumentTypes.get(mime);
+  const textDocument = mime !== "application/pdf" && !officePartType;
 
   if (
     declared &&
@@ -194,12 +199,15 @@ async function validateDocument(
     return;
   }
 
-  if (mime === excelMime) {
-    const valid = await isExcelWorkbook(data, signal).catch(() => false);
+  if (officePartType) {
+    const valid = await isOfficeDocument(data, officePartType, signal).catch(
+      () => false,
+    );
+
     signal.throwIfAborted();
 
     if (!valid) {
-      throw new Error("Invalid Teams Excel workbook");
+      throw new Error("Invalid Teams Office document");
     }
 
     return;

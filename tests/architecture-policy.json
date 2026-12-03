@@ -2035,7 +2035,7 @@
         "src/transports/teams/activity.ts",
         "src/transports/teams/design-approval-card.ts",
         "src/transports/teams/design-reviews.ts",
-        "src/transports/teams/excel-workbook.ts",
+        "src/transports/teams/office-document.ts",
         "src/transports/teams/inbound-documents.ts",
         "src/transports/teams/inbound-body.ts",
         "src/transports/teams/inbound-images.ts",
