@@ -1,3 +1,4 @@
+import type { Logger } from "pino";
 import type { ActivityWatch } from "../chat/activity/activity";
 import type { Attachment } from "../chat/attachments/attachments";
 import type {
@@ -505,6 +506,7 @@ export type CrewTurnRecorder = {
 
 export type BackendContext = {
   dataDirectory: string;
+  log?: Pick<Logger, "info" | "warn">;
   workingAgreement?: {
     createNotice(): (conversationID: string) => Promise<string | undefined>;
     owns(conversationID: string): boolean;
