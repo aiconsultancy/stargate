@@ -1,4 +1,5 @@
 import { expect, onTestFinished, test } from "bun:test";
+import { chmod, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type {
@@ -81,6 +82,8 @@ type Fixture = {
   unavailable?: boolean;
   wrongIdentity?: "rank" | "forbidden";
   morningSummary?: false | { timezone: string };
+  initiatives?: "active" | "quiet";
+  delayPublication?: boolean;
 };
 
 async function world(fixture: Fixture = {}) {
@@ -92,10 +95,31 @@ async function world(fixture: Fixture = {}) {
   const store = openStore(join(dataDirectory, "stargate.sqlite"));
   const workers = new AbortController();
 
+  const socketPath = join(await realpath(dataDirectory), "updates.sock");
+
+  const socket = fixture.initiatives
+    ? Bun.serve({
+        unix: socketPath,
+        fetch: () => new Response(null, { status: 501 }),
+      })
+    : undefined;
+
+  if (socket) {
+    await chmod(socketPath, 0o600);
+    onTestFinished(() => {
+      void socket.stop(true);
+    });
+  }
+
   const config = decodeSettings(configSchema, {
     dataDirectory,
     irc: [rawRegistration(fake.port, fixture.denyAdmiral)],
-    agentDispatch: { ...rawDispatch, morningSummary: fixture.morningSummary },
+    agentDispatch: {
+      ...rawDispatch,
+      morningSummary: fixture.initiatives
+        ? { scope: "initiative", timezone: "Europe/London", socketPath }
+        : fixture.morningSummary,
+    },
   });
 
   const registration = config.irc[0];
@@ -105,17 +129,51 @@ async function world(fixture: Fixture = {}) {
   }
 
   const requests: URL[] = [];
+  const writes: { url: string; body: unknown }[] = [];
 
   const fetcher: typeof fetch = Object.assign(
     async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
       requests.push(url);
       expect(new Headers(init?.headers).get("authorization")).toBe(
-        "Bearer synthetic-token",
+        fixture.initiatives ? null : "Bearer synthetic-token",
       );
+
+      if (init?.method === "PUT") {
+        writes.push({ url: url.pathname, body: JSON.parse(String(init.body)) });
+
+        if (fixture.delayPublication && writes.length === 1) {
+          return new Response(null, { status: 503 });
+        }
+
+        return Response.json({});
+      }
+
       expect(init?.method).toBe("GET");
 
       switch (url.pathname) {
+        case `/api/v1/fleets/${FLEET}/initiative-daily-update-activity`:
+          return Response.json({
+            items:
+              fixture.initiatives === "active"
+                ? [
+                    {
+                      initiativeId: INITIATIVE,
+                      name: "Example initiative",
+                      evidence: [
+                        {
+                          kind: "issue",
+                          reference: "TEST-1",
+                          title: "Work recorded",
+                          state: "Done",
+                          occurredAt: recent,
+                        },
+                      ],
+                    },
+                  ]
+                : [],
+            nextAfter: null,
+          });
         case "/api/v1/me":
           if (fixture.wrongIdentity === "forbidden") {
             return new Response(null, { status: 403 });
@@ -328,6 +386,7 @@ async function world(fixture: Fixture = {}) {
     run,
     prompts,
     requests,
+    writes,
     posts,
     queuePending,
     post: (text: string) =>
@@ -636,4 +695,83 @@ test("opt-out is inert and an IANA timezone controls the 08:30 window", async ()
   lisbon.run(localDue);
   await lisbon.post("no new activity");
   expect(lisbon.prompts).toEqual([]);
+});
+
+test("initiative updates use the local cut-off without an agent turn", async () => {
+  const { run, prompts, requests, writes, posts } = await world({
+    initiatives: "active",
+  });
+
+  const due = Date.parse("2026-03-29T07:30:00Z");
+  const stop = run(due);
+  await until(() => writes.length === 1, 2000, "initiative update published");
+  await stop();
+
+  const restarted = run(due + 120_000);
+  await Bun.sleep(60);
+  await restarted();
+
+  const activity = requests.find((url) =>
+    url.pathname.endsWith("/initiative-daily-update-activity"),
+  );
+
+  expect(activity?.searchParams.get("from")).toBe("2026-03-28T08:30:00.000Z");
+  expect(activity?.searchParams.get("through")).toBe(
+    "2026-03-29T07:30:00.000Z",
+  );
+  expect(writes).toEqual([
+    {
+      url: `/api/v1/initiatives/${INITIATIVE}/daily-updates/2026-03-29`,
+      body: {
+        from: "2026-03-28T08:30:00.000Z",
+        through: "2026-03-29T07:30:00.000Z",
+      },
+    },
+  ]);
+  expect(prompts).toEqual([]);
+  expect(posts()).toEqual([]);
+});
+
+test("a quiet initiative starts no turn and publishes no update", async () => {
+  const { run, prompts, requests, writes, posts } = await world({
+    initiatives: "quiet",
+  });
+
+  const stop = run(Date.parse("2026-03-29T07:30:00Z"));
+  await until(
+    () =>
+      requests.some((url) =>
+        url.pathname.endsWith("/initiative-daily-update-activity"),
+      ),
+    2000,
+    "initiative activity read",
+  );
+  await Bun.sleep(40);
+  await stop();
+  expect(prompts).toEqual([]);
+  expect(posts()).toEqual([]);
+  expect(writes).toEqual([]);
+});
+
+test("initiative updates retry an old delivery and catch up a missed cut-off on restart", async () => {
+  const { run, writes, prompts } = await world({
+    initiatives: "active",
+    delayPublication: true,
+  });
+
+  const first = run(Date.parse("2026-03-29T07:30:00Z"));
+  await until(() => writes.length === 1, 2000, "first attempt received");
+  await first();
+
+  const restart = run(Date.parse("2026-03-30T12:00:00Z"));
+  await until(
+    () => writes.length === 3,
+    3000,
+    "retry and missed cut-off received",
+  );
+  await restart();
+
+  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[2]?.url).toEndWith("/2026-03-30");
+  expect(prompts).toEqual([]);
 });

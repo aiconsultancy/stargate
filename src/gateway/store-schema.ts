@@ -24,6 +24,14 @@ export function initializeStoreSchema(db: Database) {
     );
     CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(botKey, status, retry_at);
     CREATE INDEX IF NOT EXISTS jobs_conversation ON jobs(conversation, id);
+    CREATE TABLE IF NOT EXISTS initiative_update_schedules (
+      stream TEXT PRIMARY KEY, through INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS initiative_update_outbox (
+      stream TEXT NOT NULL REFERENCES initiative_update_schedules(stream) ON DELETE CASCADE,
+      initiativeId TEXT NOT NULL, reportDate TEXT NOT NULL, windowStart TEXT NOT NULL, windowEnd TEXT NOT NULL,
+      nextAttempt INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(stream,initiativeId,reportDate)
+    );
     CREATE TABLE IF NOT EXISTS morning_summary_mirrors (
       botKey TEXT NOT NULL, eventId TEXT NOT NULL, binding TEXT NOT NULL,
       expiresAt INTEGER NOT NULL, nextAttempt INTEGER NOT NULL DEFAULT 0,

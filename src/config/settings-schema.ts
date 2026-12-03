@@ -346,6 +346,23 @@ export const reservedAuthenticatedRequestHeaders = new Set([
   "transfer-encoding",
 ]);
 
+export const summaryTimezoneSchema = Schema.String.check(
+  settingsRefine(
+    (timezone) => {
+      try {
+        const resolved = new Intl.DateTimeFormat("en", {
+          timeZone: timezone,
+        }).resolvedOptions();
+
+        return Boolean(resolved.timeZone) && !/^[+-]/.test(timezone);
+      } catch {
+        return false;
+      }
+    },
+    { message: "Use an IANA timezone such as Europe/Lisbon" },
+  ),
+);
+
 /** Direct bearer or the enrolled rear admiral's local signing proxy. */
 const agentDispatchApiSchema = Schema.Union([
   settingsStruct({ socketPath: absolutePath }),

@@ -87,6 +87,28 @@ const decisionOutcomeSchema = Schema.Struct({
 
 export type DecisionOutcome = typeof decisionOutcomeSchema.Type;
 
+const initiativeActivitySchema = Schema.Struct({
+  items: Schema.Array(
+    Schema.Struct({
+      initiativeId: Schema.String.check(Schema.isUUID()),
+      name: Schema.String,
+      evidence: Schema.Array(
+        Schema.Struct({
+          kind: Schema.Literals(["issue", "decision", "pullRequest"]),
+          reference: Schema.String,
+          title: Schema.String,
+          state: Schema.String,
+          occurredAt: Schema.String,
+        }),
+      ),
+    }),
+  ),
+  nextAfter: Schema.NullOr(Schema.String.check(Schema.isUUID())),
+});
+
+export type InitiativeUpdateActivity =
+  (typeof initiativeActivitySchema.Type.items)[number];
+
 /** The API surface the dispatcher needs; tests supply a fake. */
 export interface DispatchApi {
   me(signal: AbortSignal): Promise<DispatchIdentity>;
@@ -405,7 +427,7 @@ export class SubspaceApi implements DispatchApi {
    * other failure is a DispatchApiError carrying the status only.
    */
   private async request(
-    method: "GET" | "PATCH" | "POST",
+    method: "GET" | "PATCH" | "POST" | "PUT",
     path: string,
     signal: AbortSignal,
     body?: unknown,
@@ -474,6 +496,70 @@ export class SubspaceApi implements DispatchApi {
     }
 
     return json(status, text);
+  }
+
+  public async initiativeDailyUpdateActivity(
+    fleetId: string,
+    from: Date,
+    through: Date,
+    signal: AbortSignal,
+  ): Promise<InitiativeUpdateActivity[]> {
+    const items: InitiativeUpdateActivity[] = [];
+    let after: string | undefined;
+
+    for (let page = 0; page < maxReferencePages; page++) {
+      const result = decode(
+        initiativeActivitySchema,
+        await this.get(
+          dispatchRoutes.initiativeDailyUpdateActivity(
+            fleetId,
+            from.toISOString(),
+            through.toISOString(),
+            after,
+          ),
+          signal,
+        ),
+        "initiative activity",
+      );
+
+      items.push(...result.items);
+
+      if (!result.nextAfter) {
+        return items;
+      }
+
+      if (after && result.nextAfter <= after) {
+        break;
+      }
+
+      after = result.nextAfter;
+    }
+
+    throw new DispatchApiError(
+      undefined,
+      "Initiative activity listing did not finish",
+    );
+  }
+
+  public async publishInitiativeDailyUpdate(
+    initiativeId: string,
+    reportDate: string,
+    window: { from: string; through: string },
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { status } = await this.request(
+      "PUT",
+      dispatchRoutes.initiativeDailyUpdate(initiativeId, reportDate),
+      signal,
+      window,
+    );
+
+    if (status === 404 || status === 409) {
+      throw new DispatchApiError(
+        status,
+        "The initiative update could not be published",
+      );
+    }
   }
 
   /** Up to `budget` pages from `from`; `next` is where the listing goes on. */

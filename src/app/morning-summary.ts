@@ -1,3 +1,4 @@
+import { startInitiativeUpdates } from "./initiative-updates";
 import { setTimeout as delay } from "node:timers/promises";
 import { Cron } from "croner";
 import {
@@ -312,7 +313,7 @@ function admitSummary(
 /** A daily local job is scoped to the dispatching rear admiral's Starbase. */
 export function startMorningSummary(
   host: AgentDispatchHost,
-  store: Pick<Store, "queuedJob" | "enqueue">,
+  store: Pick<Store, "queuedJob" | "enqueue" | "initiativeUpdates">,
   now = Date.now,
   mirror?: SummaryMirror,
 ) {
@@ -327,6 +328,39 @@ export function startMorningSummary(
 
   if (typeof target === "string") {
     return;
+  }
+
+  const options = dispatch.morningSummary;
+
+  if (typeof options === "object" && options.scope === "initiative") {
+    const socket =
+      options.socketPath ??
+      ("socketPath" in connection ? connection.socketPath : undefined);
+
+    if (!socket || mirror) {
+      return;
+    }
+
+    return startInitiativeUpdates({
+      api: new SubspaceApi({
+        socketPath: socket,
+        decisionRelay: true,
+        ...(host.fetch && { fetch: host.fetch }),
+      }),
+      records: store.initiativeUpdates,
+      key: `${target.registration.id}:initiative-updates`,
+      fleet: dispatch.fleet,
+      socket,
+      timezone:
+        options.timezone ??
+        new Intl.DateTimeFormat().resolvedOptions().timeZone,
+      now,
+      allowed: host.allowed,
+      log: host.log.child({
+        morningSummary: dispatch.fleet,
+        scope: "initiative",
+      }),
+    });
   }
 
   const channel = morningSummaryChannel(dispatch, target);
@@ -355,8 +389,6 @@ export function startMorningSummary(
     ...(host.fetch && { fetch: host.fetch }),
     ...(host.env && { env: host.env }),
   });
-
-  const options = dispatch.morningSummary;
 
   const schedule = new Cron("30 8 * * *", {
     timezone:

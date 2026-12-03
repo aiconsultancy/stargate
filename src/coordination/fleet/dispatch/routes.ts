@@ -66,6 +66,21 @@ export const dispatchRoutes = {
 
     return `${prefix}/issues?${query.toString()}&${page(cursor)}`;
   },
+  initiativeDailyUpdateActivity: (
+    fleetId: string,
+    from: string,
+    through: string,
+    after?: string,
+  ) =>
+    `${prefix}/fleets/${segment(fleetId)}/initiative-daily-update-activity?${new URLSearchParams(
+      {
+        from,
+        through,
+        ...(after && { after }),
+      },
+    )}`,
+  initiativeDailyUpdate: (initiativeId: string, reportDate: string) =>
+    `${prefix}/initiatives/${segment(initiativeId)}/daily-updates/${segment(reportDate)}`,
   decisionOutcomes: (fleetId: string, cursor?: string) =>
     `${prefix}/fleets/${segment(fleetId)}/decision-outcomes?${page(cursor, 10)}`,
   decisionOutcomeDelivered: (fleetId: string, eventId: string) =>
