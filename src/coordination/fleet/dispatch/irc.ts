@@ -225,7 +225,7 @@ export class IrcDispatchMessenger implements DispatchMessenger {
     const tags = { [decisionOutcomeTag]: "1" } as Record<string, string>;
 
     if (
-      (outcome.hasAnswerNotes ?? Boolean(outcome.answerNotes?.trim())) &&
+      outcome.hasAnswerNotes &&
       (!outcome.proposalRecordedByUserId ||
         outcome.proposalRecordedByUserId === captain.userId)
     ) {

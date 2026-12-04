@@ -1894,16 +1894,22 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
     env: { DISPATCH_TOKEN: TOKEN, DISPATCH_ACCESS: ACCESS },
     fetch: Object.assign(
       async () =>
-        Response.json({ items: [{ ...outcome, hasAnswerNotes: true }] }),
+        Response.json({
+          items: [
+            { ...outcome, hasAnswerNotes: true },
+            { ...outcome, answerNotes: "Keep the comment private." },
+            { ...outcome, hasAnswerNotes: false },
+          ],
+        }),
       { preconnect: fetch.preconnect },
     ),
   });
 
   const page = await api.decisionOutcomes(FLEET, undefined, signal);
-  const [annotated] = page.items;
+  const [annotated, legacy, noNotes] = page.items;
 
-  if (!annotated) {
-    throw new Error("Missing decision outcome");
+  if (!annotated || !legacy || !noNotes) {
+    throw new Error("Missing decision outcomes");
   }
 
   expect(annotated.hasAnswerNotes).toBe(true);
@@ -1920,20 +1926,19 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
   };
 
   expect(messages[2]).toEqual(commentMessage);
-
-  const legacy = { ...outcome, answerNotes: "Keep the comment private." };
+  expect(legacy).not.toHaveProperty("answerNotes");
 
   for (const item of [
     { ...annotated, proposalRecordedByUserId: CAPTAIN_B },
     legacy,
-    { ...legacy, hasAnswerNotes: false },
+    noNotes,
   ]) {
     expect(await messenger.decisionOutcome(captain, item, signal)).toBe(true);
   }
 
   expect(messages.slice(3)).toEqual([
     outcomeMessage,
-    commentMessage,
+    outcomeMessage,
     outcomeMessage,
   ]);
 
