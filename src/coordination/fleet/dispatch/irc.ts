@@ -52,6 +52,7 @@ type DispatchClient = Pick<
 const joinWaitMs = 10_000;
 const decisionOutcomeTag = "+draft/fleet-decision-outcome";
 const decisionDesignTag = "+draft/fleet-decision-design";
+const decisionCommentTag = "+draft/fleet-decision-comment";
 
 export function isDecisionOutcomeDm(
   message: IrcMessage,
@@ -100,6 +101,20 @@ export function decisionDesignInstructions(message: IrcMessage) {
   return target
     ? `Changes requested to ${target[1]} revision ${target[2]}. Read the recorded request on the decision.`
     : undefined;
+}
+
+/** Guidance for the recording officer. The private comment stays in the API. */
+export function decisionResponseInstructions(message: IrcMessage) {
+  const comment =
+    message.tags.get(decisionCommentTag) === "1"
+      ? "A private response comment was recorded. Read it with subspace_get_recorded_decision_response using this decision's reference."
+      : undefined;
+
+  const details = [decisionDesignInstructions(message), comment].filter(
+    Boolean,
+  );
+
+  return details.length > 0 ? details.join("\n") : undefined;
 }
 
 /** Cut text to at most `bytes` UTF-8 bytes on a code point boundary. */
@@ -208,6 +223,14 @@ export class IrcDispatchMessenger implements DispatchMessenger {
     // Keep the legacy DM body so older captains still wake and read the decision.
     const text = `${nick}: ${outcome.identifier} was ${outcome.status}.`;
     const tags = { [decisionOutcomeTag]: "1" } as Record<string, string>;
+
+    if (
+      outcome.hasAnswerNotes &&
+      (!outcome.proposalRecordedByUserId ||
+        outcome.proposalRecordedByUserId === captain.userId)
+    ) {
+      tags[decisionCommentTag] = "1";
+    }
 
     if (
       outcome.status === "rejected" &&

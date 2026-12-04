@@ -56,6 +56,7 @@ import example from "../stargate.example.json";
 import {
   ACCESS,
   CAPTAIN_A,
+  CAPTAIN_B,
   Clock,
   capturedLog,
   FakeApi,
@@ -1867,15 +1868,15 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
     status: "rejected",
   } as const;
 
+  const outcomeMessage = {
+    target: "Captain-A-Current",
+    text: "Captain-A-Current: D-00042-NAV was rejected.",
+    tags: { "+draft/fleet-decision-outcome": "1" },
+  };
+
   const signal = new AbortController().signal;
   expect(await messenger.decisionOutcome(captain, outcome, signal)).toBe(true);
-  expect(messages).toEqual([
-    {
-      target: "Captain-A-Current",
-      text: "Captain-A-Current: D-00042-NAV was rejected.",
-      tags: { "+draft/fleet-decision-outcome": "1" },
-    },
-  ]);
+  expect(messages).toEqual([outcomeMessage]);
 
   const design = { ...outcome, designDocument: "NAV-DOC-2", designRevision: 7 };
   expect(await messenger.decisionOutcome(captain, design, signal)).toBe(true);
@@ -1888,9 +1889,62 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
     },
   });
 
+  const api = new SubspaceApi({
+    ...dispatchRaw.api,
+    env: { DISPATCH_TOKEN: TOKEN, DISPATCH_ACCESS: ACCESS },
+    fetch: Object.assign(
+      async () =>
+        Response.json({
+          items: [
+            { ...outcome, hasAnswerNotes: true },
+            { ...outcome, answerNotes: "Keep the comment private." },
+            { ...outcome, hasAnswerNotes: false },
+          ],
+        }),
+      { preconnect: fetch.preconnect },
+    ),
+  });
+
+  const page = await api.decisionOutcomes(FLEET, undefined, signal);
+  const [annotated, legacy, noNotes] = page.items;
+
+  if (!annotated || !legacy || !noNotes) {
+    throw new Error("Missing decision outcomes");
+  }
+
+  expect(annotated.hasAnswerNotes).toBe(true);
+  expect(await messenger.decisionOutcome(captain, annotated, signal)).toBe(
+    true,
+  );
+
+  const commentMessage = {
+    ...outcomeMessage,
+    tags: {
+      ...outcomeMessage.tags,
+      "+draft/fleet-decision-comment": "1",
+    },
+  };
+
+  expect(messages[2]).toEqual(commentMessage);
+  expect(legacy).not.toHaveProperty("answerNotes");
+
+  for (const item of [
+    { ...annotated, proposalRecordedByUserId: CAPTAIN_B },
+    legacy,
+    noNotes,
+  ]) {
+    expect(await messenger.decisionOutcome(captain, item, signal)).toBe(true);
+  }
+
+  expect(messages.slice(3)).toEqual([
+    outcomeMessage,
+    outcomeMessage,
+    outcomeMessage,
+  ]);
+
   sameRecipient = false;
   expect(await messenger.decisionOutcome(captain, design, signal)).toBe(false);
-  expect(messages).toHaveLength(2);
+  expect(messages).toHaveLength(6);
 
   sameRecipient = true;
   messageId = undefined;

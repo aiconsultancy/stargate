@@ -16,7 +16,7 @@ import {
 import {
   answerAssignmentCapacity,
   assignmentCapacityTag,
-  decisionDesignInstructions,
+  decisionResponseInstructions,
   dispatchRequestTurn,
   ircDispatchOffer,
   isDecisionOutcomeDm,
@@ -1568,7 +1568,7 @@ export class IrcShip {
 
     const details =
       privateReview ??
-      (decisionOutcome ? decisionDesignInstructions(message) : undefined);
+      (decisionOutcome ? decisionResponseInstructions(message) : undefined);
 
     const assignmentParent =
       dispatchRequest &&
