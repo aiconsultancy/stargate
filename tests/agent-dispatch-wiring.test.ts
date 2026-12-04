@@ -56,6 +56,7 @@ import example from "../stargate.example.json";
 import {
   ACCESS,
   CAPTAIN_A,
+  CAPTAIN_B,
   Clock,
   capturedLog,
   FakeApi,
@@ -1867,15 +1868,15 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
     status: "rejected",
   } as const;
 
+  const outcomeMessage = {
+    target: "Captain-A-Current",
+    text: "Captain-A-Current: D-00042-NAV was rejected.",
+    tags: { "+draft/fleet-decision-outcome": "1" },
+  };
+
   const signal = new AbortController().signal;
   expect(await messenger.decisionOutcome(captain, outcome, signal)).toBe(true);
-  expect(messages).toEqual([
-    {
-      target: "Captain-A-Current",
-      text: "Captain-A-Current: D-00042-NAV was rejected.",
-      tags: { "+draft/fleet-decision-outcome": "1" },
-    },
-  ]);
+  expect(messages).toEqual([outcomeMessage]);
 
   const design = { ...outcome, designDocument: "NAV-DOC-2", designRevision: 7 };
   expect(await messenger.decisionOutcome(captain, design, signal)).toBe(true);
@@ -1888,21 +1889,57 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
     },
   });
 
-  const annotated = { ...outcome, answerNotes: "Keep the comment private." };
+  const api = new SubspaceApi({
+    ...dispatchRaw.api,
+    env: { DISPATCH_TOKEN: TOKEN, DISPATCH_ACCESS: ACCESS },
+    fetch: Object.assign(
+      async () =>
+        Response.json({ items: [{ ...outcome, hasAnswerNotes: true }] }),
+      { preconnect: fetch.preconnect },
+    ),
+  });
+
+  const page = await api.decisionOutcomes(FLEET, undefined, signal);
+  const [annotated] = page.items;
+
+  if (!annotated) {
+    throw new Error("Missing decision outcome");
+  }
+
+  expect(annotated.hasAnswerNotes).toBe(true);
   expect(await messenger.decisionOutcome(captain, annotated, signal)).toBe(
     true,
   );
-  expect(messages[2]).toEqual({
-    target: "Captain-A-Current",
-    text: "Captain-A-Current: D-00042-NAV was rejected.",
+
+  const commentMessage = {
+    ...outcomeMessage,
     tags: {
-      "+draft/fleet-decision-outcome": "1",
+      ...outcomeMessage.tags,
       "+draft/fleet-decision-comment": "1",
     },
-  });
+  };
+
+  expect(messages[2]).toEqual(commentMessage);
+
+  const legacy = { ...outcome, answerNotes: "Keep the comment private." };
+
+  for (const item of [
+    { ...annotated, proposalRecordedByUserId: CAPTAIN_B },
+    legacy,
+    { ...legacy, hasAnswerNotes: false },
+  ]) {
+    expect(await messenger.decisionOutcome(captain, item, signal)).toBe(true);
+  }
+
+  expect(messages.slice(3)).toEqual([
+    outcomeMessage,
+    commentMessage,
+    outcomeMessage,
+  ]);
+
   sameRecipient = false;
   expect(await messenger.decisionOutcome(captain, design, signal)).toBe(false);
-  expect(messages).toHaveLength(3);
+  expect(messages).toHaveLength(6);
 
   sameRecipient = true;
   messageId = undefined;
