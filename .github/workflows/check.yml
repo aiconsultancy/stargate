@@ -43,7 +43,7 @@ jobs:
               all(.[]; .author.login == "dependabot[bot]" and .commit.verification.verified == true)
             '
       - name: Install pinned tools
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       - name: Install locked dependencies
         run: mise run deps
       - name: Verify Markdown preview layout in Chromium
