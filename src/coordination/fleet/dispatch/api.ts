@@ -120,7 +120,7 @@ export type InitiativeUpdateActivity =
 export interface DispatchApi {
   me(signal: AbortSignal): Promise<DispatchIdentity>;
   fleet(reference: string, signal: AbortSignal): Promise<FleetRoster>;
-  /** Projects whose initiative, or nearest ancestor with a fleet, is this fleet's. */
+  /** Projects whose effective fleet assignments include this fleet. */
   fleetProjects(fleetId: string, signal: AbortSignal): Promise<Set<string>>;
   /** Issues assigned to these agents, from `cursor` (the start when undefined). */
   assignedIssues(
@@ -273,6 +273,7 @@ const initiativeSchema = Schema.Struct({
   id: Schema.String,
   parentId: nullableString,
   fleetId: nullableString,
+  effectiveFleetIds: Schema.optional(Schema.Array(Schema.String)),
 });
 
 const projectSchema = Schema.Struct({
@@ -696,13 +697,17 @@ export class SubspaceApi implements DispatchApi {
       }),
     );
 
-    const owner = (id: string | null | undefined) => {
+    const belongsToFleet = (id: string | null | undefined) => {
       const seen = new Set<string>();
       let current = id ? initiatives.get(id) : undefined;
 
       while (current && !seen.has(current.id)) {
+        if (current.effectiveFleetIds !== undefined) {
+          return current.effectiveFleetIds.includes(fleetId);
+        }
+
         if (current.fleetId) {
-          return current.fleetId;
+          return current.fleetId === fleetId;
         }
 
         seen.add(current.id);
@@ -711,7 +716,7 @@ export class SubspaceApi implements DispatchApi {
           : undefined;
       }
 
-      return;
+      return false;
     };
 
     const projects = new Set<string>();
@@ -719,7 +724,7 @@ export class SubspaceApi implements DispatchApi {
     for (const item of await this.pages(dispatchRoutes.projects, signal)) {
       const project = decode(projectSchema, item, "project");
 
-      if (owner(project.initiativeId) === fleetId) {
+      if (belongsToFleet(project.initiativeId)) {
         projects.add(project.id);
       }
     }
