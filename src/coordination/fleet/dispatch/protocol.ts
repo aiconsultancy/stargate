@@ -262,7 +262,8 @@ export type WithdrawReason =
   | "archived"
   | "missing"
   | "moved"
-  | "turnExpired";
+  | "turnExpired"
+  | "fleetChanged";
 
 const withdrawText: Record<WithdrawReason, string> = {
   assigned: "it is now assigned",
@@ -272,4 +273,5 @@ const withdrawText: Record<WithdrawReason, string> = {
   missing: "it can no longer be read",
   moved: "it no longer belongs to this fleet",
   turnExpired: "this fleet's turn expired before the assignment was recorded",
+  fleetChanged: "the fleets assigned to the issue changed during the offer",
 };

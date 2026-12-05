@@ -384,8 +384,9 @@ captains combined. If every reachable captain declines or the turn expires,
 the next fleet can offer the issue. After a turn, the fleet waits for the
 first retry interval before trying again, or for one answer timeout when the
 retry ladder is empty. The API checks that the turn is still current when
-assigning the issue. Upgrade all assigned gateways before enabling rotation
-on the API so every fleet can take part.
+assigning the issue. Upgrade all assigned gateways before deploying the
+Subspace API revision with rotation. Let requests to old API replicas
+finish and stop those replicas before serving requests with the new one.
 
 The first captain asked moves on by one for each new flagged issue, so the
 same captain is not always first. Captains are asked in a fixed order from

@@ -53,7 +53,6 @@ export type DispatchIdentity = {
 };
 
 export type FleetOfferRequest = {
-  version: number;
   offerId: string;
   timeoutSeconds: number;
   release?: true;
@@ -1079,8 +1078,15 @@ export class SubspaceApi implements DispatchApi {
       request,
     );
 
-    if (status === 404 || status === 409) {
+    if (status === 409) {
       return { kind: "waiting" };
+    }
+
+    if (status === 404) {
+      throw new DispatchApiError(
+        status,
+        "The fleet offer route or issue is not available",
+      );
     }
 
     return decode(

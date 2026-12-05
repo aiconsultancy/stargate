@@ -428,7 +428,6 @@ export class AgentDispatcher {
       const turn = await this.options.api.fleetOffer(
         tracked.issue,
         {
-          version: current.version,
           offerId,
           timeoutSeconds: this.settings.answerTimeoutMs / 1000,
         },
@@ -669,7 +668,6 @@ export class AgentDispatcher {
       await this.options.api.fleetOffer(
         tracked.issue,
         {
-          version: current.version,
           offerId: tracked.fleetTurn.id,
           timeoutSeconds: this.settings.answerTimeoutMs / 1000,
           release: true,
@@ -745,7 +743,6 @@ export class AgentDispatcher {
         const scope = await api.fleetOffer(
           state.issue,
           {
-            version: current.version,
             offerId: crypto.randomUUID(),
             timeoutSeconds: this.settings.answerTimeoutMs / 1000,
             release: true,
@@ -949,17 +946,7 @@ export class AgentDispatcher {
           tracked.fleetTurn?.kind === "held" &&
           this.now() >= tracked.fleetTurn.expiresAt
         ) {
-          this.waitForFleet(tracked);
-          await this.announce(
-            {
-              kind: "withdrawn",
-              offerID: offer.id,
-              issue: tracked.identifier,
-              text: dispatchText.withdrawn(offer.id, tracked, "turnExpired"),
-              replyTo: offer.messageID,
-            },
-            signal,
-          );
+          await this.withdrawForFleet(tracked, "turnExpired", signal);
 
           return;
         }
@@ -1041,8 +1028,45 @@ export class AgentDispatcher {
 
     if (refused) {
       await this.refuseAcceptance(tracked, refused, signal);
-    } else if (this.polling.fleetRotation && !tracked.fleetTurn) {
-      this.waitForFleet(tracked);
+    } else if (
+      this.polling.fleetRotation &&
+      tracked.fleetTurn?.kind !== "held"
+    ) {
+      const current = await api.fleetOffer(
+        tracked.issue,
+        {
+          offerId: crypto.randomUUID(),
+          timeoutSeconds: this.settings.answerTimeoutMs / 1000,
+          release: true,
+        },
+        signal,
+      );
+
+      if (current.kind !== "legacy") {
+        await this.withdrawForFleet(tracked, "fleetChanged", signal);
+      }
+    }
+  }
+
+  private async withdrawForFleet(
+    tracked: TrackedIssue,
+    reason: "turnExpired" | "fleetChanged",
+    signal: AbortSignal,
+  ) {
+    const offer = tracked.offer;
+    this.waitForFleet(tracked);
+
+    if (offer) {
+      await this.announce(
+        {
+          kind: "withdrawn",
+          offerID: offer.id,
+          issue: tracked.identifier,
+          text: dispatchText.withdrawn(offer.id, tracked, reason),
+          replyTo: offer.messageID,
+        },
+        signal,
+      );
     }
   }
 

@@ -370,6 +370,27 @@ test("a timeout leaves time for another captain in the same fleet", async () => 
   expect(f.api.issues.get("i1")?.assigneeId).toBe(CAPTAIN_B);
 });
 
+test("an accepted single-fleet offer is withdrawn if the initiative becomes shared", async () => {
+  const f = await fixture();
+  f.api.identity.features = ["fleetOfferRotation"];
+  f.api.add({ id: "i1", identifier: "PRJ-1", readyForAgents: true });
+
+  const slots = spyOn(f.api, "fleetOffer")
+    .mockResolvedValueOnce({ kind: "legacy" })
+    .mockResolvedValue({ kind: "waiting" });
+
+  await f.dispatcher.step(signal);
+  spyOn(f.api, "assign").mockResolvedValue({ conflict: true });
+
+  await answer(f, "accept");
+  expect(slots.mock.calls[1]?.[1]).toMatchObject({ release: true });
+  expect(f.chat.transcript()).toEqual([
+    "offer PRJ-1 -> example-captain-a",
+    "withdrawn PRJ-1",
+  ]);
+  expect(f.ledger.tracked("i1")?.state).toBe("waiting");
+});
+
 test("accepting a shared issue sends the current fleet's turn with the assignment", async () => {
   const f = await fixture();
   f.api.identity.features = ["fleetOfferRotation"];
