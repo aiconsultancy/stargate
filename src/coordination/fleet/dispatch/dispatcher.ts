@@ -628,7 +628,7 @@ export class AgentDispatcher {
       if (!state.commented) {
         await api.comment(
           state.issue,
-          `No captain in this fleet could take this issue after ${state.round === 1 ? "1 round" : `${state.round} rounds`} of offers. Ready for agents is now cleared; flag the issue again to offer it once more.`,
+          `No captain in this fleet could take this issue after ${state.round === 1 ? "1 round" : `${state.round} rounds`} of offers.`,
           signal,
         );
         state = { ...state, commented: true, updatedAt: this.now() };
