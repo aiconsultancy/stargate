@@ -648,7 +648,12 @@ export class DispatchPolling {
       return cached.projects;
     }
 
-    const projects = await this.options.api.fleetProjects(fleetId, signal);
+    const projects = await this.options.api.fleetProjects(
+      fleetId,
+      signal,
+      "primary",
+    );
+
     this.membership = { fleetId, projects, at: this.now() };
 
     return projects;

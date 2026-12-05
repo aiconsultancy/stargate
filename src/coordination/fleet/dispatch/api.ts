@@ -121,7 +121,11 @@ export interface DispatchApi {
   me(signal: AbortSignal): Promise<DispatchIdentity>;
   fleet(reference: string, signal: AbortSignal): Promise<FleetRoster>;
   /** Projects whose effective fleet assignments include this fleet. */
-  fleetProjects(fleetId: string, signal: AbortSignal): Promise<Set<string>>;
+  fleetProjects(
+    fleetId: string,
+    signal: AbortSignal,
+    scope?: "primary",
+  ): Promise<Set<string>>;
   /** Issues assigned to these agents, from `cursor` (the start when undefined). */
   assignedIssues(
     assignees: readonly string[],
@@ -688,7 +692,11 @@ export class SubspaceApi implements DispatchApi {
     };
   }
 
-  public async fleetProjects(fleetId: string, signal: AbortSignal) {
+  public async fleetProjects(
+    fleetId: string,
+    signal: AbortSignal,
+    scope?: "primary",
+  ) {
     const initiatives = new Map(
       (await this.pages(dispatchRoutes.initiatives, signal)).map((item) => {
         const value = decode(initiativeSchema, item, "initiative");
@@ -703,7 +711,9 @@ export class SubspaceApi implements DispatchApi {
 
       while (current && !seen.has(current.id)) {
         if (current.effectiveFleetIds !== undefined) {
-          return current.effectiveFleetIds.includes(fleetId);
+          return scope === "primary"
+            ? current.effectiveFleetIds[0] === fleetId
+            : current.effectiveFleetIds.includes(fleetId);
         }
 
         if (current.fleetId) {

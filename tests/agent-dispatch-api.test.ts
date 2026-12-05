@@ -104,6 +104,13 @@ test("shared initiatives allow every assigned fleet and keep the older scalar fa
     "shared",
     "partner-only",
   ]);
+  expect([...(await api.fleetProjects(FLEET, signal, "primary"))]).toEqual([
+    "shared",
+    "legacy",
+  ]);
+  expect([...(await api.fleetProjects(partner, signal, "primary"))]).toEqual([
+    "partner-only",
+  ]);
   expect((await api.fleetProjects("other-fleet", signal)).size).toBe(0);
 });
 
