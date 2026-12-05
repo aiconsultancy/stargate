@@ -42,6 +42,78 @@ function client(
   });
 }
 
+test("shared initiatives allow every assigned fleet and keep the older scalar fallback", async () => {
+  const partner = "partner-fleet";
+
+  const api = new SubspaceApi({
+    baseUrl: "https://subspace.example.test/api/",
+    tokenEnv: "T",
+    headersEnv: {},
+    env: { T: TOKEN },
+    fetch: Object.assign(
+      async (request: Parameters<typeof fetch>[0]) => {
+        const path = new URL(request instanceof Request ? request.url : request)
+          .pathname;
+
+        if (path === "/api/v1/initiatives") {
+          return Response.json({
+            items: [
+              {
+                id: "parent",
+                fleetId: FLEET,
+                effectiveFleetIds: [FLEET, partner],
+              },
+              {
+                id: "child",
+                parentId: "parent",
+                effectiveFleetIds: [FLEET, partner],
+              },
+              {
+                id: "override",
+                parentId: "parent",
+                fleetId: partner,
+                effectiveFleetIds: [partner],
+              },
+              { id: "older", fleetId: FLEET },
+              { id: "older-child", parentId: "older", effectiveFleetIds: null },
+            ],
+            nextCursor: null,
+          });
+        }
+
+        expect(path).toBe("/api/v1/projects");
+
+        return Response.json({
+          items: [
+            { id: "shared", initiativeId: "child" },
+            { id: "partner-only", initiativeId: "override" },
+            { id: "legacy", initiativeId: "older-child" },
+          ],
+          nextCursor: null,
+        });
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  });
+
+  expect([...(await api.fleetProjects(FLEET, signal))]).toEqual([
+    "shared",
+    "legacy",
+  ]);
+  expect([...(await api.fleetProjects(partner, signal))]).toEqual([
+    "shared",
+    "partner-only",
+  ]);
+  expect([...(await api.fleetProjects(FLEET, signal, "primary"))]).toEqual([
+    "shared",
+    "legacy",
+  ]);
+  expect([...(await api.fleetProjects(partner, signal, "primary"))]).toEqual([
+    "partner-only",
+  ]);
+  expect((await api.fleetProjects("other-fleet", signal)).size).toBe(0);
+});
+
 test("the dispatch client uses the enrolled officer's Unix proxy without a bearer in the request", async () => {
   const directory = await mkdtemp(join(tmpdir(), "dispatch-api-"));
   const socketPath = join(directory, "officer.sock");

@@ -106,8 +106,16 @@ export const dispatchRoutes = {
 
 /** Body fields of the versioned issue edit. */
 export const issueEdit = {
-  assign: (version: number, assigneeId: string) => ({ version, assigneeId }),
-  clearReady: (version: number) => ({ version, readyForAgents: false }),
+  assign: (version: number, assigneeId: string) => ({
+    version,
+    assigneeId,
+    primaryFleetDispatch: true,
+  }),
+  clearReady: (version: number) => ({
+    version,
+    readyForAgents: false,
+    primaryFleetDispatch: true,
+  }),
 } as const;
 
 export const commentBody = (body: string) => ({ body });

@@ -356,8 +356,10 @@ Every `pollIntervalSeconds`, after the first poll at start:
   overlapping the last scan by five minutes. Capacity-aware requests scan
   assigned Backlog and Todo issues, including trackers, so they can send reminders;
 - unassigned issues flagged for agents (`readyForAgents=true&assignee=none`),
-  kept when their project's initiative, or that initiative's nearest ancestor
-  with a fleet, belongs to this fleet;
+  kept when this fleet is the primary assignment for their project's
+  initiative. The nearest ancestor supplies the assignment when the initiative
+  inherits its fleets. A shared initiative has one dispatcher for unassigned
+  issues, and people can assign issues directly to captains in any of its fleets;
 - initiatives and projects, for that fleet membership, read again whenever
   the last read is older than one poll interval;
 - any issue under an open offer that the ready list no longer shows, read on

@@ -629,7 +629,7 @@ export class DispatchPolling {
    * when unknown (as after a restart) or older. A failed read throws, so the
    * offer or write that needed it waits; unknown membership never permits.
    */
-  private async fleetProjects(signal: AbortSignal) {
+  private async fleetProjects(signal: AbortSignal, refresh = false) {
     const fleetId = this.verifiedFleet;
 
     if (fleetId === undefined) {
@@ -640,6 +640,7 @@ export class DispatchPolling {
     const age = cached ? this.now() - cached.at : undefined;
 
     if (
+      !refresh &&
       cached?.fleetId === fleetId &&
       age !== undefined &&
       age >= 0 &&
@@ -648,7 +649,12 @@ export class DispatchPolling {
       return cached.projects;
     }
 
-    const projects = await this.options.api.fleetProjects(fleetId, signal);
+    const projects = await this.options.api.fleetProjects(
+      fleetId,
+      signal,
+      "primary",
+    );
+
     this.membership = { fleetId, projects, at: this.now() };
 
     return projects;
@@ -895,6 +901,7 @@ export class DispatchPolling {
   public async unqualified(
     issue: DispatchIssue | undefined,
     signal: AbortSignal,
+    refreshMembership = false,
   ): Promise<WithdrawReason | undefined> {
     if (!issue) {
       return "missing";
@@ -916,7 +923,7 @@ export class DispatchPolling {
       return "unflagged";
     }
 
-    const projects = await this.fleetProjects(signal);
+    const projects = await this.fleetProjects(signal, refreshMembership);
 
     if (!projects.has(issue.projectId)) {
       return "moved";
@@ -990,8 +997,12 @@ export class DispatchPolling {
           continue;
         }
 
-        // A finished issue starts again only after someone flags it anew.
-        if (tracked && issue.version <= (tracked.doneVersion ?? -1)) {
+        // A project may return to this fleet without changing the issue version.
+        if (
+          tracked &&
+          tracked.outcome !== "withdrawn:moved" &&
+          issue.version <= (tracked.doneVersion ?? -1)
+        ) {
           continue;
         }
 

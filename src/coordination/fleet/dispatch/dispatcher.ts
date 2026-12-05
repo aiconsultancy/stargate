@@ -609,7 +609,7 @@ export class AgentDispatcher {
 
     for (let attempt = 0; attempt < maxEditAttempts; attempt++) {
       const current = await api.issue(state.issue, signal);
-      const reason = await this.polling.unqualified(current, signal);
+      const reason = await this.polling.unqualified(current, signal, true);
 
       // After the comment, a cleared flag is most likely our own write whose
       // Answer was lost: finish the give-up and still say so in chat.
@@ -628,7 +628,7 @@ export class AgentDispatcher {
       if (!state.commented) {
         await api.comment(
           state.issue,
-          `No captain in this fleet could take this issue after ${state.round === 1 ? "1 round" : `${state.round} rounds`} of offers. Ready for agents is now cleared; flag the issue again to offer it once more.`,
+          `No captain in this fleet could take this issue after ${state.round === 1 ? "1 round" : `${state.round} rounds`} of offers.`,
           signal,
         );
         state = { ...state, commented: true, updatedAt: this.now() };
@@ -793,7 +793,7 @@ export class AgentDispatcher {
           return;
         }
 
-        const reason = await this.polling.unqualified(current, signal);
+        const reason = await this.polling.unqualified(current, signal, true);
 
         if (reason) {
           await this.finish(
