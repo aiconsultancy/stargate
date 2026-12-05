@@ -75,7 +75,7 @@ test("shared initiatives allow every assigned fleet and keep the older scalar fa
                 effectiveFleetIds: [partner],
               },
               { id: "older", fleetId: FLEET },
-              { id: "older-child", parentId: "older" },
+              { id: "older-child", parentId: "older", effectiveFleetIds: null },
             ],
             nextCursor: null,
           });

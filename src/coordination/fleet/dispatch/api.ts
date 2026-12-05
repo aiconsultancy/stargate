@@ -277,7 +277,9 @@ const initiativeSchema = Schema.Struct({
   id: Schema.String,
   parentId: nullableString,
   fleetId: nullableString,
-  effectiveFleetIds: Schema.optional(Schema.Array(Schema.String)),
+  effectiveFleetIds: Schema.optional(
+    Schema.NullOr(Schema.Array(Schema.String)),
+  ),
 });
 
 const projectSchema = Schema.Struct({
@@ -710,7 +712,10 @@ export class SubspaceApi implements DispatchApi {
       let current = id ? initiatives.get(id) : undefined;
 
       while (current && !seen.has(current.id)) {
-        if (current.effectiveFleetIds !== undefined) {
+        if (
+          current.effectiveFleetIds !== null &&
+          current.effectiveFleetIds !== undefined
+        ) {
           return scope === "primary"
             ? current.effectiveFleetIds[0] === fleetId
             : current.effectiveFleetIds.includes(fleetId);
