@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   lstatSync,
+  lutimesSync,
   mkdirSync,
   readdirSync,
   readlinkSync,
@@ -14,9 +15,9 @@ import { basename, dirname, join, relative } from "node:path";
 import { DateTime } from "effect";
 import { PreviewRefused } from "./preview-bundle";
 
-const lifetime = 7 * 24 * 60 * 60 * 1000;
+export const previewLifetime = 7 * 24 * 60 * 60 * 1000;
 const supersededGrace = 60_000;
-const maxPreviews = 20;
+export const previewLimit = 20;
 
 export function previewStore(root: string, baseUrl: string) {
   const bundles = join(root, "bundles");
@@ -24,6 +25,26 @@ export function previewStore(root: string, baseUrl: string) {
 
   mkdirSync(bundles, { recursive: true });
   mkdirSync(publicPath, { recursive: true });
+
+  function* active(now: number) {
+    for (const owner of readdirSync(publicPath)) {
+      const directory = join(publicPath, owner);
+
+      for (const name of readdirSync(directory)) {
+        const link = join(directory, name);
+        const expires = lstatSync(link).mtimeMs + previewLifetime;
+
+        if (expires > now) {
+          yield {
+            owner,
+            name,
+            directory: join(directory, readlinkSync(link)),
+            expires,
+          };
+        }
+      }
+    }
+  }
 
   function collect(now: number) {
     const active = new Set<string>();
@@ -34,7 +55,7 @@ export function previewStore(root: string, baseUrl: string) {
       for (const name of readdirSync(directory)) {
         const link = join(directory, name);
 
-        if (lstatSync(link).mtimeMs + lifetime <= now) {
+        if (lstatSync(link).mtimeMs + previewLifetime <= now) {
           rmSync(link);
         } else {
           active.add(basename(readlinkSync(link)));
@@ -65,7 +86,7 @@ export function previewStore(root: string, baseUrl: string) {
     mkdirSync(directory, { recursive: true });
     const active = readdirSync(directory);
 
-    if (active.length >= maxPreviews && !active.includes(name)) {
+    if (active.length >= previewLimit && !active.includes(name)) {
       throw new PreviewRefused(
         "Unpublish one of your 20 live previews before publishing a new one.",
       );
@@ -97,11 +118,26 @@ export function previewStore(root: string, baseUrl: string) {
       throw error;
     }
 
-    const expires = lstatSync(target).mtimeMs + lifetime;
+    const expires = lstatSync(target).mtimeMs + previewLifetime;
 
     return {
       url: new URL(`p/${owner}/${name}/`, baseUrl).href,
       expiresAt: DateTime.formatIso(DateTime.makeUnsafe(expires)),
+    };
+  }
+
+  function undo(owner: string, name: string) {
+    const target = join(publicPath, owner, name);
+    const original = lstatSync(target, { throwIfNoEntry: false });
+    const destination = original && readlinkSync(target);
+
+    return () => {
+      rmSync(target, { force: true });
+
+      if (original && destination) {
+        symlinkSync(destination, target);
+        lutimesSync(target, original.atime, original.mtime);
+      }
     };
   }
 
@@ -111,5 +147,5 @@ export function previewStore(root: string, baseUrl: string) {
     return { unpublished: true };
   }
 
-  return { collect, publish, unpublish };
+  return { active, collect, publish, unpublish, undo };
 }

@@ -4,6 +4,8 @@
 
 ### Feature flags
 
+- `stargate_serve` Cloudflare hosting is opt-in via `broker-cloudflare`. Existing brokers continue to use local storage.
+
 - New flags: Teams `designReviews.approvalCards` adds interactive design approval controls.
   The default is off.
 - New flag: `agentDispatch.morningSummary` schedules a short Starbase briefing

@@ -1,0 +1,72 @@
+import { expect, test } from "bun:test";
+import { previewWorker } from "../scripts/preview-cloudflare-worker";
+
+test("the Cloudflare Worker checks the hostname, Access and expiry before serving assets", async () => {
+  const assetPaths: string[] = [];
+  let expiry = Date.now() + 60_000;
+
+  const worker = previewWorker((request) =>
+    Promise.resolve(request.headers.has("test-authorized")),
+  );
+
+  const env = {
+    PREVIEW_HOST: "previews.example.com",
+    ACCESS_AUD: "example-audience",
+    ACCESS_TEAM: "https://example.cloudflareaccess.com",
+    ASSETS: {
+      fetch(request: Request | URL) {
+        const path = new URL(request instanceof URL ? request : request.url)
+          .pathname;
+
+        assetPaths.push(path);
+
+        return Promise.resolve(
+          path === "/_stargate_previews.json"
+            ? Response.json({ "captain/sample": expiry })
+            : new Response("<h1>Preview</h1>"),
+        );
+      },
+    },
+  };
+
+  const path = "https://previews.example.com/p/captain/sample/";
+  const options = { headers: { "test-authorized": "yes" } };
+
+  expect((await worker.fetch(new Request(path), env)).status).toBe(403);
+  expect(
+    (
+      await worker.fetch(
+        new Request(path.replace("previews", "other"), options),
+        env,
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await worker.fetch(
+        new Request(
+          "https://previews.example.com/_stargate_previews.json",
+          options,
+        ),
+        env,
+      )
+    ).status,
+  ).toBe(404);
+  expect(assetPaths).toEqual([]);
+
+  const response = await worker.fetch(new Request(path, options), env);
+
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  expect(await response.text()).toBe("<h1>Preview</h1>");
+  expect(assetPaths).toEqual([
+    "/_stargate_previews.json",
+    "/p/captain/sample/",
+  ]);
+
+  expiry = 0;
+  expect((await worker.fetch(new Request(path, options), env)).status).toBe(
+    404,
+  );
+  expect(assetPaths.at(-1)).toBe("/_stargate_previews.json");
+});

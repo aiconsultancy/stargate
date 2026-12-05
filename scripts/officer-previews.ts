@@ -16,6 +16,7 @@ import {
   readBundle,
 } from "./preview-bundle";
 import { publishViewerImage, readViewerImage } from "./image-viewer";
+import { cloudflareStore } from "./preview-cloudflare";
 import { previewStore } from "./preview-store";
 
 const nameSchema = Schema.Struct({ name: previewName });
@@ -84,7 +85,7 @@ async function callTool(
   tool: string,
   args: unknown,
 ) {
-  const signal = AbortSignal.timeout(30_000);
+  const signal = AbortSignal.timeout(90_000);
 
   if (
     tool === "image" ||
@@ -228,11 +229,12 @@ function systemFailure(operation: string, error: unknown) {
   console.error(`The preview publisher could not ${operation} (${code}).`);
 }
 
-function serveBroker(
+async function serveBroker(
   root: string,
   sockets: string,
   baseUrl: string,
   owners: string[],
+  cloudflareCredentials?: string,
 ) {
   const url = new URL(baseUrl);
 
@@ -249,7 +251,9 @@ function serveBroker(
     );
   }
 
-  const store = previewStore(root, url.href);
+  const store = cloudflareCredentials
+    ? await cloudflareStore(root, cloudflareCredentials, url.href)
+    : previewStore(root, url.href);
 
   function collect() {
     store.collect(DateTime.toEpochMillis(DateTime.nowUnsafe()));
@@ -294,8 +298,12 @@ function serveBroker(
         try {
           return Response.json(
             command.action === "publish"
-              ? store.publish(owner, command.name, decodeBundle(command.files))
-              : store.unpublish(owner, command.name),
+              ? await store.publish(
+                  owner,
+                  command.name,
+                  decodeBundle(command.files),
+                )
+              : await store.unpublish(owner, command.name),
           );
         } catch (error) {
           if (error instanceof PreviewRefused) {
@@ -324,7 +332,12 @@ function serveBroker(
 }
 
 if (import.meta.main) {
-  const [mode, first, second, base, ...owners] = Bun.argv.slice(2);
+  const [mode, first, second, base, ...argumentsAfterBase] = Bun.argv.slice(2);
+
+  const credentials =
+    mode === "broker-cloudflare" ? argumentsAfterBase.shift() : undefined;
+
+  const owners = argumentsAfterBase;
 
   if (
     mode === "mcp" &&
@@ -336,7 +349,11 @@ if (import.meta.main) {
   ) {
     await serveMcp(first, second);
   } else if (
-    mode === "broker" &&
+    (mode === "broker" ||
+      (mode === "broker-cloudflare" &&
+        credentials &&
+        isAbsolute(credentials) &&
+        base?.startsWith("https://"))) &&
     first &&
     second &&
     isAbsolute(first) &&
@@ -346,10 +363,10 @@ if (import.meta.main) {
     owners.every((owner) => /^[a-z0-9][a-z0-9_-]{0,31}$/.test(owner)) &&
     new Set(owners).size === owners.length
   ) {
-    serveBroker(first, second, base, owners);
+    await serveBroker(first, second, base, owners, credentials);
   } else {
     console.error(
-      "Usage: officer-previews.ts mcp <socket> <staging> | broker <storage> <sockets> <base-url/> <captain>...",
+      "Usage: officer-previews.ts mcp <socket> <staging> | broker <storage> <sockets> <base-url/> <captain>... | broker-cloudflare <storage> <sockets> <HTTPS-base-url/> <credentials-file> <captain>...",
     );
     process.exitCode = 2;
   }
