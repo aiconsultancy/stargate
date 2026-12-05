@@ -318,9 +318,9 @@ export function startMorningSummary(
   mirror?: SummaryMirror,
 ) {
   const dispatch = host.config;
-  const connection = dispatchPrimaryApi(dispatch);
+  const options = dispatch?.morningSummary;
 
-  if (!dispatch || !connection || dispatch.morningSummary === false) {
+  if (!dispatch || options === false) {
     return;
   }
 
@@ -330,12 +330,12 @@ export function startMorningSummary(
     return;
   }
 
-  const options = dispatch.morningSummary;
-
   if (typeof options === "object" && options.scope === "initiative") {
     const socket =
       options.socketPath ??
-      ("socketPath" in connection ? connection.socketPath : undefined);
+      (dispatch.api && "socketPath" in dispatch.api
+        ? dispatch.api.socketPath
+        : undefined);
 
     if (!socket || mirror) {
       return;
@@ -361,6 +361,12 @@ export function startMorningSummary(
         scope: "initiative",
       }),
     });
+  }
+
+  const connection = dispatchPrimaryApi(dispatch);
+
+  if (!connection) {
+    return;
   }
 
   const channel = morningSummaryChannel(dispatch, target);

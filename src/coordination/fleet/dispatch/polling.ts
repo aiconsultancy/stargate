@@ -175,6 +175,7 @@ export class DispatchPolling {
   /** Fleet project membership and when it was read; see `fleetProjects`. */
   private membership: Membership | undefined;
   private readySupported: boolean | undefined;
+  public fleetRotation = false;
   /** Where the next poll goes on with a ready list longer than one poll reads. */
   private readyCursor: string | undefined;
   private decisionOutcomeCursor: string | undefined;
@@ -317,7 +318,7 @@ export class DispatchPolling {
       return;
     }
 
-    if (!(await this.checkIdentity(roster.id, signal))) {
+    if (!(await this.checkIdentity(roster.id, signal, true))) {
       return;
     }
 
@@ -549,8 +550,17 @@ export class DispatchPolling {
    * Assignments and comments must be the rear admiral's own, in this fleet:
    * the identity's fleet ID must be the roster's, never absent.
    */
-  private async checkIdentity(fleet: string, signal: AbortSignal) {
-    if (this.verifiedFleet !== undefined && !this.settings.recheckIdentity) {
+  private async checkIdentity(
+    fleet: string,
+    signal: AbortSignal,
+    refresh = false,
+  ) {
+    // Polling also refreshes server capabilities for deployments using a static token.
+    if (
+      !refresh &&
+      this.verifiedFleet !== undefined &&
+      !this.settings.recheckIdentity
+    ) {
       if (this.verifiedFleet === fleet) {
         return true;
       }
@@ -576,6 +586,14 @@ export class DispatchPolling {
         );
 
         return false;
+      }
+
+      const fleetRotation =
+        me.features?.includes("fleetOfferRotation") === true;
+
+      if (fleetRotation !== this.fleetRotation) {
+        this.membership = undefined;
+        this.fleetRotation = fleetRotation;
       }
 
       this.verifiedFleet = fleet;
@@ -652,7 +670,7 @@ export class DispatchPolling {
     const projects = await this.options.api.fleetProjects(
       fleetId,
       signal,
-      "primary",
+      this.fleetRotation ? undefined : "primary",
     );
 
     this.membership = { fleetId, projects, at: this.now() };

@@ -83,6 +83,7 @@ type Fixture = {
   wrongIdentity?: "rank" | "forbidden";
   morningSummary?: false | { timezone: string };
   initiatives?: "active" | "quiet";
+  dispatchEnabled?: boolean;
   firstPublicationStatus?: number;
 };
 
@@ -116,6 +117,7 @@ async function world(fixture: Fixture = {}) {
     irc: [rawRegistration(fake.port, fixture.denyAdmiral)],
     agentDispatch: {
       ...rawDispatch,
+      enabled: fixture.dispatchEnabled ?? true,
       morningSummary: fixture.initiatives
         ? { scope: "initiative", timezone: "Europe/London", socketPath }
         : fixture.morningSummary,
@@ -717,9 +719,10 @@ test("the API-only initiative schedule can run without a Starbase channel", () =
   });
 });
 
-test("initiative updates use the local cut-off without an agent turn", async () => {
+test("initiative updates run on their own at the local cutoff", async () => {
   const { run, prompts, requests, writes, posts } = await world({
     initiatives: "active",
+    dispatchEnabled: false,
   });
 
   const due = Date.parse("2026-03-29T07:30:00Z");

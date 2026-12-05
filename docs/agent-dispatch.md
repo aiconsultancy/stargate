@@ -38,12 +38,14 @@ under `src/coordination/fleet/dispatch/`.
 2. **Ready for agents.** When an unassigned issue in this fleet is flagged
    _Ready for agents_, the rear admiral offers it to the captains one at a
    time. Each captain has `answerTimeoutSeconds` (default 5 minutes) to accept
-   or decline; no answer counts as a decline. When a full round ends with no
-   acceptance, the next round starts after 1 hour, then 3, 6 and 12 hours,
+   or decline; no answer counts as a decline. On a single-fleet initiative,
+   when a full round ends with no acceptance, the next round starts after 1 hour, then 3, 6 and 12 hours,
    each measured from the end of the previous round. After the last round
    the rear admiral comments on the issue that no captain could take it,
    clears _Ready for agents_ and says so in the channel. Flag the issue again
-   to retry.
+   to retry. On a shared initiative, the API gives one fleet that timeout to
+   offer the issue. If it runs out of captains or time, the next fleet takes a
+   turn. The issue stays Ready while the fleets retry.
 
 Ready for agents offers and their outcomes remain visible in fleet command.
 Ship channels carry the passive capacity check as a
@@ -147,6 +149,8 @@ Use a Subspace API version with initiative daily-update routes before switching 
 
 At 08:30 local time, Stargate checks each initiative's recorded activity since the previous
 scheduled cut-off. The API builds each update from current, authorised evidence at publication.
+Use the same time zone for all fleets that publish updates for a shared initiative so successive
+briefings cover consecutive windows. Each date keeps the first saved briefing and its author.
 It saves the schedule progress and any unpublished updates locally to recover after a restart.
 The gateway publishes to the initiative's dated feed. It retries failed deliveries,
 with a 15-minute wait after an authentication, permission or missing-route response.
@@ -356,10 +360,9 @@ Every `pollIntervalSeconds`, after the first poll at start:
   overlapping the last scan by five minutes. Capacity-aware requests scan
   assigned Backlog and Todo issues, including trackers, so they can send reminders;
 - unassigned issues flagged for agents (`readyForAgents=true&assignee=none`),
-  kept when this fleet is the primary assignment for their project's
-  initiative. The nearest ancestor supplies the assignment when the initiative
-  inherits its fleets. A shared initiative has one dispatcher for unassigned
-  issues, and people can assign issues directly to captains in any of its fleets;
+  kept when this fleet is assigned to their project's initiative. The nearest
+  ancestor supplies the assignment when the initiative inherits its fleets.
+  With an older Subspace API, only the primary fleet offers unassigned issues;
 - initiatives and projects, for that fleet membership, read again whenever
   the last read is older than one poll interval;
 - any issue under an open offer that the ready list no longer shows, read on
@@ -374,6 +377,16 @@ intervals. Initiatives and projects are read whole, up to 500 pages each; a long
 list leaves fleet membership unknown, which holds offers (see below).
 
 ## Offers and answers
+
+On a shared initiative, Subspace rotates the first fleet across successive
+issues in a project. Its turn lasts up to `answerTimeoutSeconds` for all
+captains combined. If every reachable captain declines or the turn expires,
+the next fleet can offer the issue. After a turn, the fleet waits for the
+first retry interval before trying again, or for one answer timeout when the
+retry ladder is empty. The API checks that the turn is still current when
+assigning the issue. Upgrade all assigned gateways before deploying the
+Subspace API revision with rotation. Let requests to old API replicas
+finish and stop those replicas before serving requests with the new one.
 
 The first captain asked moves on by one for each new flagged issue, so the
 same captain is not always first. Captains are asked in a fixed order from

@@ -740,28 +740,30 @@ function summaryDestinationAvailable(
 
 const checkDispatchConfiguration = settingsCheck<typeof configFields.Type>(
   ({ agentDispatch, bots, irc, subspaceAgents, teams }, context) => {
-    // A disabled section is inert: it names nothing that must exist yet.
-    if (!agentDispatchActive(agentDispatch)) {
+    const summary = agentDispatch?.morningSummary;
+
+    const initiativeUpdates =
+      typeof summary === "object" && summary.scope === "initiative";
+
+    if (
+      !agentDispatch ||
+      (!agentDispatchActive(agentDispatch) && !initiativeUpdates)
+    ) {
       return;
     }
 
     const target = agentDispatchTarget(agentDispatch, irc);
-    const connection = dispatchPrimaryApi(agentDispatch);
 
-    const issue = dispatchTargetIssue(
-      target,
-      connection,
-      subspaceAgents?.officers ?? [],
-    );
+    const connection =
+      dispatchPrimaryApi(agentDispatch) ??
+      (initiativeUpdates ? agentDispatch.api : undefined);
+
+    const officers = subspaceAgents?.officers ?? [];
+    const issue = dispatchTargetIssue(target, connection, officers);
 
     if (issue) {
       context.addIssue(issue);
     }
-
-    const summary = agentDispatch.morningSummary;
-
-    const initiativeUpdates =
-      typeof summary === "object" && summary.scope === "initiative";
 
     if (
       typeof target !== "string" &&
