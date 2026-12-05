@@ -282,7 +282,11 @@ async function serveBroker(
     Bun.serve({
       unix: socket,
       maxRequestBodySize: maxRequestBytes,
-      async fetch(request) {
+      async fetch(request, server) {
+        if (cloudflareCredentials) {
+          server.timeout(request, 90);
+        }
+
         if (request.method !== "POST") {
           return new Response(null, { status: 405 });
         }
