@@ -366,6 +366,10 @@ export class FakeApi implements DispatchApi {
 
     return issue ? this.view(issue) : undefined;
   }
+  fleetOffer: NonNullable<DispatchApi["fleetOffer"]> = async () => ({
+    kind: "legacy",
+  });
+
   async assign(
     reference: string,
     version: number,

@@ -1,3 +1,5 @@
+import { Schema } from "effect";
+
 /**
  * Every Subspace API route and query spelling that agent dispatch uses, in
  * one place. Both API implementations serve the same JSON under `/api/v1`.
@@ -98,6 +100,10 @@ export const dispatchRoutes = {
   createIdempotentIssue: () => `${prefix}/issues/idempotent`,
   /** One issue by UUID or identifier; PATCH it with `version` to edit. */
   issue: (reference: string) => `${prefix}/issues/${segment(reference)}`,
+  fleetOffer: (reference: string) =>
+    `${prefix}/issues/${segment(reference)}/fleet-offer`,
+  acceptFleetOffer: (reference: string) =>
+    `${prefix}/issues/${segment(reference)}/fleet-offer/accept`,
   comments: (reference: string) =>
     `${prefix}/issues/${segment(reference)}/comments`,
   commentListing: (reference: string, cursor?: string) =>
@@ -110,6 +116,11 @@ export const issueEdit = {
     version,
     assigneeId,
     primaryFleetDispatch: true,
+  }),
+  acceptFleetOffer: (version: number, assigneeId: string, offerId: string) => ({
+    version,
+    assigneeId,
+    offerId,
   }),
   clearReady: (version: number) => ({
     version,
@@ -129,3 +140,17 @@ function page(cursor: string | undefined, limit = pageLimit) {
 
   return query.toString();
 }
+
+export type FleetOfferRequest = {
+  offerId: string;
+  timeoutSeconds: number;
+  release?: true;
+};
+
+export const fleetOfferSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("legacy") }),
+  Schema.Struct({ kind: Schema.Literal("waiting") }),
+  Schema.Struct({ kind: Schema.Literal("held"), remainingMs: Schema.Int }),
+]);
+
+export type FleetOfferResult = typeof fleetOfferSchema.Type;

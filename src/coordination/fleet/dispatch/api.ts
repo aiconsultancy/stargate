@@ -1,7 +1,14 @@
 import { Result, Schema } from "effect";
 import { checkServiceSocket } from "../../../lib/unix-socket";
 import { commentIdPattern } from "./protocol";
-import { commentBody, dispatchRoutes, issueEdit } from "./routes";
+import {
+  type FleetOfferRequest,
+  type FleetOfferResult,
+  commentBody,
+  dispatchRoutes,
+  fleetOfferSchema,
+  issueEdit,
+} from "./routes";
 
 /** A PATCH body built by `issueEdit`. */
 type IssueEdit = ReturnType<(typeof issueEdit)[keyof typeof issueEdit]>;
@@ -49,6 +56,7 @@ export type DispatchIdentity = {
   kind: string;
   agentRank: string | null;
   fleetId: string | null;
+  features?: readonly string[];
 };
 
 export type CommentReply = { comment: string; issue: string; at: number };
@@ -153,11 +161,17 @@ export interface DispatchApi {
     reference: string,
     signal: AbortSignal,
   ): Promise<DispatchIssue | undefined>;
+  fleetOffer(
+    reference: string,
+    request: FleetOfferRequest,
+    signal: AbortSignal,
+  ): Promise<FleetOfferResult>;
   assign(
     reference: string,
     version: number,
     assigneeId: string,
     signal: AbortSignal,
+    fleetOfferId?: string,
   ): Promise<EditResult>;
   clearReady(
     reference: string,
@@ -271,6 +285,7 @@ const meSchema = Schema.Struct({
   kind: Schema.String,
   agentRank: Schema.optional(Schema.NullOr(Schema.String)),
   fleetId: nullableString,
+  features: Schema.optional(Schema.Array(Schema.String)),
 });
 
 const initiativeSchema = Schema.Struct({
@@ -666,6 +681,7 @@ export class SubspaceApi implements DispatchApi {
       kind: me.kind,
       agentRank: me.agentRank ?? null,
       fleetId: me.fleetId ?? null,
+      ...(me.features && { features: me.features }),
     };
   }
 
@@ -1016,16 +1032,12 @@ export class SubspaceApi implements DispatchApi {
   }
 
   private async edit(
-    reference: string,
+    path: string,
     body: IssueEdit,
     signal: AbortSignal,
+    method: "PATCH" | "POST" = "PATCH",
   ): Promise<EditResult> {
-    const { status, text } = await this.request(
-      "PATCH",
-      dispatchRoutes.issue(reference),
-      signal,
-      body,
-    );
+    const { status, text } = await this.request(method, path, signal, body);
 
     if (status === 404) {
       throw new DispatchApiError(404, "The issue is no longer available");
@@ -1047,17 +1059,65 @@ export class SubspaceApi implements DispatchApi {
     };
   }
 
+  public async fleetOffer(
+    reference: string,
+    request: FleetOfferRequest,
+    signal: AbortSignal,
+  ): Promise<FleetOfferResult> {
+    const { status, text } = await this.request(
+      "POST",
+      dispatchRoutes.fleetOffer(reference),
+      signal,
+      request,
+    );
+
+    if (status === 409) {
+      return { kind: "waiting" };
+    }
+
+    if (status === 404) {
+      throw new DispatchApiError(
+        status,
+        "The fleet offer route or issue is not available",
+      );
+    }
+
+    return decode(
+      Schema.fromJsonString(fleetOfferSchema),
+      text,
+      "fleet offer turn",
+    );
+  }
+
   public assign(
     reference: string,
     version: number,
     assigneeId: string,
     signal: AbortSignal,
+    fleetOfferId?: string,
   ) {
-    return this.edit(reference, issueEdit.assign(version, assigneeId), signal);
+    if (fleetOfferId) {
+      return this.edit(
+        dispatchRoutes.acceptFleetOffer(reference),
+        issueEdit.acceptFleetOffer(version, assigneeId, fleetOfferId),
+        signal,
+        "POST",
+      );
+    }
+
+    return this.edit(
+      dispatchRoutes.issue(reference),
+      issueEdit.assign(version, assigneeId),
+      signal,
+    );
   }
 
   public clearReady(reference: string, version: number, signal: AbortSignal) {
-    return this.edit(reference, issueEdit.clearReady(version), signal);
+    return this.edit(
+      dispatchRoutes.issue(reference),
+      issueEdit.clearReady(version),
+      signal,
+    );
   }
 
   public async hasComment(
