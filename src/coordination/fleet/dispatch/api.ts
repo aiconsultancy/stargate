@@ -1,7 +1,14 @@
 import { Result, Schema } from "effect";
 import { checkServiceSocket } from "../../../lib/unix-socket";
 import { commentIdPattern } from "./protocol";
-import { commentBody, dispatchRoutes, issueEdit } from "./routes";
+import {
+  type FleetOfferRequest,
+  type FleetOfferResult,
+  commentBody,
+  dispatchRoutes,
+  fleetOfferSchema,
+  issueEdit,
+} from "./routes";
 
 /** A PATCH body built by `issueEdit`. */
 type IssueEdit = ReturnType<(typeof issueEdit)[keyof typeof issueEdit]>;
@@ -51,20 +58,6 @@ export type DispatchIdentity = {
   fleetId: string | null;
   features?: readonly string[];
 };
-
-export type FleetOfferRequest = {
-  offerId: string;
-  timeoutSeconds: number;
-  release?: true;
-};
-
-const fleetOfferSchema = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("legacy") }),
-  Schema.Struct({ kind: Schema.Literal("waiting") }),
-  Schema.Struct({ kind: Schema.Literal("held"), remainingMs: Schema.Int }),
-]);
-
-type FleetOfferResult = typeof fleetOfferSchema.Type;
 
 export type CommentReply = { comment: string; issue: string; at: number };
 

@@ -1,3 +1,5 @@
+import { Schema } from "effect";
+
 /**
  * Every Subspace API route and query spelling that agent dispatch uses, in
  * one place. Both API implementations serve the same JSON under `/api/v1`.
@@ -138,3 +140,17 @@ function page(cursor: string | undefined, limit = pageLimit) {
 
   return query.toString();
 }
+
+export type FleetOfferRequest = {
+  offerId: string;
+  timeoutSeconds: number;
+  release?: true;
+};
+
+export const fleetOfferSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("legacy") }),
+  Schema.Struct({ kind: Schema.Literal("waiting") }),
+  Schema.Struct({ kind: Schema.Literal("held"), remainingMs: Schema.Int }),
+]);
+
+export type FleetOfferResult = typeof fleetOfferSchema.Type;
