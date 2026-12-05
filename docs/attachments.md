@@ -237,3 +237,17 @@ Each captain uses `scripts/officer-previews.ts mcp <socket> <staging>` with its
 own socket. Create each socket directory owned by the publisher, with the
 captain's primary group, the setgid bit and no group write access. Serve only
 the managed `public/p/` tree through a private, preview-only browser origin.
+
+For Cloudflare hosting, keep the same MCP command and sockets. Run the
+publisher as `broker-cloudflare <storage> <sockets> <HTTPS-base-url/>
+<credentials-file> <captain>...`. The credentials JSON uses `accountId`,
+`worker`, `apiToken`, `accessAudience`, and `accessTeam` (the HTTPS Access
+team origin). Use a dedicated Worker and a Publisher API token with Workers
+Scripts Write permission. Installers should check `mockupPreviewsCloudflare: 1`
+in the officer tools contract.
+
+The publisher deploys the current snapshot using Workers Static Assets.
+Configure the Worker on the dedicated hostname behind its Cloudflare Access
+application and disable alternate Worker URLs. The Worker verifies the Access
+token and serves a preview for seven days. The local snapshot is kept under
+the Cloudflare subdirectory of the publisher's store.
