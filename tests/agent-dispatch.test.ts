@@ -291,6 +291,8 @@ test("no answer within the timeout counts as a decline", async () => {
 test("a shared issue waits for the fleet's turn, then passes on timeout without clearing Ready", async () => {
   const f = await fixture({ ladder: [] });
   f.api.identity.features = ["fleetOfferRotation"];
+  f.api.agent(CAPTAIN_B).available = false;
+  f.api.agent(CAPTAIN_C).available = false;
   f.api.add({ id: "i1", identifier: "PRJ-1", readyForAgents: true });
 
   const slots = spyOn(f.api, "fleetOffer")
@@ -320,6 +322,52 @@ test("a shared issue waits for the fleet's turn, then passes on timeout without 
   });
   expect(f.api.issues.get("i1")?.readyForAgents).toBe(true);
   expect(f.api.edits).toEqual([]);
+});
+
+test("a token-mode gateway refreshes its capability and recovers a lost fleet claim", async () => {
+  const f = await fixture();
+
+  const slots = spyOn(f.api, "fleetOffer")
+    .mockRejectedValueOnce(new Error("The claim response was lost"))
+    .mockResolvedValue({ kind: "held", remainingMs: MINUTE });
+
+  await f.dispatcher.step(signal);
+  f.api.identity.features = ["fleetOfferRotation"];
+  f.api.add({ id: "i1", identifier: "PRJ-1", readyForAgents: true });
+
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers()).toHaveLength(0);
+
+  const firstClaim = slots.mock.calls[0]?.[1].offerId;
+  expect(firstClaim).toBeDefined();
+  expect(f.ledger.tracked("i1")?.fleetClaimId).toBe(firstClaim);
+
+  f.clock.advance(2 * MINUTE);
+  await f.dispatcher.step(signal);
+  expect(slots.mock.calls[1]?.[1].offerId).toBe(firstClaim);
+  expect(f.chat.offers()).toHaveLength(1);
+});
+
+test("a timeout leaves time for another captain in the same fleet", async () => {
+  const f = await fixture();
+  f.api.identity.features = ["fleetOfferRotation"];
+  f.api.agent(CAPTAIN_C).available = false;
+  f.api.add({ id: "i1", identifier: "PRJ-1", readyForAgents: true });
+  spyOn(f.api, "fleetOffer").mockResolvedValue({
+    kind: "held",
+    remainingMs: MINUTE,
+  });
+
+  await f.dispatcher.step(signal);
+  f.clock.advance(MINUTE / 2);
+  await f.dispatcher.tick(signal);
+  expect(f.chat.transcript()).toEqual([
+    "offer PRJ-1 -> example-captain-a",
+    "timeout PRJ-1",
+    "offer PRJ-1 -> example-captain-b",
+  ]);
+  await answer(f, "accept");
+  expect(f.api.issues.get("i1")?.assigneeId).toBe(CAPTAIN_B);
 });
 
 test("accepting a shared issue sends the current fleet's turn with the assignment", async () => {

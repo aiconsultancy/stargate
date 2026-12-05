@@ -413,9 +413,16 @@ export class AgentDispatcher {
     }
 
     let fleetTurn: TrackedIssue["fleetTurn"];
+    let fleetClaimId = tracked.fleetClaimId;
 
     if (this.polling.fleetRotation) {
-      const offerId = crypto.randomUUID();
+      const offerId = fleetClaimId ?? crypto.randomUUID();
+
+      if (!fleetClaimId) {
+        fleetClaimId = offerId;
+        this.options.ledger.save({ ...tracked, fleetClaimId });
+      }
+
       const observedAt = this.now();
 
       const turn = await this.options.api.fleetOffer(
@@ -451,6 +458,7 @@ export class AgentDispatcher {
     const next: TrackedIssue = {
       ...tracked,
       round: tracked.round + 1,
+      fleetClaimId,
       fleetTurn,
       order,
       position: 0,
@@ -497,21 +505,23 @@ export class AgentDispatcher {
       version = current.version;
     }
 
-    for (let index = position; index < tracked.order.length; index++) {
-      const captain = roster.captains.get(tracked.order[index] ?? "");
+    const candidates = tracked.order.slice(position).flatMap((id, offset) => {
+      const captain = roster.captains.get(id);
 
-      if (!captain?.available || !captain.reachable) {
-        continue;
-      }
+      return captain?.available && captain.reachable
+        ? [{ captain, index: position + offset }]
+        : [];
+    });
 
+    for (const [offset, { captain, index }] of candidates.entries()) {
       const now = this.now();
 
-      const deadline = Math.min(
-        now + this.settings.answerTimeoutMs,
+      const availableMs =
         tracked.fleetTurn?.kind === "held"
-          ? tracked.fleetTurn.expiresAt
-          : Infinity,
-      );
+          ? (tracked.fleetTurn.expiresAt - now) / (candidates.length - offset)
+          : this.settings.answerTimeoutMs;
+
+      const deadline = now + Math.floor(availableMs);
 
       // Allow enough time to send the notice and acknowledge the answer.
       if (deadline - now < 1000) {
@@ -634,7 +644,15 @@ export class AgentDispatcher {
       state: "waiting",
       round: 0,
       offer: undefined,
+      fleetClaimId: undefined,
       fleetTurn: undefined,
+      start:
+        tracked.start +
+        (tracked.fleetTurn?.kind === "held" ? tracked.position + 1 : 0),
+      closedOffer: undefined,
+      commented: undefined,
+      resume: undefined,
+      outcome: undefined,
       nextRoundAt: now + delay,
       updatedAt: now,
     });
@@ -932,6 +950,16 @@ export class AgentDispatcher {
           this.now() >= tracked.fleetTurn.expiresAt
         ) {
           this.waitForFleet(tracked);
+          await this.announce(
+            {
+              kind: "withdrawn",
+              offerID: offer.id,
+              issue: tracked.identifier,
+              text: dispatchText.withdrawn(offer.id, tracked, "turnExpired"),
+              replyTo: offer.messageID,
+            },
+            signal,
+          );
 
           return;
         }
@@ -1013,10 +1041,7 @@ export class AgentDispatcher {
 
     if (refused) {
       await this.refuseAcceptance(tracked, refused, signal);
-    } else if (
-      this.polling.fleetRotation &&
-      tracked.fleetTurn?.kind !== "held"
-    ) {
+    } else if (this.polling.fleetRotation && !tracked.fleetTurn) {
       this.waitForFleet(tracked);
     }
   }

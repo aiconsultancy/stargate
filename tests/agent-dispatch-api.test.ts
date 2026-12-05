@@ -42,6 +42,41 @@ function client(
   });
 }
 
+test("a shared acceptance uses the offer endpoint and never falls back to a normal edit", async () => {
+  const offerId = crypto.randomUUID();
+
+  const api = new SubspaceApi({
+    baseUrl: "https://subspace.example.test/api/",
+    tokenEnv: "T",
+    headersEnv: {},
+    env: { T: TOKEN },
+    fetch: Object.assign(
+      async (
+        input: Parameters<typeof fetch>[0],
+        init?: Parameters<typeof fetch>[1],
+      ) => {
+        const request = new Request(input, init);
+        expect(new URL(request.url).pathname).toBe(
+          "/api/v1/issues/PRJ-1/fleet-offer/accept",
+        );
+        expect(request.method).toBe("POST");
+        expect(await request.json()).toEqual({
+          version: 3,
+          assigneeId: CAPTAIN_A,
+          offerId,
+        });
+
+        return Response.json({}, { status: 404 });
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  });
+
+  await expect(
+    api.assign("PRJ-1", 3, CAPTAIN_A, signal, offerId),
+  ).rejects.toMatchObject({ status: 404 });
+});
+
 test("shared initiatives allow every assigned fleet and keep the older scalar fallback", async () => {
   const partner = "partner-fleet";
 

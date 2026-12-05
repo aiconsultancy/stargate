@@ -149,6 +149,8 @@ Use a Subspace API version with initiative daily-update routes before switching 
 
 At 08:30 local time, Stargate checks each initiative's recorded activity since the previous
 scheduled cut-off. The API builds each update from current, authorised evidence at publication.
+Use the same time zone for all fleets that publish updates for a shared initiative so successive
+briefings cover consecutive windows. Each date keeps the first saved briefing and its author.
 It saves the schedule progress and any unpublished updates locally to recover after a restart.
 The gateway publishes to the initiative's dated feed. It retries failed deliveries,
 with a 15-minute wait after an authentication, permission or missing-route response.

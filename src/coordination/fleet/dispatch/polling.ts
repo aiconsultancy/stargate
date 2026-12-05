@@ -318,7 +318,7 @@ export class DispatchPolling {
       return;
     }
 
-    if (!(await this.checkIdentity(roster.id, signal))) {
+    if (!(await this.checkIdentity(roster.id, signal, true))) {
       return;
     }
 
@@ -550,8 +550,17 @@ export class DispatchPolling {
    * Assignments and comments must be the rear admiral's own, in this fleet:
    * the identity's fleet ID must be the roster's, never absent.
    */
-  private async checkIdentity(fleet: string, signal: AbortSignal) {
-    if (this.verifiedFleet !== undefined && !this.settings.recheckIdentity) {
+  private async checkIdentity(
+    fleet: string,
+    signal: AbortSignal,
+    refresh = false,
+  ) {
+    // Polling also refreshes server capabilities for deployments using a static token.
+    if (
+      !refresh &&
+      this.verifiedFleet !== undefined &&
+      !this.settings.recheckIdentity
+    ) {
       if (this.verifiedFleet === fleet) {
         return true;
       }

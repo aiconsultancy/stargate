@@ -34,6 +34,7 @@ const trackedSchema = Schema.Struct({
   /** Index in `order` of the captain asked now, or of the next one to ask. */
   position: Schema.Finite,
   offer: Schema.optional(offerSchema),
+  fleetClaimId: Schema.optional(Schema.String),
   fleetTurn: Schema.optional(
     Schema.Union([
       Schema.Struct({ kind: Schema.Literal("legacy") }),

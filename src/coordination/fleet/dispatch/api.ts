@@ -1040,16 +1040,12 @@ export class SubspaceApi implements DispatchApi {
   }
 
   private async edit(
-    reference: string,
+    path: string,
     body: IssueEdit,
     signal: AbortSignal,
+    method: "PATCH" | "POST" = "PATCH",
   ): Promise<EditResult> {
-    const { status, text } = await this.request(
-      "PATCH",
-      dispatchRoutes.issue(reference),
-      signal,
-      body,
-    );
+    const { status, text } = await this.request(method, path, signal, body);
 
     if (status === 404) {
       throw new DispatchApiError(404, "The issue is no longer available");
@@ -1101,15 +1097,28 @@ export class SubspaceApi implements DispatchApi {
     signal: AbortSignal,
     fleetOfferId?: string,
   ) {
+    if (fleetOfferId) {
+      return this.edit(
+        dispatchRoutes.acceptFleetOffer(reference),
+        issueEdit.acceptFleetOffer(version, assigneeId, fleetOfferId),
+        signal,
+        "POST",
+      );
+    }
+
     return this.edit(
-      reference,
-      issueEdit.assign(version, assigneeId, fleetOfferId),
+      dispatchRoutes.issue(reference),
+      issueEdit.assign(version, assigneeId),
       signal,
     );
   }
 
   public clearReady(reference: string, version: number, signal: AbortSignal) {
-    return this.edit(reference, issueEdit.clearReady(version), signal);
+    return this.edit(
+      dispatchRoutes.issue(reference),
+      issueEdit.clearReady(version),
+      signal,
+    );
   }
 
   public async hasComment(

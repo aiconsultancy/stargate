@@ -100,6 +100,8 @@ export const dispatchRoutes = {
   issue: (reference: string) => `${prefix}/issues/${segment(reference)}`,
   fleetOffer: (reference: string) =>
     `${prefix}/issues/${segment(reference)}/fleet-offer`,
+  acceptFleetOffer: (reference: string) =>
+    `${prefix}/issues/${segment(reference)}/fleet-offer/accept`,
   comments: (reference: string) =>
     `${prefix}/issues/${segment(reference)}/comments`,
   commentListing: (reference: string, cursor?: string) =>
@@ -108,10 +110,15 @@ export const dispatchRoutes = {
 
 /** Body fields of the versioned issue edit. */
 export const issueEdit = {
-  assign: (version: number, assigneeId: string, fleetOfferId?: string) => ({
+  assign: (version: number, assigneeId: string) => ({
     version,
     assigneeId,
-    ...(fleetOfferId ? { fleetOfferId } : { primaryFleetDispatch: true }),
+    primaryFleetDispatch: true,
+  }),
+  acceptFleetOffer: (version: number, assigneeId: string, offerId: string) => ({
+    version,
+    assigneeId,
+    offerId,
   }),
   clearReady: (version: number) => ({
     version,
