@@ -45,7 +45,7 @@ function asset(path: string, read: () => Buffer): Asset {
   const data = read();
 
   const hash = createHash("sha256")
-    .update(extname(path))
+    .update(extname(path) + "\0")
     .update(data)
     .digest("hex")
     .slice(0, 32);
@@ -132,6 +132,10 @@ export async function cloudflareStore(
   const storage = join(root, "cloudflare");
   const store = previewStore(storage, baseUrl);
   const pending = join(storage, "deployment-pending");
+
+  // A broker restart can carry new Worker code or Access settings.
+  writeFileSync(pending, "");
+
   const api = `https://api.cloudflare.com/client/v4/accounts/${accountId}`;
   const script = `/workers/scripts/${worker}`;
   let publishing = false;
@@ -286,13 +290,22 @@ export async function cloudflareStore(
       const alreadyPending = existsSync(pending);
       const undo = store.undo(owner, name);
 
-      // Record the desired deployment before changing files. A terminated
-      // Process or uncertain upload is retried using the same snapshot.
+      // Record the desired deployment before changing files.
       writeFileSync(pending, "");
 
-      try {
-        const result = change();
+      let result: T;
 
+      try {
+        result = change();
+      } catch (error) {
+        if (!alreadyPending) {
+          rmSync(pending, { force: true });
+        }
+
+        throw error;
+      }
+
+      try {
         await deploy();
         rmSync(pending);
 
