@@ -22,6 +22,7 @@ import {
   MINUTE,
   OTHER_FLEET,
   OUTSIDE,
+  PROJECT,
   REAR_ADMIRAL,
   removeDirectories,
   signal,
@@ -1027,6 +1028,24 @@ test("unknown fleet membership defers an offer, and after a restart is read befo
   });
   expect(f.chat.statuses()).toEqual(["withdrawn"]);
   ledger.close();
+});
+
+test("a former primary withdraws its stale offer and resumes if the project returns", async () => {
+  const f = await fixture();
+  f.api.add({ id: "i1", identifier: "PRJ-1", readyForAgents: true });
+  await f.dispatcher.step(signal);
+  f.api.fleetProjectIDs = new Set();
+  await answer(f, "accept");
+  expect(f.api.edits).toEqual([]);
+  expect(f.ledger.tracked("i1")?.outcome).toBe("withdrawn:moved");
+
+  f.api.fleetProjectIDs = new Set([PROJECT]);
+  f.clock.advance(2 * MINUTE);
+  await f.dispatcher.step(signal);
+  expect(
+    f.chat.transcript().filter((line) => line.startsWith("offer")),
+  ).toHaveLength(2);
+  expect(f.api.issues.get("i1")?.version).toBe(1);
 });
 
 test("membership older than one poll interval is read again before the acceptance write; a failed read defers it", async () => {
