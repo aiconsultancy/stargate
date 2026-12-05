@@ -255,11 +255,15 @@ async function serveBroker(
     ? await cloudflareStore(root, cloudflareCredentials, url.href)
     : previewStore(root, url.href);
 
-  function collect() {
-    store.collect(DateTime.toEpochMillis(DateTime.nowUnsafe()));
+  async function collect() {
+    try {
+      await store.collect(DateTime.toEpochMillis(DateTime.nowUnsafe()));
+    } catch (error) {
+      systemFailure("reconcile or clean up previews", error);
+    }
   }
 
-  collect();
+  void collect();
 
   for (const owner of owners) {
     const socket = join(sockets, owner, "publish.sock");
@@ -322,13 +326,7 @@ async function serveBroker(
     chmodSync(socket, 0o660);
   }
 
-  setInterval(() => {
-    try {
-      collect();
-    } catch (error) {
-      systemFailure("clean up expired previews", error);
-    }
-  }, 15_000);
+  setInterval(() => void collect(), 15_000);
 }
 
 if (import.meta.main) {

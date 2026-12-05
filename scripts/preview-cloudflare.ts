@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { extname, join } from "node:path";
 import { DateTime, Result, Schema } from "effect";
 import { PreviewRefused } from "./preview-bundle";
@@ -17,7 +23,7 @@ const credentialsSchema = Schema.Struct({
 
 const assetSession = Schema.Struct({
   jwt: Schema.NonEmptyString,
-  buckets: Schema.Array(Schema.Array(Schema.String)),
+  buckets: Schema.optional(Schema.Array(Schema.Array(Schema.String))),
 });
 
 const assetUpload = Schema.Struct({ jwt: Schema.optional(Schema.String) });
@@ -123,7 +129,9 @@ export async function cloudflareStore(
 
   const workerCode = await module.arrayBuffer();
 
-  const store = previewStore(join(root, "cloudflare"), baseUrl);
+  const storage = join(root, "cloudflare");
+  const store = previewStore(storage, baseUrl);
+  const pending = join(storage, "deployment-pending");
   const api = `https://api.cloudflare.com/client/v4/accounts/${accountId}`;
   const script = `/workers/scripts/${worker}`;
   let publishing = false;
@@ -152,9 +160,13 @@ export async function cloudflareStore(
     const parsed: unknown = await response.json();
 
     if (!response.ok) {
-      throw new PreviewRefused(
-        `Cloudflare refused a preview deployment request (HTTP ${response.status}).`,
-      );
+      const message = `Cloudflare refused a preview deployment request (HTTP ${response.status}).`;
+
+      if (response.status < 500 && ![408, 409, 429].includes(response.status)) {
+        throw new PreviewRefused(message);
+      }
+
+      throw new Error(message);
     }
 
     return Schema.decodeUnknownSync(envelope)(parsed).result;
@@ -183,9 +195,10 @@ export async function cloudflareStore(
       Array.from(assets.values(), (file) => [file.hash, file]),
     );
 
-    let completion = session.buckets.length > 0 ? undefined : session.jwt;
+    const buckets = session.buckets ?? [];
+    let completion = buckets.length > 0 ? undefined : session.jwt;
 
-    for (const bucket of session.buckets) {
+    for (const bucket of buckets) {
       const body = new FormData();
 
       for (const hash of bucket) {
@@ -270,17 +283,35 @@ export async function cloudflareStore(
     publishing = true;
 
     try {
+      const alreadyPending = existsSync(pending);
       const undo = store.undo(owner, name);
-      const result = change();
+
+      // Record the desired deployment before changing files. A terminated
+      // Process or uncertain upload is retried using the same snapshot.
+      writeFileSync(pending, "");
 
       try {
-        await deploy();
-      } catch (error) {
-        undo();
-        throw error;
-      }
+        const result = change();
 
-      return result;
+        await deploy();
+        rmSync(pending);
+
+        return result;
+      } catch (error) {
+        if (error instanceof PreviewRefused) {
+          undo();
+
+          if (!alreadyPending) {
+            rmSync(pending, { force: true });
+          }
+
+          throw error;
+        }
+
+        throw new PreviewRefused(
+          "Cloudflare did not confirm the preview update. The publisher will retry it.",
+        );
+      }
     } finally {
       publishing = false;
     }
@@ -294,9 +325,22 @@ export async function cloudflareStore(
     ) => update(owner, name, () => store.publish(owner, name, files)),
     unpublish: (owner: string, name: string) =>
       update(owner, name, () => store.unpublish(owner, name)),
-    collect(now: number) {
-      if (!publishing) {
-        store.collect(now);
+    async collect(now: number) {
+      if (publishing) {
+        return;
+      }
+
+      store.collect(now);
+
+      if (existsSync(pending)) {
+        publishing = true;
+
+        try {
+          await deploy();
+          rmSync(pending);
+        } finally {
+          publishing = false;
+        }
       }
     },
   };
