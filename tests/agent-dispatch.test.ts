@@ -288,6 +288,67 @@ test("no answer within the timeout counts as a decline", async () => {
   ]);
 });
 
+test("a shared issue waits for the fleet's turn, then passes on timeout without clearing Ready", async () => {
+  const f = await fixture({ ladder: [] });
+  f.api.identity.features = ["fleetOfferRotation"];
+  f.api.add({ id: "i1", identifier: "PRJ-1", readyForAgents: true });
+
+  const slots = spyOn(f.api, "fleetOffer")
+    .mockResolvedValueOnce({ kind: "waiting" })
+    .mockResolvedValueOnce({ kind: "held", remainingMs: MINUTE })
+    .mockResolvedValue({ kind: "waiting" });
+
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers()).toHaveLength(0);
+
+  f.clock.advance(15_000);
+  await f.dispatcher.tick(signal);
+  const claimed = slots.mock.calls[1]?.[1];
+
+  expect(f.chat.offers()).toHaveLength(1);
+  expect(f.ledger.tracked("i1")?.offer?.deadline).toBe(f.clock.now() + MINUTE);
+
+  f.clock.advance(MINUTE);
+  await f.dispatcher.tick(signal);
+  expect(f.chat.transcript()).toEqual([
+    "offer PRJ-1 -> example-captain-a",
+    "timeout PRJ-1",
+  ]);
+  expect(slots.mock.calls[2]?.[1]).toMatchObject({
+    offerId: claimed?.offerId,
+    release: true,
+  });
+  expect(f.api.issues.get("i1")?.readyForAgents).toBe(true);
+  expect(f.api.edits).toEqual([]);
+});
+
+test("accepting a shared issue sends the current fleet's turn with the assignment", async () => {
+  const f = await fixture();
+  f.api.identity.features = ["fleetOfferRotation"];
+  f.api.add({ id: "i1", identifier: "PRJ-1", readyForAgents: true });
+
+  const slots = spyOn(f.api, "fleetOffer").mockResolvedValue({
+    kind: "held",
+    remainingMs: MINUTE,
+  });
+
+  const assign = spyOn(f.api, "assign");
+
+  await f.dispatcher.step(signal);
+  await answer(f, "accept");
+  const offerId = slots.mock.calls[0]?.[1].offerId;
+
+  expect(offerId).toBeDefined();
+  expect(assign).toHaveBeenCalledWith(
+    "i1",
+    1,
+    CAPTAIN_A,
+    expect.any(AbortSignal),
+    offerId,
+  );
+  expect(f.api.issues.get("i1")?.assigneeId).toBe(CAPTAIN_A);
+});
+
 test("fixture evidence: a flagged issue accepted by the second captain", async () => {
   const f = await fixture();
   f.api.add({ id: "i1", identifier: "PRJ-1", readyForAgents: true });

@@ -49,7 +49,23 @@ export type DispatchIdentity = {
   kind: string;
   agentRank: string | null;
   fleetId: string | null;
+  features?: readonly string[];
 };
+
+export type FleetOfferRequest = {
+  version: number;
+  offerId: string;
+  timeoutSeconds: number;
+  release?: true;
+};
+
+const fleetOfferSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("legacy") }),
+  Schema.Struct({ kind: Schema.Literal("waiting") }),
+  Schema.Struct({ kind: Schema.Literal("held"), remainingMs: Schema.Int }),
+]);
+
+type FleetOfferResult = typeof fleetOfferSchema.Type;
 
 export type CommentReply = { comment: string; issue: string; at: number };
 
@@ -153,11 +169,17 @@ export interface DispatchApi {
     reference: string,
     signal: AbortSignal,
   ): Promise<DispatchIssue | undefined>;
+  fleetOffer(
+    reference: string,
+    request: FleetOfferRequest,
+    signal: AbortSignal,
+  ): Promise<FleetOfferResult>;
   assign(
     reference: string,
     version: number,
     assigneeId: string,
     signal: AbortSignal,
+    fleetOfferId?: string,
   ): Promise<EditResult>;
   clearReady(
     reference: string,
@@ -271,6 +293,7 @@ const meSchema = Schema.Struct({
   kind: Schema.String,
   agentRank: Schema.optional(Schema.NullOr(Schema.String)),
   fleetId: nullableString,
+  features: Schema.optional(Schema.Array(Schema.String)),
 });
 
 const initiativeSchema = Schema.Struct({
@@ -666,6 +689,7 @@ export class SubspaceApi implements DispatchApi {
       kind: me.kind,
       agentRank: me.agentRank ?? null,
       fleetId: me.fleetId ?? null,
+      ...(me.features && { features: me.features }),
     };
   }
 
@@ -1047,13 +1071,41 @@ export class SubspaceApi implements DispatchApi {
     };
   }
 
+  public async fleetOffer(
+    reference: string,
+    request: FleetOfferRequest,
+    signal: AbortSignal,
+  ): Promise<FleetOfferResult> {
+    const { status, text } = await this.request(
+      "POST",
+      dispatchRoutes.fleetOffer(reference),
+      signal,
+      request,
+    );
+
+    if (status === 404 || status === 409) {
+      return { kind: "waiting" };
+    }
+
+    return decode(
+      Schema.fromJsonString(fleetOfferSchema),
+      text,
+      "fleet offer turn",
+    );
+  }
+
   public assign(
     reference: string,
     version: number,
     assigneeId: string,
     signal: AbortSignal,
+    fleetOfferId?: string,
   ) {
-    return this.edit(reference, issueEdit.assign(version, assigneeId), signal);
+    return this.edit(
+      reference,
+      issueEdit.assign(version, assigneeId, fleetOfferId),
+      signal,
+    );
   }
 
   public clearReady(reference: string, version: number, signal: AbortSignal) {

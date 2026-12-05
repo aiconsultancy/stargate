@@ -34,6 +34,16 @@ const trackedSchema = Schema.Struct({
   /** Index in `order` of the captain asked now, or of the next one to ask. */
   position: Schema.Finite,
   offer: Schema.optional(offerSchema),
+  fleetTurn: Schema.optional(
+    Schema.Union([
+      Schema.Struct({ kind: Schema.Literal("legacy") }),
+      Schema.Struct({
+        kind: Schema.Literal("held"),
+        id: Schema.String,
+        expiresAt: Schema.Finite,
+      }),
+    ]),
+  ),
   nextRoundAt: Schema.optional(Schema.Finite),
   /** Offer whose timeout or decline was already handled in chat. */
   closedOffer: Schema.optional(Schema.String),

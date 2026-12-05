@@ -175,6 +175,7 @@ export class DispatchPolling {
   /** Fleet project membership and when it was read; see `fleetProjects`. */
   private membership: Membership | undefined;
   private readySupported: boolean | undefined;
+  public fleetRotation = false;
   /** Where the next poll goes on with a ready list longer than one poll reads. */
   private readyCursor: string | undefined;
   private decisionOutcomeCursor: string | undefined;
@@ -578,6 +579,14 @@ export class DispatchPolling {
         return false;
       }
 
+      const fleetRotation =
+        me.features?.includes("fleetOfferRotation") === true;
+
+      if (fleetRotation !== this.fleetRotation) {
+        this.membership = undefined;
+        this.fleetRotation = fleetRotation;
+      }
+
       this.verifiedFleet = fleet;
       this.verifiedUser = me.userId;
       this.cleared("identity");
@@ -652,7 +661,7 @@ export class DispatchPolling {
     const projects = await this.options.api.fleetProjects(
       fleetId,
       signal,
-      "primary",
+      this.fleetRotation ? undefined : "primary",
     );
 
     this.membership = { fleetId, projects, at: this.now() };

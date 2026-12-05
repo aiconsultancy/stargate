@@ -98,6 +98,8 @@ export const dispatchRoutes = {
   createIdempotentIssue: () => `${prefix}/issues/idempotent`,
   /** One issue by UUID or identifier; PATCH it with `version` to edit. */
   issue: (reference: string) => `${prefix}/issues/${segment(reference)}`,
+  fleetOffer: (reference: string) =>
+    `${prefix}/issues/${segment(reference)}/fleet-offer`,
   comments: (reference: string) =>
     `${prefix}/issues/${segment(reference)}/comments`,
   commentListing: (reference: string, cursor?: string) =>
@@ -106,10 +108,10 @@ export const dispatchRoutes = {
 
 /** Body fields of the versioned issue edit. */
 export const issueEdit = {
-  assign: (version: number, assigneeId: string) => ({
+  assign: (version: number, assigneeId: string, fleetOfferId?: string) => ({
     version,
     assigneeId,
-    primaryFleetDispatch: true,
+    ...(fleetOfferId ? { fleetOfferId } : { primaryFleetDispatch: true }),
   }),
   clearReady: (version: number) => ({
     version,
