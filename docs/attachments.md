@@ -130,6 +130,18 @@ only for an existing IRC `upload_file` registration.
 
 The socket supplies the officer's own Subspace identity. Installations with an
 authenticated loopback MCP relay can use `--port PORT --actor OFFICER` instead.
+Other trackers can configure `--issue-reader /absolute/path/to/reader` in
+place of a relay. Stargate starts that operator-configured executable as
+the current officer. It receives JSON `{ "issue": "...", "mediaId": "..." }`
+on stdin and returns JSON with `fileName`, `sizeBytes`, `sha256` and
+`dataBase64`. The reader must authorise attachment access for the current
+officer and issue. Stargate checks the round-trip bytes and stages the same
+publication marker for Slack, Teams or IRC FILEHOST. Subspace chat-upload
+references use their Subspace relay. To provide a tracker-native IRC chat
+upload, the reader also accepts an optional `chatUploadId` UUID for
+`source: "issue"` and returns `fileName`, `sizeBytes`, `sha256` and the
+`UPL-…` reference derived from that UUID. Define the same request as one upload
+in the tracker so an uncertain result can be checked with the same UUID.
 Use a plain filename and an allowed extension. Each file must contain 1 byte to 10 MiB. New text accepts up to 65,536 UTF-8 bytes. A staged file must be owned by the officer, have one hard link and be writable only by its owner. Both directories must be canonical absolute paths. Create the export directory
 setgid and grant its group to the intended gateway. The publisher creates a private
 subdirectory per file, then grants the gateway group read access after the write.

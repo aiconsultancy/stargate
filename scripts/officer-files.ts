@@ -172,7 +172,12 @@ const toolResult = Schema.Struct({
   ),
 });
 
-type Relay = ({ socket: string } | { port: number } | { endpoint: string }) & {
+type Relay = (
+  | { socket: string }
+  | { port: number }
+  | { endpoint: string }
+  | { issueReader: string }
+) & {
   actor?: string;
 };
 
@@ -237,7 +242,7 @@ function sha256(data: Uint8Array) {
 }
 
 function verifiedBytes(
-  item: typeof chatItem.Type | (typeof mediaPage.Type.items)[number],
+  item: { sizeBytes: number; sha256?: string | null },
   encoded: string,
 ) {
   const size = item.sizeBytes;
@@ -301,6 +306,10 @@ async function boundedResponse(response: Response, limit: number) {
 }
 
 async function postToRelay(relay: Relay, path: string, options: RequestInit) {
+  if ("issueReader" in relay) {
+    throw new Refused("Subspace chat uploads require a Subspace relay.");
+  }
+
   if ("socket" in relay) {
     return fetch(new URL(path, "http://localhost"), {
       ...options,
@@ -312,6 +321,120 @@ async function postToRelay(relay: Relay, path: string, options: RequestInit) {
     "endpoint" in relay ? relay.endpoint : `http://127.0.0.1:${relay.port}`;
 
   return fetch(new URL(path, origin), options);
+}
+
+const issueReaderReceipt = Schema.fromJsonString(
+  Schema.Struct({
+    fileName: Schema.String,
+    sizeBytes: Schema.Int,
+    sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/i)),
+    dataBase64: Schema.String,
+  }),
+);
+
+async function externalIssueFile(
+  command: string,
+  issue: string,
+  mediaId: string,
+  signal: AbortSignal,
+  uploadId?: string,
+) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,80}$/.test(issue)) {
+    throw new Refused("Supply a valid issue identifier.");
+  }
+
+  const child = Bun.spawn([command], {
+    stdin: new Blob([
+      JSON.stringify({
+        issue,
+        mediaId: uuid(mediaId),
+        ...(uploadId && { chatUploadId: uploadId }),
+      }),
+    ]),
+    stdout: "pipe",
+    stderr: "ignore",
+    signal,
+  });
+
+  try {
+    const [output, code] = await Promise.all([
+      boundedResponse(
+        new Response(child.stdout),
+        uploadId ? 4096 : 4 * Math.ceil(fileLimit / 3) + 4096,
+      ),
+      child.exited,
+    ]);
+
+    if (code !== 0) {
+      if (uploadId) {
+        throw new Refused(
+          "Chat upload unconfirmed. Check the same upload ID before retrying.",
+        );
+      }
+
+      throw new Refused("The tracker could not read this issue attachment.");
+    }
+
+    return output;
+  } finally {
+    if (child.exitCode === null) {
+      child.kill();
+      await child.exited;
+    }
+  }
+}
+
+async function readExternalIssueFile(
+  command: string,
+  issue: string,
+  mediaId: string,
+  signal: AbortSignal,
+) {
+  const file = Schema.decodeUnknownSync(issueReaderReceipt)(
+    await externalIssueFile(command, issue, mediaId, signal),
+  );
+
+  return {
+    name: safeName(file.fileName),
+    data: verifiedBytes(file, file.dataBase64),
+  };
+}
+
+const externalUploadReceipt = Schema.fromJsonString(
+  Schema.Struct({
+    ...uploadReceipt.fields,
+    fileName: Schema.String,
+  }),
+);
+
+async function shareExternalIssueFile(
+  command: string,
+  issue: string,
+  mediaId: string,
+  uploadId: string,
+  signal: AbortSignal,
+) {
+  const receipt = Schema.decodeUnknownSync(externalUploadReceipt)(
+    await externalIssueFile(command, issue, mediaId, signal, uploadId),
+  );
+
+  const expected = chatReference(uploadId);
+
+  if (
+    receipt.reference !== expected ||
+    receipt.sizeBytes < 1 ||
+    receipt.sizeBytes > fileLimit
+  ) {
+    throw new Refused(
+      "Chat upload unconfirmed. Check the same upload ID before retrying.",
+    );
+  }
+
+  return {
+    fileName: receipt.fileName,
+    sizeBytes: receipt.sizeBytes,
+    reference: expected,
+  };
 }
 
 function eventMessage(response: Response, raw: string) {
@@ -678,6 +801,10 @@ async function saveFile(rootPath: string, name: string, data: Uint8Array) {
   };
 }
 
+function chatReference(uploadId: string) {
+  return `UPL-${Buffer.from(uploadId.replaceAll("-", ""), "hex").toString("base64url")}`;
+}
+
 async function publish(
   write: (payload: Record<string, unknown>) => Promise<unknown>,
   name: string,
@@ -692,7 +819,7 @@ async function publish(
     );
   }
 
-  const expected = `UPL-${Buffer.from(uploadId.replaceAll("-", ""), "hex").toString("base64url")}`;
+  const expected = chatReference(uploadId);
 
   const receipt = Schema.decodeUnknownResult(uploadReceipt)(
     await write({
@@ -941,7 +1068,27 @@ async function prepare(input: unknown, config: Config, signal: AbortSignal) {
   const uploadId =
     args.chatUploadId === undefined ? undefined : uuid(args.chatUploadId);
 
-  if (!config.rest && (uploadId || args.source === "issue")) {
+  if ("issueReader" in config && uploadId) {
+    if (args.source !== "issue") {
+      throw new Refused(
+        "This tracker can share only its own issue attachments as chat uploads.",
+      );
+    }
+
+    return shareExternalIssueFile(
+      config.issueReader,
+      args.issue,
+      args.mediaId,
+      uploadId,
+      signal,
+    );
+  }
+
+  if (
+    !config.rest &&
+    !("issueReader" in config) &&
+    (uploadId || args.source === "issue")
+  ) {
     await mcp.connect();
   }
 
@@ -949,7 +1096,15 @@ async function prepare(input: unknown, config: Config, signal: AbortSignal) {
   let data: Buffer;
 
   if (args.source === "issue") {
-    ({ name, data } = await reader.attachment(args.issue, args.mediaId));
+    ({ name, data } =
+      "issueReader" in config
+        ? await readExternalIssueFile(
+            config.issueReader,
+            args.issue,
+            args.mediaId,
+            signal,
+          )
+        : await reader.attachment(args.issue, args.mediaId));
   } else {
     name = safeName(args.fileName);
 
@@ -1072,6 +1227,24 @@ async function serve(config: Config) {
   }
 }
 
+function externalRelay(
+  command: string,
+  options: { rest?: boolean; actor?: string; "legacy-upload"?: boolean },
+): Relay {
+  if (
+    !isAbsolute(command) ||
+    options.rest ||
+    options.actor ||
+    options["legacy-upload"]
+  ) {
+    throw new Refused(
+      "Configure an absolute issue reader for the shared file publisher.",
+    );
+  }
+
+  return { issueReader: command };
+}
+
 async function config(): Promise<Config> {
   const { values } = parseArgs({
     options: {
@@ -1081,6 +1254,7 @@ async function config(): Promise<Config> {
       port: { type: "string" },
       actor: { type: "string" },
       endpoint: { type: "string" },
+      "issue-reader": { type: "string" },
       playwright: { type: "string" },
       chromium: { type: "string" },
       "browser-cache": { type: "string" },
@@ -1093,18 +1267,19 @@ async function config(): Promise<Config> {
   const staging = values.staging;
   const exports = values.exports;
   const port = Number(values.port);
+  const issueReader = values["issue-reader"];
 
   if (
     !staging ||
-    [values.socket, values.port, values.endpoint].filter(Boolean).length !==
-      1 ||
+    [values.socket, values.port, values.endpoint, issueReader].filter(Boolean)
+      .length !== 1 ||
     (values.endpoint && !values.rest) ||
     (values.port &&
       (!/^\d+$/.test(values.port) || port < 1 || port > 65_535)) ||
     Boolean(exports) === Boolean(values["legacy-upload"])
   ) {
     throw new Refused(
-      "Configure --staging, --exports or --legacy-upload, and a --socket, --port or legacy REST --endpoint.",
+      "Configure --staging, --exports or --legacy-upload, and a --socket, --port, REST --endpoint or absolute --issue-reader.",
     );
   }
 
@@ -1116,7 +1291,9 @@ async function config(): Promise<Config> {
 
   let relay: Relay;
 
-  if (values.endpoint) {
+  if (issueReader) {
+    relay = externalRelay(issueReader, values);
+  } else if (values.endpoint) {
     const endpoint = new URL(values.endpoint);
 
     if (

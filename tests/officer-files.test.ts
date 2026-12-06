@@ -19,6 +19,111 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+test("tracker attachments use the shared file publisher and verify the reader receipt", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "officer-reader-")));
+  const exports = join(root, "exports");
+  const reader = join(root, "reader");
+  const mediaId = "00000000-0000-4000-8000-000000000001";
+
+  try {
+    mkdirSync(exports, { mode: 0o2750 });
+    const data = Buffer.from("fixture image");
+    const sha256 = createHash("sha256").update(data).digest("hex");
+    writeFileSync(
+      reader,
+      `#!${process.execPath}
+const request = await Bun.stdin.json();
+if (request.issue !== "EX-1" || !request.mediaId) process.exit(1);
+if (request.chatUploadId?.endsWith("002")) process.exit(1);
+const reference = request.chatUploadId
+  ? "UPL-" + Buffer.from(request.chatUploadId.replaceAll("-", ""), "hex").toString("base64url")
+  : undefined;
+console.log(JSON.stringify({
+  fileName: reference ? "Approved – image.png" : "approved.png", sizeBytes: ${data.length},
+  sha256: request.mediaId === ${JSON.stringify(mediaId)} ? ${JSON.stringify(sha256)} : "0".repeat(64),
+  ...(reference ? { reference } : { dataBase64: ${JSON.stringify(data.toString("base64"))} }),
+}));`,
+      { mode: 0o700 },
+    );
+
+    const requests = [
+      { issue: "EX-1", mediaId },
+      { issue: "EX-1", mediaId: "00000000-0000-4000-8000-000000000002" },
+      { issue: "../other", mediaId },
+      { issue: "EX-1", mediaId, chatUploadId: mediaId },
+      {
+        issue: "EX-1",
+        mediaId,
+        chatUploadId: "00000000-0000-4000-8000-000000000002",
+      },
+    ].map((args, id) =>
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params: {
+          name: "prepare_file",
+          arguments: { source: "issue", ...args },
+        },
+      }),
+    );
+
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--no-env-file",
+        "--no-install",
+        "scripts/officer-files.ts",
+        "--staging",
+        root,
+        "--exports",
+        exports,
+        "--issue-reader",
+        reader,
+      ],
+      { input: requests.join("\n") + "\n", encoding: "utf8" },
+    );
+
+    expect(child.status).toBe(0);
+
+    const [valid, damaged, invalid, shared, unconfirmed] = child.stdout
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          (
+            JSON.parse(line) as {
+              result: { isError?: boolean; content: { text: string }[] };
+            }
+          ).result,
+      );
+
+    const receipt = JSON.parse(valid?.content[0]?.text ?? "{}") as {
+      marker: string;
+    };
+
+    const url = /\((file:\/\/[^)]+)\)$/.exec(receipt.marker)?.[1];
+
+    if (!url) {
+      throw new Error("Missing file publication marker");
+    }
+
+    expect(readFileSync(fileURLToPath(url))).toEqual(data);
+    expect(damaged?.isError).toBe(true);
+    expect(invalid?.isError).toBe(true);
+    expect(JSON.parse(shared?.content[0]?.text ?? "{}")).toEqual({
+      fileName: "Approved – image.png",
+      sizeBytes: data.length,
+      reference: "UPL-AAAAAAAAQACAAAAAAAAAAQ",
+    });
+    expect(unconfirmed?.isError).toBe(true);
+    expect(unconfirmed?.content[0]?.text).toContain("same upload ID");
+    expect(readdirSync(exports)).toHaveLength(1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("officer file tools prepare requested local and written documents without shell or issue access", () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "officer-files-")));
   const staging = join(root, "stage");
