@@ -10,8 +10,8 @@
     "src/nightly/run.ts",
     "src/runtime.ts"
   ],
-  "sourceFiles": 395,
-  "sourceEdges": 1622,
+  "sourceFiles": 399,
+  "sourceEdges": 1648,
   "rootFiles": ["src/config.ts", "src/main.ts"],
   "largestCycle": 0,
   "cycleComponents": [],
@@ -45,6 +45,7 @@
       "src/captain-post.ts",
       "src/config.ts",
       "src/config/composition.ts",
+      "src/config/slack-settings.ts",
       "src/config/waiting.ts",
       "src/coordination/crew/execution/drain-records.ts",
       "src/coordination/crew/execution/task-records.ts",

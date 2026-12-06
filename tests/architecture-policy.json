@@ -1156,6 +1156,7 @@
         "src/config.ts",
         "src/config/companion-environment.ts",
         "src/config/composition.ts",
+        "src/config/slack-settings.ts",
         "src/settings-errors.ts",
         "src/settings-legacy.ts",
         "src/settings-schema.ts",
@@ -1197,6 +1198,7 @@
       "files": [
         "src/cli.ts",
         "src/config-reload.ts",
+        "src/app/chat-participants.ts",
         "src/app/decision-audit.ts",
         "src/app/irc-reload.ts",
         "src/app/incident-monitoring.ts",
@@ -1205,6 +1207,7 @@
         "src/app/morning-summary-delivery.ts",
         "src/app/notification-shutdown.ts",
         "src/app/reload-transaction.ts",
+        "src/app/runtime-resource.ts",
         "src/app/usage-guard.ts",
         "src/main.ts",
         "src/profile.ts",
@@ -1305,6 +1308,7 @@
       "layer": "transports",
       "files": [
         "src/transports/slack/admission.ts",
+        "src/transports/slack/participants.ts",
         "src/bot-web.ts",
         "src/crew-ui.ts",
         "src/interactions.ts",
@@ -1318,7 +1322,8 @@
         "src/bot-web.ts",
         "src/markdown-chunks.ts",
         "src/slack.ts",
-        "src/transports/slack/admission.ts"
+        "src/transports/slack/admission.ts",
+        "src/transports/slack/participants.ts"
       ],
       "neighbours": [
         "activity",

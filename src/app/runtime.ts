@@ -76,6 +76,7 @@ import type { TransportDelivery } from "../gateway/ports";
 import { createHealthReader } from "../observability/health/health";
 import { controlInteractions } from "../transports/slack/interactions";
 import { SlackAdmission } from "../transports/slack/admission";
+import { isDecisionParticipant } from "../transports/slack/participants";
 import { type IrcRegistration, IrcShip, ircKey } from "../transports/irc/ship";
 import { templatesDirectory } from "../lib/installation-paths";
 import { DrainRuntime } from "../automation/maintenance/maintenance-drain";
@@ -116,7 +117,9 @@ import {
 } from "../transports/slack/slack";
 import { openStore } from "./open-store";
 import type { Store } from "../gateway/store";
-import { TeamsRegistration } from "../transports/teams/registration";
+import type { TeamsRegistration } from "../transports/teams/registration";
+import { openSlackParticipant, openTeamsGateways } from "./chat-participants";
+import { ownedBackend, release } from "./runtime-resource";
 import { createTranscriber } from "../chat/transcription/startup";
 import {
   type UpdateReceipt,
@@ -343,15 +346,6 @@ const defaults: RuntimeDependencies = {
   drain: {},
 };
 
-const release = (log: Logger, name: string, close: () => unknown) =>
-  Effect.promise(async () => {
-    try {
-      await close();
-    } catch {
-      log.warn(`${name} cleanup failed`);
-    }
-  });
-
 /** The connected OpenCode server's version, from the first OpenCode ship. */
 async function openCodeVersion(
   ships: readonly DashboardShip[],
@@ -366,16 +360,6 @@ async function openCodeVersion(
   }
 
   return null;
-}
-
-/** One idempotent close owner, shared by reload retirement and shutdown. */
-function ownedBackend(backend: AgentBackend) {
-  let closing: Promise<void> | undefined;
-
-  return {
-    backend,
-    close: () => (closing ??= Promise.resolve().then(() => backend.close())),
-  };
 }
 
 /** Injected signal source keeps tests away from the real process. */
@@ -483,6 +467,32 @@ function subspaceAgents(
     ),
     (started) => Effect.promise(() => started.close()),
   );
+}
+
+function slackCronServices(backend: AgentBackend): CronServices {
+  return {
+    quota: (signal) => {
+      if (!backend.cronQuota) {
+        throw new Error("Cron quota reader unavailable.");
+      }
+
+      return backend.cronQuota(signal);
+    },
+    model: (input, signal) => {
+      if (!backend.cronModel) {
+        throw new Error("Cron model validation unavailable.");
+      }
+
+      return backend.cronModel(input, signal);
+    },
+    evaluate: (input, signal) => {
+      if (!backend.cronEvaluate) {
+        throw new Error("Cron evaluation unavailable.");
+      }
+
+      return backend.cronEvaluate(input, signal);
+    },
+  };
 }
 
 function wireIrcGateway(
@@ -770,65 +780,33 @@ export function serve(
 
       for (const teams of config.teams ?? []) {
         const teamLog = log.child({ teams: teams.id });
-        const dataDirectory = join(config.dataDirectory, teams.id);
-        yield* Effect.promise(() =>
-          mkdir(dataDirectory, { recursive: true, mode: 0o700 }),
-        );
 
-        const resource = yield* Effect.acquireRelease(
-          Effect.promise(async () =>
-            ownedBackend(await backends.create(teams, dataDirectory)),
-          ),
-          (resource) => release(teamLog, "Teams backend", resource.close),
-        );
+        const { registration, gateway, backend, restricted } =
+          yield* openTeamsGateways({
+            teams,
+            store,
+            log: teamLog,
+            dataDirectory: join(config.dataDirectory, teams.id),
+            backend: (settings, directory) =>
+              backends.create(settings, directory),
+            participantBackend: (settings, context) =>
+              dependencies.backend(settings, context),
+            auditDecision: decisionAudit.for("Teams", teams),
+            notice: noticeFor,
+            drain,
+          });
 
-        const registration = yield* Effect.acquireRelease(
-          Effect.sync(
-            () =>
-              new TeamsRegistration(
-                teams,
-                join(dataDirectory, "teams.sqlite"),
-                store,
-                resource.backend,
-                (message) => {
-                  teamLog.warn(message);
-                },
-                {
-                  auditDecision: decisionAudit.for("Teams", teams),
-                },
-              ),
-          ),
-          (registration) =>
-            release(teamLog, "Teams transport", () => registration.close()),
-        );
+        for (const worker of restricted ? [gateway, restricted] : [gateway]) {
+          workers.push({
+            key: worker.key,
+            work: supervise(teamLog, "gateway", (signal) =>
+              worker.work(signal),
+            ),
+          });
+        }
 
-        const gateway = new Gateway(
-          teams,
-          { team: teams.tenantId, user: teams.botClientId },
-          store,
-          resource.backend,
-          registration.delivery,
-          teamLog,
-          undefined,
-          undefined,
-          registration.transport,
-          undefined,
-          undefined,
-          noticeFor(
-            resource.backend,
-            teams.backend.type === "opencode" ? teams.backend.url : teams.id,
-          ),
-          drain,
-        );
-
-        workers.push({
-          key: registration.key,
-          work: supervise(teamLog, "gateway", (signal) => gateway.work(signal)),
-        });
         teamsRegistrations.push(registration);
-        ships.push(
-          teamsDashboardShip(teams, registration.key, resource.backend),
-        );
+        ships.push(teamsDashboardShip(teams, registration.key, backend));
       }
 
       for (const bot of config.bots) {
@@ -920,6 +898,8 @@ export function serve(
               requests.signal,
             ),
             auditDecision: decisionAudit.for("Slack", bot),
+            decisionParticipant: ({ user, channel }) =>
+              isDecisionParticipant(currentBot, user, channel),
             listMutes: preferences.listMutes,
           },
           noticeFor(
@@ -929,29 +909,19 @@ export function serve(
           drain,
         );
 
-        const cronServices: CronServices = {
-          quota: (signal) => {
-            if (!backend.cronQuota) {
-              throw new Error("Cron quota reader unavailable.");
-            }
+        const participant = yield* openSlackParticipant({
+          bot,
+          identity,
+          store,
+          slack,
+          botLog,
+          dataDirectory,
+          createBackend: (settings, context) =>
+            dependencies.backend(settings, context),
+          drain,
+        });
 
-            return backend.cronQuota(signal);
-          },
-          model: (input, signal) => {
-            if (!backend.cronModel) {
-              throw new Error("Cron model validation unavailable.");
-            }
-
-            return backend.cronModel(input, signal);
-          },
-          evaluate: (input, signal) => {
-            if (!backend.cronEvaluate) {
-              throw new Error("Cron evaluation unavailable.");
-            }
-
-            return backend.cronEvaluate(input, signal);
-          },
-        };
+        const cronServices = slackCronServices(backend);
 
         const cron = new CronScheduler(
           bot,
@@ -970,6 +940,16 @@ export function serve(
               gateway.work(signal),
             ),
           },
+          ...(participant
+            ? [
+                {
+                  key: `participants:${bot.id}`,
+                  work: supervise(botLog, "gateway", (signal) =>
+                    participant.work(signal),
+                  ),
+                },
+              ]
+            : []),
           {
             key: `cron:${bot.id}`,
             work: supervise(botLog, "cron", (signal) => cron.work(signal)),
@@ -1044,7 +1024,10 @@ export function serve(
 
         yield* Effect.promise(() =>
           slack.start(
-            new SlackAdmission(gateway.slackIntake()).handler(() => open),
+            new SlackAdmission(
+              gateway.slackIntake(),
+              participant?.slackIntake(),
+            ).handler(() => open),
             botLog,
             interactions,
             () => open,
@@ -1789,11 +1772,15 @@ export async function start(configPath: string) {
     ...initial.config.bots.flatMap((bot) => [
       bot.slack.appTokenEnv,
       bot.slack.botTokenEnv,
+      ...Object.values(bot.participants?.backend.headersEnv ?? {}),
     ]),
     ...initial.config.irc.flatMap((registration) =>
       [registration, ...registration.crew].flatMap((member) =>
         member.passwordEnv ? [member.passwordEnv] : [],
       ),
+    ),
+    ...initial.config.teams.flatMap((team) =>
+      Object.values(team.participants?.backend.headersEnv ?? {}),
     ),
     ...registrations.flatMap(({ backend }) => {
       if (backend.type === "opencode") {

@@ -1,3 +1,4 @@
+import { designCardFeedback } from "./design-approval-card";
 import {
   type TeamsActivity,
   activitySchema,
@@ -45,12 +46,14 @@ import { TeamsPresence } from "./presence";
 import {
   type ActivityIdentity,
   TEAMS_MESSAGE_BYTE_BUDGET,
+  addressedParticipantActivity,
   allowedActivity,
   allowedHuman,
   chunkText,
   conversationAccess,
   extractText,
   hasHumanAuthority,
+  listedTeamsUser,
   quotedReplies,
 } from "./teams";
 import {
@@ -109,6 +112,7 @@ export class TeamsRegistration {
   private readonly documents: TeamsDocuments;
   private readonly connector: TeamsConnector;
   private readonly designReviews: TeamsDesignReviews | undefined;
+  private readonly participant: TeamsRegistration | undefined;
   private server: Server | undefined;
   private socketIdentity: SocketIdentity | undefined;
   private readonly abort = new AbortController();
@@ -123,12 +127,14 @@ export class TeamsRegistration {
     io: {
       connector?: TeamsConnector;
       documents?: TeamsDocuments;
+      participant?: TeamsRegistration;
       auditDecision?: (
         reference: string,
         outcome: "approved" | "changes requested",
       ) => void;
     } = {},
   ) {
+    this.participant = io.participant;
     this.documents = io.documents ?? new TeamsDocuments(config);
     this.key = JSON.stringify([
       "teams",
@@ -407,12 +413,7 @@ export class TeamsRegistration {
         reference.scope,
         reference.personal !== 0,
       ) &&
-      this.config.access.users.some(
-        (id) => id.toLowerCase() === user.toLowerCase(),
-      ) &&
-      !this.config.access.deniedUsers.some(
-        (id) => id.toLowerCase() === user.toLowerCase(),
-      ),
+      listedTeamsUser(this.config, user),
     );
   }
   private async send(conversation: string, text: string, replyToId?: string) {
@@ -486,7 +487,10 @@ export class TeamsRegistration {
 
   private designReviewer(activity: ActivityIdentity) {
     const route = this.config.designReviews;
-    const user = allowedHuman(this.config, activity);
+
+    const user =
+      allowedHuman(this.config, activity) ??
+      (this.participant && allowedHuman(this.participant.config, activity));
 
     if (
       !this.designReviews ||
@@ -495,12 +499,26 @@ export class TeamsRegistration {
       activity.conversation.conversationType !== "groupChat" ||
       activity.conversation.id !== route.conversation ||
       !this.designReviews.group() ||
-      !this.allowed(user, route.conversation)
+      !this.allowedDesignReviewer(user, route.conversation)
     ) {
       return;
     }
 
     return { reviews: this.designReviews, route, user };
+  }
+
+  private allowedDesignReviewer(user: string, chat: string) {
+    const participant = this.participant?.config;
+
+    if (
+      participant?.access.channels.includes(chat) &&
+      !participant.access.deniedChannels.includes(chat) &&
+      listedTeamsUser(participant, user)
+    ) {
+      return true;
+    }
+
+    return hasHumanAuthority(this.config, user) && this.allowed(user, chat);
   }
 
   private async designCard(raw: Record<string, unknown>) {
@@ -522,28 +540,10 @@ export class TeamsRegistration {
       this.abort.signal,
     );
 
-    const feedback = {
-      recorded: "Your decision is recorded in Subspace.",
-      received:
-        "Your response was received. Check the decision in Subspace for the result.",
-      stale:
-        "This card no longer matches an open proposal. Check the current decision in Subspace.",
-      waiting:
-        "Teams is still confirming delivery. Wait a moment and try again.",
-      useText:
-        "Use the versioned Approve or Request changes command shown with the screenshots.",
-      useTracker:
-        "Teams could not verify this card's message. Open the decision in your tracker to respond.",
-      notesRequired:
-        "Enter feedback of up to 2,000 characters, then select Request changes.",
-      duplicate:
-        "This action has already been received. Check the decision in Subspace.",
-      failed:
-        "The result could not be confirmed. Check the decision in Subspace before trying again.",
-    };
-
     return cardMessage(
-      outcome ? feedback[outcome] : "This approval control is unavailable.",
+      outcome
+        ? designCardFeedback[outcome]
+        : "This approval control is unavailable.",
     );
   }
 
@@ -601,7 +601,17 @@ export class TeamsRegistration {
     }
 
     if (!allowedActivity(this.config, activity)) {
-      return false;
+      const participant = this.participant;
+
+      return participant &&
+        addressedParticipantActivity(
+          activity,
+          this.store,
+          this.key,
+          participant.key,
+        )
+        ? participant.accept({ ...activity, attachments: [] })
+        : false;
     }
 
     const user = activity.from.aadObjectId?.toLowerCase() ?? "";
@@ -1024,7 +1034,7 @@ export class TeamsRegistration {
 
         return open() && group !== null && allowed(group.user);
       },
-      (user) => hasHumanAuthority(this.config, user) && allowed(user),
+      (user) => this.allowedDesignReviewer(user, chat),
       async (activity, replaceActivityId) => {
         const group = reviews.group();
 

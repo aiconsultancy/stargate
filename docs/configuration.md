@@ -64,6 +64,52 @@ Set `bots[].access.mentionOnly` to require an explicit or configured mention
 on each Slack turn. By default, an allowed user can continue an active
 thread or send a direct message without another mention.
 
+### Slack participants
+
+Use the optional `bots[].participants` object to let named Slack users ask
+questions and give feedback in specified channels. A participant can mention
+the bot or reply in a thread the bot is following. Participants use separate
+sessions. Their messages cannot run Stargate commands, steer an operator's
+turn, assign work, or start a fleet task.
+
+```json
+{
+  "users": ["U0123456789"],
+  "channels": ["C0123456789"],
+  "backend": {
+    "url": "http://127.0.0.1:4097",
+    "directory": "/srv/participant"
+  },
+  "issueIntake": false
+}
+```
+
+Use concrete channel and user IDs and keep participant IDs out of the
+operator allowlist. Operator denials also apply to participants. Run a
+dedicated OpenCode service for this role, with its own OS identity and state.
+Give it model credentials and a directory containing any public discussion
+guidance it needs. Keep operator files, credentials, plug-ins and server
+sessions out of that service. The working directory alone provides no process
+isolation. Restart Stargate to apply changes to this role or the bot's access
+rules while it is configured.
+
+With a configured decision relay, a participant can use a shared decision
+card in an allowed channel. The relay receives the Slack clicker's identity.
+The tracker verifies that person's eligibility to approve the specific
+decision before recording the response. Slack messages remain discussion.
+
+OpenCode tools are denied by default. `issueIntake: true` allows one tool
+named `issue_intake_submit_for_review`. Supply that tool in the restricted
+service through a review-only tracker integration before enabling the flag.
+The integration must create an unassigned issue awaiting review and enforce
+the review requirement on both assignment and work-start transitions. Give
+the tool creation-only credentials and accept no assignee, ready-for-agents
+flag, or work transition from the model. For per-person review policies, the
+integration must get the submitter from a trusted identity binding. A name
+provided in a prompt cannot establish who submitted the issue.
+
+### Slack message handling
+
 `bots[].access.textMentions.muteBypassNames` is an optional subset of that
 rule's existing `names`. It uses the same channels and matcher. Absent or empty
 means no text-mention mute bypass. It does not apply to `spokenMentions`.

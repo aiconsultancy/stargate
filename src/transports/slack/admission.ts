@@ -1,7 +1,7 @@
 import type { BotConfig } from "../../config";
 import type { Gateway } from "../../gateway/gateway";
 import { botSender, isSlackHuman, peerLookupMs } from "../../gateway/peers";
-import { routeReaction } from "../../gateway/routing";
+import { conversationKey, routeReaction } from "../../gateway/routing";
 
 type Admission = (write: () => boolean) => boolean | Promise<boolean>;
 
@@ -9,10 +9,28 @@ type Reaction = NonNullable<ReturnType<typeof routeReaction>>;
 
 type Intake = ReturnType<Gateway["slackIntake"]>;
 
+function textOnly(body: unknown) {
+  if (
+    typeof body !== "object" ||
+    !body ||
+    !("event" in body) ||
+    typeof body.event !== "object" ||
+    !body.event ||
+    !("files" in body.event)
+  ) {
+    return body;
+  }
+
+  return { ...body, event: { ...body.event, files: undefined } };
+}
+
 export class SlackAdmission {
   private tail = Promise.resolve();
 
-  public constructor(private readonly intake: Intake) {}
+  public constructor(
+    private readonly intake: Intake,
+    private readonly participants?: Intake,
+  ) {}
 
   public handler(open: () => boolean) {
     return async (body: unknown) => open() && this.receive(body, open);
@@ -38,6 +56,24 @@ export class SlackAdmission {
 
     if (!bot || !open()) {
       return false;
+    }
+
+    const participants = this.participants;
+    const text = participants && textOnly(body);
+    const participant = participants?.route(text);
+
+    if (participants && participant) {
+      const thread = conversationKey(
+        this.intake.key,
+        participant.channel,
+        participant.thread,
+      );
+
+      return participants.accept(
+        text,
+        undefined,
+        this.intake.store.follows(thread),
+      );
     }
 
     const current = () => open() && this.intake.bot() === bot;

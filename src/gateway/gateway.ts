@@ -342,7 +342,7 @@ export class Gateway {
     private readonly drain?: DrainControl,
   ) {
     this.meta = new MetaCommands(store.meta, slack, metaOptions);
-    drain?.attach({
+    drain?.attach?.({
       broadcast: (record, signal) => this.broadcastDrain(record, signal),
       ...(backend.resumeMaintenance && {
         resume: (signal) =>
@@ -378,6 +378,7 @@ export class Gateway {
             {
               allowed: (job) => this.allowed(job),
               auditDecision: metaOptions?.auditDecision,
+              participant: metaOptions?.decisionParticipant,
             },
           )
         : undefined;

@@ -19,6 +19,7 @@ import {
   type TeamsActivity,
   TeamsRegistration,
 } from "../src/transports/teams/registration";
+import { teamsParticipantRegistration } from "../src/transports/teams/teams";
 
 export const APP_ID = "11111111-2222-4333-8444-555555555555";
 export const TENANT_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -169,6 +170,7 @@ export function registrationFixture(
   };
 
   let store = openStore(storePath);
+  let participant: TeamsRegistration | undefined;
 
   let registration = new TeamsRegistration(
     config,
@@ -188,6 +190,9 @@ export function registrationFixture(
     },
     get registration() {
       return registration;
+    },
+    get participant() {
+      return participant;
     },
     async running(message = activity(), input = "native-human-input") {
       await registration.accept(message);
@@ -209,19 +214,32 @@ export function registrationFixture(
     },
     async reopen() {
       await registration.close();
+      await participant?.close();
       store.close();
       store = openStore(storePath);
+      const restricted = teamsParticipantRegistration(config);
+      participant = restricted
+        ? new TeamsRegistration(
+            restricted,
+            join(directory, "participants.sqlite"),
+            store,
+            new TeamsBackend(),
+            () => {},
+            { connector },
+          )
+        : undefined;
       registration = new TeamsRegistration(
         config,
         path,
         store,
         backend,
         () => {},
-        { connector },
+        { connector, ...(participant && { participant }) },
       );
     },
     async close() {
       await registration.close();
+      await participant?.close();
       store.close();
       rmSync(directory, { recursive: true, force: true });
     },

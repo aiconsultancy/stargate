@@ -1,11 +1,71 @@
 import type { TeamsConfig } from "../../config";
+import { participantBackend } from "../../backends/opencode/config";
 import { fleetAuthority } from "../../coordination/fleet/fleet-policy";
+import type { Store } from "../../gateway/store";
 import { Result, Schema } from "effect";
 
 // Adapted from CFP Starfleet Teams 0.4.0; transport logic is independent of Claude Code.
 import type { TeamsActivity } from "./activity";
 
 type MessageEntity = NonNullable<TeamsActivity["entities"]>[number];
+
+export function teamsParticipantRegistration(
+  operator: TeamsConfig,
+): TeamsConfig | undefined {
+  const participants = operator.participants;
+
+  if (!participants) {
+    return;
+  }
+
+  return {
+    id: `${operator.id}:participants`,
+    ...(operator.displayName && { displayName: operator.displayName }),
+    botClientId: operator.botClientId,
+    tenantId: operator.tenantId,
+    socketPath: operator.socketPath,
+    backend: participantBackend(participants.backend, participants.issueIntake),
+    access: {
+      users: participants.users,
+      channels: participants.channels,
+      deniedUsers: operator.access.deniedUsers,
+      deniedChannels: operator.access.deniedChannels,
+      allowUnmentionedConversations: true,
+    },
+    approvalUsers: [],
+    approvalTTLms: operator.approvalTTLms,
+    livePresence: false,
+    incomingImages: false,
+    crewActivity: { detail: "off" },
+    waiting: operator.waiting,
+    concurrency: operator.concurrency,
+    turnTimeoutMs: operator.turnTimeoutMs,
+  };
+}
+
+export function addressedParticipantActivity(
+  activity: TeamsActivity,
+  store: Store,
+  operator: string,
+  participant: string,
+) {
+  if (activity.conversation.conversationType === "personal") {
+    return false;
+  }
+
+  if (hasBotMention(activity)) {
+    return true;
+  }
+
+  const replyTo =
+    activity.replyToId && `${activity.conversation.id}:${activity.replyToId}`;
+
+  return Boolean(
+    replyTo &&
+    (store.jobByEvent(operator, replyTo) ??
+      store.jobByEvent(participant, replyTo)),
+  );
+}
 
 export function hasBotMention(activity: TeamsActivity): boolean {
   const bot = activity.recipient.id.toLowerCase();
@@ -406,6 +466,15 @@ export function hasHumanAuthority(config: TeamsConfig, user: string) {
   );
 }
 
+export function listedTeamsUser(config: TeamsConfig, user: string) {
+  const id = user.toLowerCase();
+
+  return (
+    config.access.users.some((allowed) => allowed.toLowerCase() === id) &&
+    !config.access.deniedUsers.some((denied) => denied.toLowerCase() === id)
+  );
+}
+
 export function allowedHuman(config: TeamsConfig, activity: ActivityIdentity) {
   const user = activity.from.aadObjectId?.toLowerCase();
 
@@ -416,8 +485,7 @@ export function allowedHuman(config: TeamsConfig, activity: ActivityIdentity) {
       `28:${config.botClientId.toLowerCase()}` &&
     activity.from.id.toLowerCase() !== activity.recipient.id.toLowerCase() &&
     activity.from.role !== "bot" &&
-    config.access.users.some((id) => id.toLowerCase() === user) &&
-    !config.access.deniedUsers.some((id) => id.toLowerCase() === user)
+    listedTeamsUser(config, user)
     ? user
     : undefined;
 }

@@ -185,6 +185,95 @@ test("Slack shows the recommendation, a named alternative and Reject", () => {
   ).toBe(3);
 });
 
+test("shared Slack decision cards use the participant's approver identity", async () => {
+  using db = new Database(":memory:", { strict: true });
+  initializeStoreSchema(db);
+  const updates: string[] = [];
+
+  const questions = SlackDecisionQuestions.create(
+    new SlackDecisionRecords(db),
+    async (_channel, _message, panel) => {
+      updates.push(panel.text);
+    },
+    "fixture",
+    { team: "TTEAM", user: "UBOT" },
+    {
+      allowed: ({ user }) => user === "UOPERATOR",
+      participant: ({ user, channel }) =>
+        user === "UPARTICIPANT" && channel === "CCHAT",
+    },
+    {
+      STARGATE_SLACK_DECISION_API: "https://api.example.invalid",
+      STARGATE_SLACK_DECISION_RELAY_TOKEN: "fixture".repeat(5),
+    },
+  );
+
+  if (!questions) {
+    throw new Error("Missing test decision route");
+  }
+
+  questions.posted(
+    { channel: "CCHAT", thread: "1.000000", user: "UOPERATOR" },
+    "2.000000",
+    card,
+    "",
+  );
+
+  const click = {
+    type: "block_actions",
+    api_app_id: "AAPP",
+    team: { id: "TTEAM" },
+    user: { id: "UPARTICIPANT" },
+    channel: { id: "CCHAT" },
+    container: { type: "message", channel_id: "CCHAT", message_ts: "2.000000" },
+    message: { user: "UBOT", ts: "2.000000" },
+    actions: [
+      {
+        type: "button",
+        action_id: "stargate_decision_answer_choice_pilot",
+        value: "3:choose:pilot",
+      },
+    ],
+  };
+
+  const relay = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...card,
+        version: 4,
+        status: "accepted",
+        selectedOptionId: "pilot",
+      }),
+    );
+
+  const send = (payload: unknown) =>
+    questions.interactive(
+      payload,
+      () => Promise.resolve(),
+      "AAPP",
+      () => true,
+    );
+
+  try {
+    await send({ ...click, user: { id: "UOTHER" } });
+    await send({ ...click, team: { id: "TOTHER" } });
+    expect(relay).not.toHaveBeenCalled();
+    await send(click);
+    expect(updates).toEqual([]);
+    await send(click);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toContain("Accepted");
+    expect(relay).toHaveBeenCalledTimes(2);
+
+    for (const [, request] of relay.mock.calls) {
+      expect(request?.body).toContain('"user":"UPARTICIPANT"');
+    }
+  } finally {
+    relay.mockRestore();
+  }
+});
+
 test("expired and resolved chat cards give way to the decision link", () => {
   const expired = slackDecisionPanel(
     {

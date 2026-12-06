@@ -507,6 +507,8 @@ export type CrewTurnRecorder = {
 export type BackendContext = {
   dataDirectory: string;
   log?: Pick<Logger, "info" | "warn">;
+  /** Verify the stored policy before prompting a restricted participant session. */
+  participant?: true;
   workingAgreement?: {
     createNotice(): (conversationID: string) => Promise<string | undefined>;
     owns(conversationID: string): boolean;

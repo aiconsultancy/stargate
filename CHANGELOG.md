@@ -4,6 +4,8 @@
 
 ### Feature flags
 
+- New flags: Slack `bots[].participants` and Teams `teams[].participants` enable restricted conversation sessions and access to eligible decision approvals. Both are off by default. Review-only issue intake is separately opt-in with `participants.issueIntake`.
+
 - `stargate_serve` Cloudflare hosting is opt-in via `broker-cloudflare`. Existing brokers continue to use local storage.
 
 - New flags: Teams `designReviews.approvalCards` adds interactive design approval controls.

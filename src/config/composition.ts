@@ -6,20 +6,20 @@ import {
   claudeToolNames,
 } from "../backends/claude/config";
 import { codexBackendSchema } from "../backends/codex/config";
-import { crewActivitySchema } from "../chat/activity/activity";
-import { apiV1ConfigSchema } from "../observability/dashboard/api/v1/config";
+import { participantBackendSchema } from "../backends/opencode/config";
 import { captainPostSchema } from "../coordination/captain/config";
 import { cronjobsSchema } from "../automation/cron/config";
+import { healthConfigSchema } from "../observability/health/config";
+import { crewActivitySchema } from "../chat/activity/activity";
+import { apiV1ConfigSchema } from "../observability/dashboard/api/v1/config";
 import { validateFleetPermissions } from "../coordination/fleet/permissions";
 import { fleetPolicySchema } from "../coordination/fleet/fleet-policy";
-import { healthConfigSchema } from "../observability/health/config";
 import {
   createIrcConfig,
   ircAccount,
   ircChannel,
 } from "../transports/irc/config";
 import { fold, widestFold } from "../transports/irc/protocol";
-import { textMentionRuleSchema } from "../shared/mentions";
 import { maintenanceSchema } from "../automation/maintenance/nightly/config";
 import {
   notifyConfigError,
@@ -53,13 +53,13 @@ import {
   settingsRecord,
   settingsRefine,
   settingsStruct,
-  settingsURL,
   settingsUUID,
   subspaceAgentsSchema,
   summaryTimezoneSchema,
   teamsDesignReview,
 } from "./settings-schema";
 import { transcriptionSchema } from "../chat/transcription/config";
+import { pairingSchema, slackAccessSchema } from "./slack-settings";
 import { waitingSchema } from "./waiting";
 
 import { type BackendConfig, backendSchema } from "../backends/config";
@@ -70,94 +70,21 @@ export {
   subspaceAgentsSchema,
 } from "./settings-schema";
 
-const userRule = Schema.Union([
-  Schema.Literal("*"),
-  Schema.String.check(settingsPattern(/^[UW][A-Z0-9]+$/)),
-]);
-
-const channelRule = Schema.Union([
-  Schema.Literal("*"),
-  Schema.String.check(settingsPattern(/^[CGD][A-Z0-9]+$/)),
-]);
-
 export { piCrewBackendSchema, piDurableBackendSchema };
 
 export { claudeBackendSchema, claudeToolNames };
 
 export { codexBackendSchema };
 
-// HTTP is permitted only for Tailscale names/addresses. Public routes need TLS.
-const pairingOrigin = settingsURL
-  .check(Schema.isMaxCodePoints(2048))
-  .check(
-    settingsRefine(
-      (value) => {
-        if (!URL.canParse(value) || !/^https?:\/\//i.test(value)) {
-          return false;
-        }
-
-        const url = new URL(value);
-
-        if (
-          /[\s\\?#@]/.test(value) ||
-          url.username ||
-          url.password ||
-          url.pathname !== "/"
-        ) {
-          return false;
-        }
-
-        if (url.protocol === "https:") {
-          return true;
-        }
-
-        if (url.protocol !== "http:") {
-          return false;
-        }
-
-        const host = url.hostname;
-        const parts = host.split(".").map(Number);
-
-        return (
-          host.endsWith(".ts.net") ||
-          (parts.length === 4 &&
-            parts.every(
-              (part) => Number.isInteger(part) && part >= 0 && part <= 255,
-            ) &&
-            parts[0] === 100 &&
-            (parts[1] ?? 0) >= 64 &&
-            (parts[1] ?? 256) <= 127) ||
-          host.startsWith("[fd7a:115c:a1e0:")
-        );
-      },
-      {
-        message:
-          "Use an HTTPS origin, or an HTTP Tailscale origin, without credentials, path, query or fragment",
-      },
-    ),
-  )
-  .pipe(
-    Schema.decodeTo(
-      Schema.String,
-      SchemaTransformation.transform({
-        // The checks above own rejection. Failure-only diagnostic decoding
-        // Disables checks and must retain the string instead of throwing.
-        decode: (value) =>
-          URL.canParse(value) ? new URL(value).origin : value,
-        encode: (value) => value,
-      }),
-    ),
-  );
-
-const pairingSchema = settingsStruct({
-  operators: Schema.mutable(
+const slackParticipants = settingsStruct({
+  users: Schema.mutable(
     Schema.Array(Schema.String.check(settingsPattern(/^[UW][A-Z0-9]+$/))),
-  )
-    .check(Schema.isMinLength(1))
-    .check(Schema.isMaxLength(100)),
-  urls: Schema.mutable(Schema.Array(pairingOrigin))
-    .check(Schema.isMinLength(1))
-    .check(Schema.isMaxLength(5)),
+  ).check(Schema.isMinLength(1)),
+  channels: Schema.mutable(
+    Schema.Array(Schema.String.check(settingsPattern(/^[CG][A-Z0-9]+$/))),
+  ).check(Schema.isMinLength(1)),
+  backend: participantBackendSchema,
+  issueIntake: Schema.Boolean.pipe(settingsDefault(false)),
 });
 
 export const botSchema = settingsStruct({
@@ -174,33 +101,9 @@ export const botSchema = settingsStruct({
     appTokenEnv: envName,
     botTokenEnv: envName,
   }),
-  access: settingsStruct({
-    users: Schema.mutable(Schema.Array(userRule)).check(Schema.isMinLength(1)),
-    channels: Schema.mutable(Schema.Array(channelRule)).check(
-      Schema.isMinLength(1),
-    ),
-    deniedUsers: Schema.mutable(Schema.Array(userRule)).pipe(
-      settingsDefault([]),
-    ),
-    deniedChannels: Schema.mutable(Schema.Array(channelRule)).pipe(
-      settingsDefault([]),
-    ),
-    mentionOnly: Schema.Boolean.pipe(settingsDefault(false)),
-    /** Admit verified peer captain bots (`*-captain`); other bots stay rejected. */
-    peerCaptains: Schema.optional(Schema.Boolean),
-    /** Peer captain turns per thread/hour; absent keeps the default of five. */
-    peerTurnsPerHour: Schema.optional(
-      Schema.Finite.check(Schema.isInt())
-        .check(Schema.isGreaterThanOrEqualTo(0))
-        .check(Schema.isLessThanOrEqualTo(600)),
-    ),
-    /**
-     * In these channels, a top-level message whose text contains one of the
-     * names starts a conversation like a mention. Absent is off.
-     */
-    textMentions: Schema.optional(textMentionRuleSchema),
-  }),
+  access: slackAccessSchema,
   backend: backendSchema,
+  participants: Schema.optional(slackParticipants),
   /** Read-only health reporting; remote health uses a cached snapshot only. */
   health: Schema.optional(healthConfigSchema),
   /** Opt-in Slack configuration buttons; typed commands remain the default. */
@@ -232,7 +135,23 @@ export const botSchema = settingsStruct({
     .check(Schema.isGreaterThanOrEqualTo(1000))
     .check(Schema.isLessThanOrEqualTo(3_600_000))
     .pipe(settingsDefault(1_800_000)),
-});
+}).check(
+  settingsRefine(
+    (bot) =>
+      !bot.participants ||
+      (!bot.access.users.includes("*") &&
+        !bot.participants.users.some((user) =>
+          bot.access.users.includes(user),
+        ) &&
+        (bot.backend.type !== "opencode" ||
+          new URL(bot.backend.url).origin !==
+            new URL(bot.participants.backend.url).origin)),
+    {
+      message:
+        "Slack participants require disjoint operator users and a separate OpenCode engine.",
+    },
+  ),
+);
 
 export {
   defaultAllCallWords,
@@ -538,6 +457,16 @@ function subspaceAgentsIssues(
   return issues;
 }
 
+const teamsChannel = Schema.String.check(Schema.isMinCodePoints(1)).check(
+  Schema.isMaxCodePoints(1024),
+);
+
+const teamsParticipantChannel = teamsChannel.check(
+  settingsRefine((scope) => scope !== "*", {
+    message: "Specify the exact Teams conversation or channel ID",
+  }),
+);
+
 /** Bot Framework transport: exact sender IDs, no credential values in config. */
 export const teamsSchema = settingsStruct({
   designReviews: Schema.optional(teamsDesignReview.schema),
@@ -568,25 +497,29 @@ export const teamsSchema = settingsStruct({
     users: Schema.mutable(Schema.Array(settingsUUID)).check(
       Schema.isMinLength(1),
     ),
-    channels: Schema.mutable(
-      Schema.Array(
-        Schema.String.check(Schema.isMinCodePoints(1)).check(
-          Schema.isMaxCodePoints(1024),
-        ),
-      ),
-    ).pipe(settingsDefault([])),
+    channels: Schema.mutable(Schema.Array(teamsChannel)).pipe(
+      settingsDefault([]),
+    ),
     deniedUsers: Schema.mutable(Schema.Array(settingsUUID)).pipe(
       settingsDefault([]),
     ),
-    deniedChannels: Schema.mutable(
-      Schema.Array(
-        Schema.String.check(Schema.isMinCodePoints(1)).check(
-          Schema.isMaxCodePoints(1024),
-        ),
-      ),
-    ).pipe(settingsDefault([])),
+    deniedChannels: Schema.mutable(Schema.Array(teamsChannel)).pipe(
+      settingsDefault([]),
+    ),
   }),
   backend: backendSchema,
+  participants: Schema.optional(
+    settingsStruct({
+      users: Schema.mutable(Schema.Array(settingsUUID)).check(
+        Schema.isMinLength(1),
+      ),
+      channels: Schema.mutable(Schema.Array(teamsParticipantChannel)).check(
+        Schema.isMinLength(1),
+      ),
+      backend: participantBackendSchema,
+      issueIntake: Schema.Boolean.pipe(settingsDefault(false)),
+    }),
+  ),
   officerModel: Schema.optional(officerModelSchema),
   fleetPolicy: Schema.optional(fleetPolicySchema),
   approvalUsers: Schema.mutable(Schema.Array(settingsUUID)).pipe(
@@ -611,6 +544,22 @@ export const teamsSchema = settingsStruct({
 }).check(
   settingsCheck((value, context) => {
     teamsDesignReview.check(value, context);
+
+    const operatorUsers = new Set(
+      value.access.users.map((user) => user.toLowerCase()),
+    );
+
+    if (
+      value.participants?.users.some((user) =>
+        operatorUsers.has(user.toLowerCase()),
+      )
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["participants", "users"],
+        message: "Teams participants require disjoint operator users.",
+      });
+    }
 
     if (
       value.approvalUsers.some((user) => !value.access.users.includes(user))
@@ -878,6 +827,38 @@ const configCheck = (liveNotificationPolicy = false) =>
           code: "custom",
           message: "Duplicate registration ID across bots, irc and IRC crew",
         });
+      }
+
+      const operatorOrigins = new Set(
+        [
+          ...bots,
+          ...irc,
+          ...teams,
+          ...irc.flatMap((ship) => ship.crew),
+        ].flatMap(({ backend }) =>
+          backend.type === "opencode" ? [new URL(backend.url).origin] : [],
+        ),
+      );
+
+      for (const [transport, registrations] of [
+        ["bots", bots],
+        ["teams", teams],
+      ] as const) {
+        for (const [index, registration] of registrations.entries()) {
+          if (
+            registration.participants &&
+            operatorOrigins.has(
+              new URL(registration.participants.backend.url).origin,
+            )
+          ) {
+            context.addIssue({
+              code: "custom",
+              path: [transport, index, "participants", "backend", "url"],
+              message:
+                "Participant engines cannot be used by operator registrations.",
+            });
+          }
+        }
       }
 
       // One Slack bot and one IRC captain may share a pin: each delivers only
