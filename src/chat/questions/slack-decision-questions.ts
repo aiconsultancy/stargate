@@ -3,7 +3,7 @@ import {
   type SlackPanelContent,
   slackContent,
 } from "../../shared/slack-format";
-import { decisionQuestionReference } from "./decision-reference";
+import { slackDecisionReference } from "./decision-reference";
 import type {
   SlackDecisionMessage,
   SlackDecisionRecords,
@@ -350,7 +350,7 @@ export class SlackDecisionQuestions {
   }
 
   public async prepare(job: Context, text: string, signal: AbortSignal) {
-    const decision = decisionQuestionReference(text);
+    const decision = slackDecisionReference(text);
 
     if (!decision || !this.handlers.allowed(job)) {
       return;
