@@ -85,6 +85,17 @@ function fixture(options: Options = {}) {
         });
       }
 
+      if (url.pathname === "/api/session/ses_created") {
+        return Response.json({
+          data: {
+            id: "ses_created",
+            agent: agentID,
+            location: { directory },
+            permissions: [{ action: "*", resource: "*", effect: "allow" }],
+          },
+        });
+      }
+
       throw new Error("Unexpected request before agent readiness");
     },
   });
@@ -169,6 +180,20 @@ test("pinned session reuse rechecks readiness after the native engine restarts",
       `/api/agent/${agentID}`,
       "/api/session/ses_pinned",
     ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("enforced unpinned sessions refuse to prompt with a broader stored policy", async () => {
+  const f = fixture();
+
+  try {
+    const session = await f.create();
+    await expect(
+      f.backend.checkPromptAdmission(session, new AbortController().signal),
+    ).rejects.toThrow("Incompatible OpenCode session permissions");
+    expect(f.calls.at(-1)).toBe("/api/session/ses_created");
   } finally {
     await f.close();
   }

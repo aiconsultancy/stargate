@@ -4,6 +4,10 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { expect, test } from "bun:test";
 import {
+  flockCommand,
+  setDefaultLockCommandForTests,
+} from "../src/lib/unix-socket";
+import {
   approvalCard,
   screenshotByteBudget,
 } from "../src/transports/teams/design-approval-card";
@@ -25,6 +29,7 @@ import {
   registrationFixture,
   TENANT_ID,
 } from "./teams-support";
+import { ownership } from "./subspace-fixture";
 
 const decision = {
   projectId: "00000000-0000-4000-8000-000000000001",
@@ -348,11 +353,17 @@ test("the Teams registration consumes stale commands and retries only current hu
 
       if (payload.approverObjectId === HUMAN) {
         retried.resolve();
+      } else {
+        return new Response(null, { status: 403 });
       }
 
       return new Response(null, { status: 204 });
     },
   });
+
+  if (!Bun.which("flock") && ownership.lockCommand) {
+    setDefaultLockCommandForTests(ownership.lockCommand);
+  }
 
   try {
     chmodSync(socket, 0o660);
@@ -518,15 +529,39 @@ test("the Teams registration consumes stale commands and retries only current hu
       value: "You cannot use this approval control.",
     });
     expect(submitted).toEqual([...revokedReplies, HUMAN, HUMAN]);
+
+    config.access.users = [HUMAN];
+    config.participants = {
+      users: [OTHER_HUMAN],
+      channels: [conversation.id],
+      backend: { url: "http://127.0.0.1:4097", directory, headersEnv: {} },
+      issueIntake: false,
+    };
+    await fixture.reopen();
+    expect(
+      await fixture.registration.acceptAuthenticatedActivity({
+        ...invoke,
+        id: "restricted-approval-invoke",
+        from: group.from,
+      }),
+    ).not.toMatchObject({ value: "Your decision is recorded in Subspace." });
+    expect(submitted).toEqual([...revokedReplies, HUMAN, HUMAN, OTHER_HUMAN]);
     expect(
       await fixture.registration.acceptAuthenticatedActivity(invoke),
     ).toMatchObject({
       value: "Your decision is recorded in Subspace.",
     });
-    expect(submitted).toEqual([...revokedReplies, HUMAN, HUMAN, HUMAN]);
+    expect(submitted).toEqual([
+      ...revokedReplies,
+      HUMAN,
+      HUMAN,
+      OTHER_HUMAN,
+      HUMAN,
+    ]);
   } finally {
     openingReceipt.resolve();
     await fixture.close();
+    setDefaultLockCommandForTests(flockCommand);
     await relay.stop(true);
     rmSync(directory, { recursive: true, force: true });
   }

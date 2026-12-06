@@ -45,6 +45,37 @@ export const opencodeBackendSchema = settingsStruct({
   ).pipe(settingsDefault([{ action: "*", resource: "*", effect: "deny" }])),
 });
 
+export const participantBackendSchema = settingsStruct({
+  url: opencodeBackendSchema.fields.url,
+  directory: opencodeBackendSchema.fields.directory,
+  headersEnv: opencodeBackendSchema.fields.headersEnv,
+  agent: opencodeBackendSchema.fields.agent,
+  model: opencodeBackendSchema.fields.model,
+});
+
+export function participantBackend(
+  backend: typeof participantBackendSchema.Type,
+  issueIntake: boolean,
+): typeof opencodeBackendSchema.Type {
+  return {
+    ...backend,
+    type: "opencode",
+    enforcePermissions: true,
+    permissions: [
+      { action: "*", resource: "*", effect: "deny" },
+      ...(issueIntake
+        ? [
+            {
+              action: "issue_intake_submit_for_review",
+              resource: "*",
+              effect: "allow" as const,
+            },
+          ]
+        : []),
+    ],
+  };
+}
+
 type Rule = {
   action: string;
   resource: string;

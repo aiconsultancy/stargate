@@ -86,6 +86,106 @@ function documentFixture(
 }
 
 describe("Teams shared conversations and quoted replies", () => {
+  test("participants can discuss in a listed conversation without accessing operator work", async () => {
+    const fixture = registrationFixture({ approvals: true, fleet: true });
+
+    const participants = {
+      users: [OTHER_HUMAN],
+      channels: ["allowed-channel"],
+      backend: {
+        url: "http://127.0.0.1:4097",
+        directory: "/participant",
+        headersEnv: {},
+      },
+      issueIntake: true,
+    };
+
+    expect(() =>
+      Schema.decodeUnknownSync(teamsSchema)({
+        ...fixture.config,
+        participants: { ...participants, users: [OTHER_HUMAN.toUpperCase()] },
+      }),
+    ).toThrow("Teams participants require disjoint operator users");
+    fixture.config.access.users = [HUMAN];
+    fixture.config.approvalUsers = [HUMAN];
+    fixture.config.participants = participants;
+
+    try {
+      await fixture.reopen();
+      const { registration, participant, store } = fixture;
+
+      if (!participant) {
+        throw new Error("Missing Teams participant registration");
+      }
+
+      const first = activity({
+        id: "design-feedback",
+        from: { id: "29:participant", aadObjectId: OTHER_HUMAN },
+        conversation: {
+          id: "allowed-channel",
+          conversationType: "groupChat",
+          tenantId: TENANT_ID,
+        },
+        text: "Could we shorten this form?",
+        entities: [{ type: "mention", mentioned: { id: `28:${APP_ID}` } }],
+        attachments: [file()],
+      });
+
+      expect(await registration.accept(first)).toBe(true);
+      expect(
+        await registration.accept({
+          ...first,
+          id: "thread-feedback",
+          entities: [],
+          replyToId: first.id,
+        }),
+      ).toBe(true);
+      expect(
+        await registration.accept({
+          ...first,
+          id: "other-chat",
+          conversation: { ...first.conversation, id: "other" },
+        }),
+      ).toBe(false);
+      expect(
+        await registration.accept({
+          ...first,
+          id: "personal",
+          conversation: activity().conversation,
+        }),
+      ).toBe(false);
+      expect(
+        await registration.accept({
+          ...first,
+          id: "other-tenant",
+          conversation: { ...first.conversation, tenantId: APP_ID },
+        }),
+      ).toBe(false);
+      expect(
+        await registration.accept({
+          ...first,
+          id: "permission",
+          text: `approve ${"a".repeat(32)}`,
+        }),
+      ).toBe(true);
+      expect(
+        store.ready(registration.key, Number.MAX_SAFE_INTEGER, 10),
+      ).toEqual([]);
+      expect(
+        store.jobByEvent(participant.key, "allowed-channel:permission"),
+      ).toBeFalsy();
+      expect(
+        store.jobByEvent(participant.key, "allowed-channel:thread-feedback"),
+      ).toMatchObject({ user: OTHER_HUMAN });
+      expect(
+        store.jobByEvent(participant.key, "allowed-channel:design-feedback"),
+      ).toMatchObject({ user: OTHER_HUMAN, input_files: null });
+      expect(fixture.backend.replies).toEqual([]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("an authenticated mention selects one captain, with quote context attached to the current request", async () => {
     const first = registrationFixture({ fleet: true });
     const second = registrationFixture({ botClientId: secondBot });

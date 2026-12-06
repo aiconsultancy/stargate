@@ -155,7 +155,12 @@ export function restartRequired(
     current.config.bots,
     next.config.bots,
     (path, before, after) => {
-      fields(before, after, path, ["access", "transcription"], out);
+      const live =
+        before.participants || after.participants
+          ? ["transcription"]
+          : ["access", "transcription"];
+
+      fields(before, after, path, live, out);
     },
     "restart",
     out,

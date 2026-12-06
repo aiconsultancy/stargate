@@ -318,6 +318,23 @@ and is read when the turn starts. Image-only replies use normal attachment deliv
 when the turn ends or after ten minutes. Where informative updates are unavailable, Teams receives a typing
 activity while the turn runs.
 
+## Restricted participants
+
+Use the optional `teams[].participants` object for people who can ask questions,
+give feedback, and answer decisions they are named to approve. Use the same
+fields as [Slack participants](configuration.md#slack-participants), with the
+participants' Microsoft Entra object IDs and exact Teams channel or group chat
+IDs. They can mention the app or reply in a thread in an allowed conversation
+when Teams delivers the activity. Direct messages and attachments are excluded.
+
+Participants use a dedicated OpenCode service and separate sessions. They
+cannot grant OpenCode tool permissions, direct work or use fleet controls.
+Optional `issueIntake` uses the same review-only tool and tracker requirements
+as Slack. In a configured design review chat, an eligible participant can
+answer an existing decision through its review card or linked reply. The
+tracker checks eligibility using the authenticated Teams user's identity.
+Restart Stargate to apply participant changes.
+
 ## Design review replies
 
 A rear admiral registration can opt in to `designReviews` with `fleetId`,

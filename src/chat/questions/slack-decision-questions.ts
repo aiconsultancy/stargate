@@ -261,6 +261,7 @@ class RelayFailure extends Error {
 
 type DecisionHandlers = {
   allowed: Permission;
+  participant?: Permission | undefined;
   auditDecision?:
     | ((reference: string, outcome: "accepted" | "rejected") => void)
     | undefined;
@@ -516,7 +517,8 @@ export class SlackDecisionQuestions {
 
     if (
       !binding ||
-      binding.user !== event.user.id ||
+      (binding.user !== event.user.id &&
+        !this.handlers.participant?.({ ...binding, user: event.user.id })) ||
       !this.handlers.allowed(binding) ||
       !value ||
       Number(value[1]) !== binding.version
@@ -541,7 +543,9 @@ export class SlackDecisionQuestions {
     const signal = AbortSignal.timeout(7000);
 
     try {
-      const card = await this.request(binding.decision, binding.user, signal, {
+      // The decision API evaluates the authenticated Slack clicker, not the
+      // Person on whose behalf the card was posted.
+      const card = await this.request(binding.decision, event.user.id, signal, {
         binding,
         answer,
         version: binding.version,

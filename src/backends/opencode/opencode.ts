@@ -708,7 +708,7 @@ export class OpenCodeBackend implements AgentBackend {
         }
 
         if (this.config.enforcePermissions === true) {
-          this.verifyPinnedPermissions(session.permissions);
+          this.verifySessionPermissions(session.permissions);
         }
 
         // Operator-selected roots retain their stored model and permission state.
@@ -733,7 +733,7 @@ export class OpenCodeBackend implements AgentBackend {
     return session.id;
   }
 
-  private verifyPinnedPermissions(
+  private verifySessionPermissions(
     permissions: ReturnType<typeof decodePinnedSession>["permissions"],
   ) {
     const state = pinnedPermissionState(this.config.permissions, permissions);
@@ -746,19 +746,19 @@ export class OpenCodeBackend implements AgentBackend {
       };
 
       if (state === "mismatch") {
-        this.log?.warn(details, "Pinned OpenCode permissions differ");
+        this.log?.warn(details, "OpenCode session permissions differ");
       } else if (
         this.permissionState !== undefined ||
         state !== "commissioned"
       ) {
-        this.log?.info(details, "Pinned OpenCode permission state observed");
+        this.log?.info(details, "OpenCode session permission state observed");
       }
 
       this.permissionState = state;
     }
 
     if (state === "mismatch") {
-      throw new Error("Incompatible pinned session");
+      throw new Error("Incompatible OpenCode session permissions");
     }
   }
 
@@ -965,6 +965,25 @@ export class OpenCodeBackend implements AgentBackend {
 
   public async checkPromptAdmission(sessionId: string, signal: AbortSignal) {
     try {
+      if (this.config.enforcePermissions === true && !this.sessionID) {
+        const session = decodePinnedSession(
+          await this.client.session.get({ sessionID: sessionId }, { signal }),
+        );
+
+        if (
+          session.id !== sessionId ||
+          session.parentID !== undefined ||
+          session.fork !== undefined ||
+          session.location.directory !== this.config.directory ||
+          (this.config.agent !== undefined &&
+            session.agent !== this.config.agent)
+        ) {
+          throw new Error("Incompatible OpenCode session");
+        }
+
+        this.verifySessionPermissions(session.permissions);
+      }
+
       if (await hasFailedCompaction(this.client, sessionId, signal)) {
         throw new CompactionOutputLimit(true);
       }

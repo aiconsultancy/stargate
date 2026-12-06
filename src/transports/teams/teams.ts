@@ -1,4 +1,5 @@
 import type { TeamsConfig } from "../../config";
+import { participantBackend } from "../../backends/opencode/config";
 import { fleetAuthority } from "../../coordination/fleet/fleet-policy";
 import { Result, Schema } from "effect";
 
@@ -6,6 +7,39 @@ import { Result, Schema } from "effect";
 import type { TeamsActivity } from "./activity";
 
 type MessageEntity = NonNullable<TeamsActivity["entities"]>[number];
+
+export function teamsParticipantRegistration(
+  operator: TeamsConfig,
+): TeamsConfig | undefined {
+  const participants = operator.participants;
+
+  if (!participants) {
+    return;
+  }
+
+  return {
+    ...operator,
+    id: `${operator.id}:participants`,
+    participants: undefined,
+    backend: participantBackend(participants.backend, participants.issueIntake),
+    access: {
+      users: participants.users,
+      channels: participants.channels,
+      deniedUsers: operator.access.deniedUsers,
+      deniedChannels: operator.access.deniedChannels,
+      allowUnmentionedConversations: true,
+    },
+    approvalUsers: [],
+    designReviews: undefined,
+    followUpTimers: false,
+    livePresence: false,
+    incomingImages: false,
+    attachmentFileHosts: undefined,
+    fleetPolicy: undefined,
+    officerModel: undefined,
+    crewActivity: { detail: "off" },
+  };
+}
 
 export function hasBotMention(activity: TeamsActivity): boolean {
   const bot = activity.recipient.id.toLowerCase();

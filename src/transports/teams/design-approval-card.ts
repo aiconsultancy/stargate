@@ -2,6 +2,25 @@ import type { Database } from "bun:sqlite";
 import { ConnectorError, type OutgoingActivity } from "./connector";
 import { TEAMS_SAFE_MESSAGE_BYTES } from "./teams";
 
+export const designCardFeedback = {
+  recorded: "Your decision is recorded in Subspace.",
+  received:
+    "Your response was received. Check the decision in Subspace for the result.",
+  stale:
+    "This card no longer matches an open proposal. Check the current decision in Subspace.",
+  waiting: "Teams is still confirming delivery. Wait a moment and try again.",
+  useText:
+    "Use the versioned Approve or Request changes command shown with the screenshots.",
+  useTracker:
+    "Teams could not verify this card's message. Open the decision in your tracker to respond.",
+  notesRequired:
+    "Enter feedback of up to 2,000 characters, then select Request changes.",
+  duplicate:
+    "This action has already been received. Check the decision in Subspace.",
+  failed:
+    "The result could not be confirmed. Check the decision in Subspace before trying again.",
+};
+
 type CardReview = {
   issue: string;
   document: string;

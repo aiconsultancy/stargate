@@ -1,7 +1,7 @@
 import type { BotConfig } from "../../config";
 import type { Gateway } from "../../gateway/gateway";
 import { botSender, isSlackHuman, peerLookupMs } from "../../gateway/peers";
-import { routeReaction } from "../../gateway/routing";
+import { conversationKey, routeReaction } from "../../gateway/routing";
 
 type Admission = (write: () => boolean) => boolean | Promise<boolean>;
 
@@ -12,7 +12,10 @@ type Intake = ReturnType<Gateway["slackIntake"]>;
 export class SlackAdmission {
   private tail = Promise.resolve();
 
-  public constructor(private readonly intake: Intake) {}
+  public constructor(
+    private readonly intake: Intake,
+    private readonly participants?: Intake,
+  ) {}
 
   public handler(open: () => boolean) {
     return async (body: unknown) => open() && this.receive(body, open);
@@ -38,6 +41,23 @@ export class SlackAdmission {
 
     if (!bot || !open()) {
       return false;
+    }
+
+    const participants = this.participants;
+    const participant = participants?.route(body);
+
+    if (participants && participant) {
+      const thread = conversationKey(
+        this.intake.key,
+        participant.channel,
+        participant.thread,
+      );
+
+      return participants.accept(
+        body,
+        undefined,
+        this.intake.store.follows(thread),
+      );
     }
 
     const current = () => open() && this.intake.bot() === bot;
