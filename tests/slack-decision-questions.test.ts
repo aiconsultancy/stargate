@@ -186,6 +186,8 @@ test("Slack shows the recommendation, a named alternative and Reject", () => {
 });
 
 test("shared Slack decision cards use the participant's approver identity", async () => {
+  const identifier = "018f4e3a-501f-7210-8080-080800000042";
+  const decision = { ...card, identifier };
   using db = new Database(":memory:", { strict: true });
   initializeStoreSchema(db);
   const updates: string[] = [];
@@ -215,7 +217,7 @@ test("shared Slack decision cards use the participant's approver identity", asyn
   questions.posted(
     { channel: "CCHAT", thread: "1.000000", user: "UOPERATOR" },
     "2.000000",
-    card,
+    decision,
     "",
   );
 
@@ -237,10 +239,11 @@ test("shared Slack decision cards use the participant's approver identity", asyn
   };
 
   const relay = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(decision))
     .mockResolvedValueOnce(new Response(null, { status: 403 }))
     .mockResolvedValueOnce(
       Response.json({
-        ...card,
+        ...decision,
         version: 4,
         status: "accepted",
         selectedOptionId: "pilot",
@@ -256,6 +259,18 @@ test("shared Slack decision cards use the participant's approver identity", asyn
     );
 
   try {
+    const prepared = await questions.prepare(
+      { channel: "CCHAT", thread: "1.000000", user: "UOPERATOR" },
+      `Decision requested: ${identifier}\nChoose a trial site.`,
+      AbortSignal.timeout(1000),
+    );
+
+    expect(prepared?.card.identifier).toBe(identifier);
+    expect(relay.mock.calls[0]?.[0]).toHaveProperty(
+      "pathname",
+      `/api/v1/integrations/slack/decision-questions/${identifier}`,
+    );
+    relay.mockClear();
     await send({ ...click, user: { id: "UOTHER" } });
     await send({ ...click, team: { id: "TOTHER" } });
     expect(relay).not.toHaveBeenCalled();

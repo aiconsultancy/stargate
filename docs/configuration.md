@@ -96,7 +96,9 @@ rules while it is configured.
 With a configured decision relay, a participant can use a shared decision
 card in an allowed channel. The relay receives the Slack clicker's identity.
 The tracker verifies that person's eligibility to approve the specific
-decision before recording the response. Slack messages remain discussion.
+decision before recording the response. For backends that identify decisions by
+UUID, the first line of the card request can be `Decision requested: <uuid>`.
+Slack messages remain discussion.
 
 OpenCode tools are denied by default. `issueIntake: true` allows one tool
 named `issue_intake_submit_for_review`. Supply that tool in the restricted

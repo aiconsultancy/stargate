@@ -6,3 +6,18 @@ export function decisionQuestionReference(text: string): string | undefined {
     first ?? "",
   )?.[1];
 }
+
+/** Slack relays also support backends whose decision links are UUIDs. */
+export function slackDecisionReference(text: string): string | undefined {
+  const identifier = decisionQuestionReference(text);
+
+  if (identifier) {
+    return identifier;
+  }
+
+  const [first] = text.trimStart().split("\n", 1);
+
+  return /^Decision requested: ([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\s*$/u.exec(
+    first ?? "",
+  )?.[1];
+}
