@@ -13,6 +13,15 @@ import { AttachmentInputUnavailable } from "../../shared/request-failure";
 // Bound the total text supplied by Office files in one turn.
 const maximumTextCharacters = 128 * 1024;
 
+const spreadsheetNamespaces = new Set([
+  "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+  "http://purl.oclc.org/ooxml/spreadsheetml/main",
+]);
+
+function spreadsheetElement(tag: SaxesTagNS | undefined) {
+  return tag && spreadsheetNamespaces.has(tag.uri) ? tag.local : undefined;
+}
+
 type XmlReader = (name: string) => Promise<string>;
 
 type TextEvents = {
@@ -145,28 +154,28 @@ async function readSharedStrings(read: XmlReader, part: string | undefined) {
   let run = "";
   parse(xml, {
     open(tag) {
-      if (tag.local === "si") {
+      if (spreadsheetElement(tag) === "si") {
         value = "";
       }
 
-      if (tag.local === "t") {
+      if (spreadsheetElement(tag) === "t") {
         run = "";
       }
     },
     text(text, stack) {
       if (
-        stack.at(-1)?.local === "t" &&
+        spreadsheetElement(stack.at(-1)) === "t" &&
         !stack.some(({ local }) => local === "rPh")
       ) {
         run += text;
       }
     },
     close(tag) {
-      if (tag.local === "t") {
+      if (spreadsheetElement(tag) === "t") {
         value += spreadsheetText(run);
       }
 
-      if (tag.local !== "si") {
+      if (spreadsheetElement(tag) !== "si") {
         return;
       }
 
@@ -199,7 +208,7 @@ async function workbookText(
   const sheets: { name: string; relationship: string }[] = [];
   parse(await read(main), {
     open(tag) {
-      if (tag.local !== "sheet") {
+      if (spreadsheetElement(tag) !== "sheet") {
         return;
       }
 
@@ -270,16 +279,22 @@ async function workbookText(
     let run = "";
     parse(xml, {
       open(tag, parents) {
-        if (tag.local === "row" && parents.at(-1)?.local === "sheetData") {
+        if (
+          spreadsheetElement(tag) === "row" &&
+          spreadsheetElement(parents.at(-1)) === "sheetData"
+        ) {
           row = Number(attribute(tag, "r")) || row + 1;
           column = 0;
         }
 
-        if (tag.local === "t") {
+        if (spreadsheetElement(tag) === "t") {
           run = "";
         }
 
-        if (tag.local !== "c" || parents.at(-1)?.local !== "row") {
+        if (
+          spreadsheetElement(tag) !== "c" ||
+          spreadsheetElement(parents.at(-1)) !== "row"
+        ) {
           return;
         }
 
@@ -311,22 +326,22 @@ async function workbookText(
 
         if (
           cell.inline &&
-          stack.at(-1)?.local === "t" &&
+          spreadsheetElement(stack.at(-1)) === "t" &&
           !stack.some(({ local }) => local === "rPh")
         ) {
           run += value;
         }
 
-        if (!cell.inline && stack.at(-1)?.local === "v") {
+        if (!cell.inline && spreadsheetElement(stack.at(-1)) === "v") {
           cell.value += value;
         }
       },
       close(tag) {
-        if (tag.local === "t" && cell?.inline) {
+        if (spreadsheetElement(tag) === "t" && cell?.inline) {
           cell.value += spreadsheetText(run);
         }
 
-        if (tag.local === "c" && cell) {
+        if (spreadsheetElement(tag) === "c" && cell) {
           const value = cell.shared
             ? shared.strings[
                 /^\d+$/u.test(cell.value.trim()) ? Number(cell.value) : -1
@@ -343,7 +358,7 @@ async function workbookText(
           cell = undefined;
         }
 
-        if (tag.local === "row" && rowHasValue) {
+        if (spreadsheetElement(tag) === "row" && rowHasValue) {
           add("\n");
           rowHasValue = false;
         }
