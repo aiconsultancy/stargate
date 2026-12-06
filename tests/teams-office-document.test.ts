@@ -5,7 +5,7 @@ import {
   isOfficeDocument,
   officeDocumentTypes,
   wordMime,
-} from "../src/transports/teams/office-document";
+} from "../src/chat/attachments/office-document";
 
 test.each([
   ["teams-workbook.xlsx", excelMime, true],

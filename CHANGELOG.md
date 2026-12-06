@@ -4,6 +4,19 @@
 
 ### Feature flags
 
+- New flags: none.
+- Default changes: none.
+- Enabled by default: none.
+
+### Changes
+
+- OpenCode reads Word paragraphs and Excel cell values from attachments in
+  Slack, Teams and IRC.
+
+## 0.55.0
+
+### Feature flags
+
 - New flags: Slack `bots[].participants` and Teams `teams[].participants` enable restricted conversation sessions and access to eligible decision approvals. Both are off by default. Review-only issue intake is separately opt-in with `participants.issueIntake`.
 
 - `stargate_serve` Cloudflare hosting is opt-in via `broker-cloudflare`. Existing brokers continue to use local storage.

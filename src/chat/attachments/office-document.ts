@@ -1,7 +1,7 @@
 import { addAbortSignal } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { SaxesParser } from "saxes";
-import { fromBufferPromise } from "yauzl";
+import { type Entry, fromBufferPromise } from "yauzl";
 
 const manifestName = "[Content_Types].xml";
 
@@ -21,8 +21,12 @@ export const officeDocumentTypes: ReadonlyMap<string, string> = new Map([
 
 const maxEntries = 1024;
 const maxManifestBytes = 256 * 1024;
+const maxPartBytes = 8 * 1024 * 1024;
+const maxOfficeBytes = 24 * 1024 * 1024;
 
-function decodeManifest(bytes: Uint8Array) {
+export class OfficeDocumentLimit extends Error {}
+
+function decodeXml(bytes: Uint8Array) {
   const [first, second] = bytes;
 
   // Recognise a UTF-16 byte-order mark or an encoded opening angle bracket.
@@ -72,52 +76,104 @@ function documentPart(manifest: string, partType: string) {
   return part;
 }
 
-/** Check the package manifest and keep the original file bytes intact. */
-export async function isOfficeDocument(
+/** Inspect selected XML parts in memory without extracting files to disk. */
+export async function readOfficeDocument<T>(
   data: Uint8Array,
   partType: string,
   signal: AbortSignal,
+  read: (
+    part: string,
+    readXml: (name: string) => Promise<string>,
+  ) => T | Promise<T>,
 ) {
   const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-  const archive = await fromBufferPromise(bytes, { strictFileNames: true });
+
+  const archive = await fromBufferPromise(bytes, {
+    autoClose: false,
+    strictFileNames: true,
+  });
+
+  let remaining = maxOfficeBytes;
+
+  async function load(entry: Entry, limit: number) {
+    signal.throwIfAborted();
+
+    if (entry.uncompressedSize > limit || entry.uncompressedSize > remaining) {
+      throw new OfficeDocumentLimit(
+        "Office XML part exceeds the extraction limit",
+      );
+    }
+
+    remaining -= entry.uncompressedSize;
+    const stream = await archive.openReadStreamPromise(entry);
+    const content = await buffer(addAbortSignal(signal, stream));
+
+    if (Bun.hash.crc32(content) !== entry.crc32) {
+      throw new Error("Office XML part failed its integrity check");
+    }
+
+    return decodeXml(content);
+  }
 
   try {
     if (archive.entryCount < 3 || archive.entryCount > maxEntries) {
-      return false;
+      return;
     }
 
-    const names = new Set<string>();
-    let part: string | undefined;
+    const entries = new Map<string, Entry>();
 
     for await (const entry of archive.eachEntry()) {
       signal.throwIfAborted();
       const name = entry.fileName.toLowerCase();
 
       if (
-        names.has(name) ||
+        entries.has(name) ||
         entry.isEncrypted() ||
         name.includes("vbaproject")
       ) {
-        return false;
+        return;
       }
 
-      names.add(name);
-
-      if (entry.fileName === manifestName) {
-        if (entry.uncompressedSize > maxManifestBytes) {
-          return false;
-        }
-
-        const stream = await archive.openReadStreamPromise(entry);
-        const manifest = await buffer(addAbortSignal(signal, stream));
-        part = documentPart(decodeManifest(manifest), partType);
-      }
+      entries.set(name, entry);
     }
 
-    return Boolean(
-      part && names.has(part.toLowerCase()) && names.has("_rels/.rels"),
-    );
+    const manifest = entries.get(manifestName.toLowerCase());
+
+    if (!manifest || manifest.uncompressedSize > maxManifestBytes) {
+      return;
+    }
+
+    const part = documentPart(await load(manifest, maxManifestBytes), partType);
+
+    if (
+      !part ||
+      !entries.has(part.toLowerCase()) ||
+      !entries.has("_rels/.rels")
+    ) {
+      return;
+    }
+
+    return await read(part, (name) => {
+      const entry = entries.get(name.toLowerCase());
+
+      if (!entry) {
+        throw new Error("Office XML part is missing");
+      }
+
+      return load(entry, maxPartBytes);
+    });
   } finally {
     archive.close();
   }
+}
+
+/** Check the package manifest and keep the original file bytes intact. */
+export async function isOfficeDocument(
+  data: Uint8Array,
+  partType: string,
+  signal: AbortSignal,
+) {
+  return (
+    (await readOfficeDocument(data, partType, signal, () => true)) === true
+  );
 }

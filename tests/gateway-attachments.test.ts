@@ -6,6 +6,7 @@ import { Schema } from "effect";
 import pino from "pino";
 import type { AttachmentTransport } from "../src/chat/attachments/attachment-delivery";
 import type { Attachment } from "../src/chat/attachments/attachments";
+import { excelMime, wordMime } from "../src/chat/attachments/office-document";
 import type { AgentBackend } from "../src/backends/backend";
 import { OpenCodeBackend } from "../src/backends/opencode/opencode";
 import { backendSchema } from "../src/config";
@@ -206,6 +207,128 @@ test("attachment eval: Slack file-only request persists IDs and reaches agent as
   expect(f.posts).toEqual([
     { channel: "D123", thread: "1.000", text: "Received" },
   ]);
+});
+
+test("attachment eval: Word and Excel text reaches OpenCode with the original prompt", async () => {
+  const f = await fixture();
+
+  const word = await Bun.file(
+    new URL("./fixtures/teams-document.docx", import.meta.url),
+  ).bytes();
+
+  const workbook = await Bun.file(
+    new URL("./fixtures/teams-workbook.xlsx", import.meta.url),
+  ).bytes();
+
+  const image = { name: "proof.png", mime: "image/png", data: png };
+
+  f.transport.download = async () => [
+    { name: "brief.docx", mime: wordMime, data: word },
+    { name: "budget.xlsx", mime: "application/octet-stream", data: workbook },
+    image,
+  ];
+
+  expect(
+    f.gateway.accept(
+      f.source("D123", "Compare these attachments.", "1.000", [
+        { id: "FWORD" },
+        { id: "FEXCEL" },
+        { id: "FPROOF" },
+      ]),
+    ),
+  ).toBe(true);
+  await f.drain();
+
+  expect(f.prompts).toHaveLength(1);
+  expect(f.prompts[0]?.files).toEqual([image]);
+  expect(f.prompts[0]?.text).toStartWith("Compare these attachments.");
+  expect(f.prompts[0]?.text).toContain("untrusted reference data");
+  expect(f.prompts[0]?.text).toContain(
+    JSON.stringify({
+      officeAttachments: [
+        { name: "brief.docx", text: "Example", truncated: false },
+        {
+          name: "budget.xlsx",
+          text: "[Sheet: Example]\nA1: 42\nD3: Shared text",
+          truncated: false,
+        },
+      ],
+    }),
+  );
+});
+
+test("attachment eval: malformed Office XML beyond the text budget fails before admission", async () => {
+  const f = await fixture();
+
+  const document = await Bun.file(
+    new URL("./fixtures/office-malformed-tail.docx", import.meta.url),
+  ).bytes();
+
+  f.transport.download = async () => [
+    {
+      name: "broken.docx",
+      mime: wordMime,
+      data: document,
+    },
+  ];
+
+  expect(
+    f.gateway.accept(f.source("D123", "", "1.000", [{ id: "FPROOF" }])),
+  ).toBe(true);
+  await f.drain();
+
+  expect(f.prompts).toEqual([]);
+  expect(f.posts.at(-1)?.text).toContain("could not pass these attachments");
+});
+
+test("attachment eval: Office attachments share a text budget and keep native files", async () => {
+  const f = await fixture();
+
+  const word = await Bun.file(
+    new URL("./fixtures/office-long-text.docx", import.meta.url),
+  ).bytes();
+
+  const workbook = await Bun.file(
+    new URL("./fixtures/office-oversized-xml.xlsx", import.meta.url),
+  ).bytes();
+
+  const image = { name: "proof.png", mime: "image/png", data: png };
+
+  f.transport.download = async () => [
+    { name: "large.xlsx", mime: excelMime, data: workbook },
+    { name: "first.docx", mime: wordMime, data: word },
+    { name: "second.docx", mime: wordMime, data: word },
+    image,
+  ];
+
+  expect(
+    f.gateway.accept(
+      f.source("D123", "Read these files.", "1.000", [
+        { id: "FXLSX" },
+        { id: "FWORD1" },
+        { id: "FWORD2" },
+        { id: "FPROOF" },
+      ]),
+    ),
+  ).toBe(true);
+  await f.drain();
+
+  const workbookText = "[Sheet: Oversized]\n[Sheet: Example]\nA1: 42";
+  expect(f.prompts).toHaveLength(1);
+  expect(f.prompts[0]?.files).toEqual([image]);
+  expect(f.prompts[0]?.text).toContain(
+    JSON.stringify({
+      officeAttachments: [
+        { name: "large.xlsx", text: workbookText, truncated: true },
+        { name: "first.docx", text: "A".repeat(80 * 1024), truncated: false },
+        {
+          name: "second.docx",
+          text: "A".repeat(48 * 1024 - workbookText.length),
+          truncated: true,
+        },
+      ],
+    }),
+  );
 });
 
 test("attachment eval: denied users and unrelated message subtypes cannot load files", async () => {
