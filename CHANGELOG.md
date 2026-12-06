@@ -10,6 +10,9 @@
 
 ### Changes
 
+- The shared officer file tool can read issue attachments through a configured
+  tracker reader for Slack, Teams and IRC file replies.
+
 - OpenCode reads Word paragraphs and Excel cell values from attachments in
   Slack, Teams and IRC.
 
