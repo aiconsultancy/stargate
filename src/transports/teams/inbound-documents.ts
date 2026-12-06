@@ -16,7 +16,7 @@ import {
   isOfficeDocument,
   officeDocumentTypes,
   wordMime,
-} from "./office-document";
+} from "../../chat/attachments/office-document";
 import { readAttachmentResponse } from "./inbound-body";
 import type { TeamsActivity } from "./activity";
 

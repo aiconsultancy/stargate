@@ -15,6 +15,7 @@ import {
   checkAttachments,
   parseAttachments,
 } from "../chat/attachments/attachments";
+import { prepareOfficeAttachments } from "../chat/attachments/office-text";
 import {
   type AgentBackend,
   type PromptSourceContext,
@@ -2077,6 +2078,66 @@ export class Gateway {
     }
   }
 
+  private async turnAttachmentInput(input: {
+    job: Job;
+    config: GatewayConfig;
+    text: string;
+    ids: readonly string[];
+    heard: Awaited<ReturnType<typeof transcribeMedia>> | undefined;
+    transcriber: Transcriber | undefined;
+    signal: AbortSignal;
+  }) {
+    const { job, ids, config, heard, transcriber, signal } = input;
+    let { text } = input;
+    let inputFiles: Attachment[] = [];
+
+    // A spoken-mention gate already transcribed this message.
+    if (heard) {
+      if (heard.files.length > 0 && !this.backend.supportsAttachments) {
+        throw new AttachmentInputUnavailable();
+      }
+
+      inputFiles = heard.files;
+      text = [text, spokenMentionNote, ...heard.blocks]
+        .filter(Boolean)
+        .join("\n\n");
+    } else if (ids.length > 0) {
+      inputFiles = await this.downloadFileInput(
+        job,
+        ids,
+        Boolean(transcriber),
+        signal,
+      );
+
+      signal.throwIfAborted();
+
+      // Speech becomes prompt text before admission; the media is dropped.
+      if (transcriber && inputFiles.some((item) => isMedia(item))) {
+        const spoken = await transcribeMedia(
+          inputFiles,
+          transcriber,
+          config.transcription?.timeoutMs ?? 120_000,
+          signal,
+        );
+
+        inputFiles = spoken.files;
+        text = [
+          text,
+          ...(job.gate === "admitted" ? [spokenMentionNote] : []),
+          ...spoken.blocks,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+      }
+    }
+
+    if (config.backend.type === "opencode" && inputFiles.length > 0) {
+      return prepareOfficeAttachments(text, inputFiles, signal);
+    }
+
+    return { text, files: inputFiles };
+  }
+
   private resolveTurnFailure(input: {
     job: number;
     session: string | undefined;
@@ -2548,47 +2609,15 @@ export class Gateway {
 
           attachments = this.attachmentInput(job.id);
 
-          let inputFiles: Attachment[] = [];
-
-          // A spoken-mention gate already transcribed this message.
-          if (heard) {
-            if (heard.files.length > 0 && !this.backend.supportsAttachments) {
-              throw new AttachmentInputUnavailable();
-            }
-
-            inputFiles = heard.files;
-            text = [text, spokenMentionNote, ...heard.blocks]
-              .filter(Boolean)
-              .join("\n\n");
-          } else if (attachments.ids.length > 0) {
-            inputFiles = await this.downloadFileInput(
-              job,
-              attachments.ids,
-              Boolean(transcriber),
-              signal,
-            );
-
-            signal.throwIfAborted();
-
-            // Speech becomes prompt text before admission; the media is dropped.
-            if (transcriber && inputFiles.some((item) => isMedia(item))) {
-              const spoken = await transcribeMedia(
-                inputFiles,
-                transcriber,
-                config.transcription?.timeoutMs ?? 120_000,
-                signal,
-              );
-
-              inputFiles = spoken.files;
-              text = [
-                text,
-                ...(job.gate === "admitted" ? [spokenMentionNote] : []),
-                ...spoken.blocks,
-              ]
-                .filter(Boolean)
-                .join("\n\n");
-            }
-          }
+          const input = await this.turnAttachmentInput({
+            job,
+            config,
+            text,
+            ids: attachments.ids,
+            heard,
+            transcriber,
+            signal,
+          });
 
           this.store.started(job.id);
           admitted = true;
@@ -2598,7 +2627,7 @@ export class Gateway {
 
           const streamed = await this.backend.prompt(
             session,
-            text,
+            input.text,
             signal,
             live
               ? (text) => {
@@ -2617,7 +2646,7 @@ export class Gateway {
                   }
                 }
               : undefined,
-            inputFiles,
+            input.files,
             sourceContext,
             observeProgress
               ? (update) => {

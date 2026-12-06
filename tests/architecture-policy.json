@@ -1394,15 +1394,19 @@
       "files": [
         "src/attachment-delivery.ts",
         "src/attachments.ts",
-        "src/attachments/store.ts"
+        "src/attachments/store.ts",
+        "src/chat/attachments/office-document.ts",
+        "src/chat/attachments/office-text.ts"
       ],
       "public": [
         "src/attachment-delivery.ts",
         "src/attachments.ts",
-        "src/attachments/store.ts"
+        "src/attachments/store.ts",
+        "src/chat/attachments/office-document.ts",
+        "src/chat/attachments/office-text.ts"
       ],
       "contracts": ["src/attachments.ts"],
-      "neighbours": ["config", "gateway", "lib"]
+      "neighbours": ["config", "gateway", "lib", "shared"]
     },
     "meta-commands": {
       "layer": "slices",
@@ -2043,7 +2047,6 @@
         "src/transports/teams/activity.ts",
         "src/transports/teams/design-approval-card.ts",
         "src/transports/teams/design-reviews.ts",
-        "src/transports/teams/office-document.ts",
         "src/transports/teams/inbound-documents.ts",
         "src/transports/teams/inbound-body.ts",
         "src/transports/teams/inbound-images.ts",

@@ -28,16 +28,20 @@ Slack's generic download content type is accepted only for Slack-hosted
 snippets identified as text. Invalid UTF-8, binary control bytes and HTML
 download pages are refused.
 
-- OpenCode receives native inline file data with name and MIME type. Whether a
-  particular model can interpret a format remains a backend/model constraint.
+- OpenCode receives PDFs, images and text files as native inline attachments.
+  PDF and image interpretation require the corresponding model capabilities.
+  Across Slack, Teams and IRC, Stargate supplies readable text from Word paragraphs
+  and Excel cells to OpenCode, with the original filename and a truncation flag.
+  Excel uses stored cell values, including cached formula results.
 - Pi 1.5 supports PNG, JPEG, GIF and WebP on vision-capable models, and valid
   UTF-8 text, JSON, XML, YAML and JavaScript. It has no document input block:
   PDFs and other binary files are refused before submission, not renamed as text.
 - A custom backend must declare `supportsAttachments` and accept the optional
   sixth `prompt` argument. Otherwise a file-bearing request fails before admission.
 
-Files are untrusted input. Stargate does not execute them, unpack archives or treat
-their contents as instructions. The agent must apply the project's normal rules.
+Files are untrusted input. Stargate reads the required XML parts of macro-free
+Word and Excel documents in memory. It applies the same attachment limits and
+treats extracted content as reference data.
 
 Audio and video files are passed to the backend as files unless the bot sets
 `transcription`. With that setting they become transcript text and are not

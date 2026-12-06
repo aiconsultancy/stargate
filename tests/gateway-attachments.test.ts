@@ -6,6 +6,7 @@ import { Schema } from "effect";
 import pino from "pino";
 import type { AttachmentTransport } from "../src/chat/attachments/attachment-delivery";
 import type { Attachment } from "../src/chat/attachments/attachments";
+import { wordMime } from "../src/chat/attachments/office-document";
 import type { AgentBackend } from "../src/backends/backend";
 import { OpenCodeBackend } from "../src/backends/opencode/opencode";
 import { backendSchema } from "../src/config";
@@ -206,6 +207,74 @@ test("attachment eval: Slack file-only request persists IDs and reaches agent as
   expect(f.posts).toEqual([
     { channel: "D123", thread: "1.000", text: "Received" },
   ]);
+});
+
+test("attachment eval: Word and Excel text reaches OpenCode with the original prompt", async () => {
+  const f = await fixture();
+
+  const word = await Bun.file(
+    new URL("./fixtures/teams-document.docx", import.meta.url),
+  ).bytes();
+
+  const workbook = await Bun.file(
+    new URL("./fixtures/teams-workbook.xlsx", import.meta.url),
+  ).bytes();
+
+  const image = { name: "proof.png", mime: "image/png", data: png };
+
+  f.transport.download = async () => [
+    { name: "brief.docx", mime: wordMime, data: word },
+    { name: "budget.xlsx", mime: "application/octet-stream", data: workbook },
+    image,
+  ];
+
+  expect(
+    f.gateway.accept(
+      f.source("D123", "Compare these attachments.", "1.000", [
+        { id: "FWORD" },
+        { id: "FEXCEL" },
+        { id: "FPROOF" },
+      ]),
+    ),
+  ).toBe(true);
+  await f.drain();
+
+  expect(f.prompts).toHaveLength(1);
+  expect(f.prompts[0]?.files).toEqual([image]);
+  expect(f.prompts[0]?.text).toStartWith("Compare these attachments.");
+  expect(f.prompts[0]?.text).toContain("untrusted reference data");
+  expect(f.prompts[0]?.text).toContain(
+    JSON.stringify({
+      officeAttachments: [
+        { name: "brief.docx", text: "Example", truncated: false },
+        {
+          name: "budget.xlsx",
+          text: "[Sheet: Example]\nA1: 42",
+          truncated: false,
+        },
+      ],
+    }),
+  );
+});
+
+test("attachment eval: an invalid Office file is reported before agent admission", async () => {
+  const f = await fixture();
+
+  f.transport.download = async () => [
+    {
+      name: "broken.docx",
+      mime: wordMime,
+      data: new TextEncoder().encode("This is not a Word package."),
+    },
+  ];
+
+  expect(
+    f.gateway.accept(f.source("D123", "", "1.000", [{ id: "FPROOF" }])),
+  ).toBe(true);
+  await f.drain();
+
+  expect(f.prompts).toEqual([]);
+  expect(f.posts.at(-1)?.text).toContain("could not pass these attachments");
 });
 
 test("attachment eval: denied users and unrelated message subtypes cannot load files", async () => {

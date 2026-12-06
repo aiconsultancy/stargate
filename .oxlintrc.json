@@ -1173,7 +1173,7 @@
         "eslint/max-statements": [
           "error",
           {
-            "max": 198
+            "max": 187
           }
         ]
       }
@@ -1248,7 +1248,7 @@
         "eslint/complexity": [
           "error",
           {
-            "max": 150
+            "max": 145
           }
         ]
       }

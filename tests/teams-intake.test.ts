@@ -8,7 +8,7 @@ import { teamsSchema } from "../src/config";
 import { decodeSettings } from "../src/config/settings-errors";
 import { activitySchema } from "../src/transports/teams/activity";
 import { TeamsDocuments } from "../src/transports/teams/inbound-documents";
-import { wordMime } from "../src/transports/teams/office-document";
+import { wordMime } from "../src/chat/attachments/office-document";
 import { allowedActivity } from "../src/transports/teams/registration";
 import {
   activity,
