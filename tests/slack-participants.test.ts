@@ -1,6 +1,10 @@
-import { expect, test } from "bun:test";
-import { Schema } from "effect";
+import { expect, mock, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect, Schema } from "effect";
 import pino from "pino";
+import { openSlackParticipant } from "../src/app/chat-participants";
 import { openStore } from "../src/app/open-store";
 import { botSchema, configSchema } from "../src/config";
 import { Gateway } from "../src/gateway/gateway";
@@ -19,6 +23,76 @@ const participants = {
 };
 
 const decodeBot = Schema.decodeUnknownSync(botSchema);
+
+test("the participant gateway reads the maintenance hold without registering a crew relay", async () => {
+  const store = openStore(":memory:");
+  const dataDirectory = await mkdtemp(join(tmpdir(), "stargate-participant-"));
+  const attach = mock(() => {});
+  const checkedHold = Promise.withResolvers<void>();
+  const stop = new AbortController();
+
+  try {
+    const open = openSlackParticipant({
+      bot: decodeBot({ ...bot(), participants }),
+      identity,
+      store,
+      dataDirectory,
+      slack: { async post() {} },
+      botLog: pino({ enabled: false }),
+      createBackend: async () => ({
+        async createSession() {
+          return "session";
+        },
+        async prompt() {
+          return "reply";
+        },
+        async close() {},
+      }),
+      drain: {
+        held: () => {
+          checkedHold.resolve();
+
+          return true;
+        },
+        tick() {},
+        attach,
+      },
+    });
+
+    const check = Effect.gen(function* () {
+      const gateway = yield* open;
+
+      if (!gateway) {
+        throw new Error("Missing participant gateway");
+      }
+
+      yield* Effect.promise(async () => {
+        const work = gateway.work(stop.signal);
+
+        try {
+          await Promise.race([
+            checkedHold.promise,
+            Bun.sleep(2000).then(() => {
+              throw new Error(
+                "The participant worker did not check the maintenance hold",
+              );
+            }),
+          ]);
+        } finally {
+          stop.abort();
+          await work;
+        }
+      });
+    });
+
+    await Effect.runPromise(Effect.scoped(check));
+    expect(attach).not.toHaveBeenCalled();
+  } finally {
+    stop.abort();
+    store.close();
+    await rm(dataDirectory, { recursive: true, force: true });
+  }
+});
 
 test("participant permissions exclude operator accounts and engines", () => {
   const operator = bot();

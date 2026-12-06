@@ -135,6 +135,14 @@ describe("Teams shared conversations and quoted replies", () => {
       expect(
         await registration.accept({
           ...first,
+          id: "unknown-thread",
+          entities: [],
+          replyToId: "unseen-message",
+        }),
+      ).toBe(false);
+      expect(
+        await registration.accept({
+          ...first,
           id: "thread-feedback",
           entities: [],
           replyToId: first.id,

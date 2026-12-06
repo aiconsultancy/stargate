@@ -512,7 +512,7 @@ export type DrainHandler = {
 export type DrainControl = {
   held(): boolean;
   tick(): void;
-  attach(handler: DrainHandler): void;
+  attach?(handler: DrainHandler): void;
 };
 
 const terminal = (phase: MaintenanceDrain["phase"]) => !drainActivePhase(phase);

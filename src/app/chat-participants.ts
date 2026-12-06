@@ -5,7 +5,7 @@ import type { Logger } from "pino";
 import type { AgentBackend } from "../backends/backend";
 import type { createBackend } from "../backends/factory";
 import type { BotConfig, TeamsConfig } from "../config";
-import type { DrainRuntime } from "../automation/maintenance/maintenance-drain";
+import type { DrainControl } from "../automation/maintenance/maintenance-drain";
 import { Gateway, slackTransport } from "../gateway/gateway";
 import type { GatewayTransport, TransportDelivery } from "../gateway/ports";
 import type { Identity } from "../gateway/routing";
@@ -36,8 +36,10 @@ function restrictedGateway(input: {
   transport: GatewayTransport;
   log: Logger;
   issueIntake: boolean;
-  drain: DrainRuntime | undefined;
+  drain: DrainControl | undefined;
 }) {
+  const drain = input.drain;
+
   return new Gateway(
     input.settings,
     input.identity,
@@ -54,7 +56,13 @@ function restrictedGateway(input: {
     undefined,
     undefined,
     undefined,
-    input.drain,
+    // Participate in the admission hold without requiring a crew notice relay.
+    drain && {
+      held: () => drain.held(),
+      tick: () => {
+        drain.tick();
+      },
+    },
   );
 }
 
@@ -122,7 +130,7 @@ export function openTeamsGateways(input: {
     backend: AgentBackend,
     scope: string,
   ) => (session: string, signal: AbortSignal) => Promise<void>;
-  drain: DrainRuntime | undefined;
+  drain: DrainControl | undefined;
 }) {
   const { teams, store, log, dataDirectory } = input;
   const identity = { team: teams.tenantId, user: teams.botClientId };
@@ -157,7 +165,7 @@ export function openTeamsGateways(input: {
           identity,
           store,
           backend: opened.backend,
-          delivery: opened.registration.delivery,
+          delivery: participantDelivery(opened.registration.delivery),
           transport: opened.registration.transport,
           issueIntake: teams.participants?.issueIntake === true,
           log,
@@ -207,7 +215,7 @@ export function openSlackParticipant(input: {
   botLog: Logger;
   dataDirectory: string;
   createBackend: typeof createBackend;
-  drain: DrainRuntime | undefined;
+  drain: DrainControl | undefined;
 }) {
   const { bot, identity, store, slack, botLog } = input;
   const participant = participantRegistration(bot);

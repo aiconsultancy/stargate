@@ -324,8 +324,9 @@ Use the optional `teams[].participants` object for people who can ask questions,
 give feedback, and answer decisions they are named to approve. Use the same
 fields as [Slack participants](configuration.md#slack-participants), with the
 participants' Microsoft Entra object IDs and exact Teams channel or group chat
-IDs. They can mention the app or reply in a thread in an allowed conversation
-when Teams delivers the activity. Direct messages and attachments are excluded.
+IDs. They can mention the app or reply to a message the app has received in an
+allowed conversation when Teams delivers the activity. Direct messages and
+attachments are excluded.
 
 Participants use a dedicated OpenCode service and separate sessions. They
 cannot grant OpenCode tool permissions, direct work or use fleet controls.

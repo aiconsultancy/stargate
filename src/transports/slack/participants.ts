@@ -14,11 +14,12 @@ export function participantRegistration(
   }
 
   return {
-    ...operator,
     id: `${operator.id}:participants`,
-    participants: undefined,
+    ...(operator.displayName && { displayName: operator.displayName }),
     slack: {
-      ...operator.slack,
+      appId: operator.slack.appId,
+      appTokenEnv: operator.slack.appTokenEnv,
+      botTokenEnv: operator.slack.botTokenEnv,
       steerThreadFollowUps: false,
       inboundReactions: false,
     },
@@ -30,16 +31,12 @@ export function participantRegistration(
       mentionOnly: false,
     },
     backend: participantBackend(participants.backend, participants.issueIntake),
-    captainPost: undefined,
     configPanelEnabled: false,
     crewActivity: { detail: "off" },
-    cronjobs: undefined,
-    health: undefined,
-    pairing: undefined,
-    resumeSlackThreads: false,
-    slackReadReceipts: false,
     threadContext: true,
-    transcription: undefined,
+    waiting: operator.waiting,
+    concurrency: operator.concurrency,
+    turnTimeoutMs: operator.turnTimeoutMs,
   };
 }
 

@@ -46,13 +46,14 @@ import { TeamsPresence } from "./presence";
 import {
   type ActivityIdentity,
   TEAMS_MESSAGE_BYTE_BUDGET,
+  addressedParticipantActivity,
   allowedActivity,
   allowedHuman,
   chunkText,
   conversationAccess,
   extractText,
-  hasBotMention,
   hasHumanAuthority,
+  listedTeamsUser,
   quotedReplies,
 } from "./teams";
 import {
@@ -412,12 +413,7 @@ export class TeamsRegistration {
         reference.scope,
         reference.personal !== 0,
       ) &&
-      this.config.access.users.some(
-        (id) => id.toLowerCase() === user.toLowerCase(),
-      ) &&
-      !this.config.access.deniedUsers.some(
-        (id) => id.toLowerCase() === user.toLowerCase(),
-      ),
+      listedTeamsUser(this.config, user),
     );
   }
   private async send(conversation: string, text: string, replyToId?: string) {
@@ -517,8 +513,7 @@ export class TeamsRegistration {
     if (
       participant?.access.channels.includes(chat) &&
       !participant.access.deniedChannels.includes(chat) &&
-      participant.access.users.some((id) => id.toLowerCase() === user) &&
-      !participant.access.deniedUsers.some((id) => id.toLowerCase() === user)
+      listedTeamsUser(participant, user)
     ) {
       return true;
     }
@@ -606,10 +601,16 @@ export class TeamsRegistration {
     }
 
     if (!allowedActivity(this.config, activity)) {
-      return this.participant &&
-        activity.conversation.conversationType !== "personal" &&
-        (hasBotMention(activity) || activity.replyToId !== undefined)
-        ? this.participant.accept({ ...activity, attachments: [] })
+      const participant = this.participant;
+
+      return participant &&
+        addressedParticipantActivity(
+          activity,
+          this.store,
+          this.key,
+          participant.key,
+        )
+        ? participant.accept({ ...activity, attachments: [] })
         : false;
     }
 
