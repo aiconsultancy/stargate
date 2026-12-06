@@ -24,15 +24,19 @@ external files, redirects and inaccessible files fail closed. File failures are
 reported before agent admission instead of silently dropping attachments.
 
 Pasted Slack snippets, including long Markdown, are accepted as UTF-8 text.
-Slack's generic download content type is accepted only for Slack-hosted
-snippets identified as text. Invalid UTF-8, binary control bytes and HTML
-download pages are refused.
+Slack-hosted files with a generic binary download type retain the MIME type
+from their verified Slack metadata. The `force-download` type is accepted for
+text snippets. Invalid UTF-8, binary control bytes and HTML download pages are
+refused for snippets.
 
 - OpenCode receives PDFs, images and text files as native inline attachments.
   PDF and image interpretation require the corresponding model capabilities.
   Across Slack, Teams and IRC, Stargate supplies readable text from Word paragraphs
   and Excel cells to OpenCode, with the original filename and a truncation flag.
-  Excel uses stored cell values, including cached formula results.
+  Excel uses stored cell values, including cached formula results. The combined
+  Office text limit is 128 Ki characters per turn. Text already read is kept
+  when the reader reaches its limit of 8 MiB per XML part or 24 MiB of XML per
+  document after decompression.
 - Pi 1.5 supports PNG, JPEG, GIF and WebP on vision-capable models, and valid
   UTF-8 text, JSON, XML, YAML and JavaScript. It has no document input block:
   PDFs and other binary files are refused before submission, not renamed as text.
@@ -40,8 +44,8 @@ download pages are refused.
   sixth `prompt` argument. Otherwise a file-bearing request fails before admission.
 
 Files are untrusted input. Stargate reads the required XML parts of macro-free
-Word and Excel documents in memory. It applies the same attachment limits and
-treats extracted content as reference data.
+Word and Excel documents in memory and treats their contents as reference
+data. The agent applies the project's normal rules.
 
 Audio and video files are passed to the backend as files unless the bot sets
 `transcription`. With that setting they become transcript text and are not

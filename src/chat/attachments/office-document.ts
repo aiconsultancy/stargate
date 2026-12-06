@@ -24,6 +24,8 @@ const maxManifestBytes = 256 * 1024;
 const maxPartBytes = 8 * 1024 * 1024;
 const maxOfficeBytes = 24 * 1024 * 1024;
 
+export class OfficeDocumentLimit extends Error {}
+
 function decodeXml(bytes: Uint8Array) {
   const [first, second] = bytes;
 
@@ -97,7 +99,9 @@ export async function readOfficeDocument<T>(
     signal.throwIfAborted();
 
     if (entry.uncompressedSize > limit || entry.uncompressedSize > remaining) {
-      throw new Error("Office XML part exceeds the extraction limit");
+      throw new OfficeDocumentLimit(
+        "Office XML part exceeds the extraction limit",
+      );
     }
 
     remaining -= entry.uncompressedSize;
