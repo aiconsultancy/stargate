@@ -124,7 +124,7 @@ test("participant messages use their own queue, including replies in operator th
 
   const fromParticipant = {
     ...mention,
-    event: { ...mention.event, user: "U456" },
+    event: { ...mention.event, user: "U456", files: [{ id: "F123" }] },
   };
 
   const reply = (ts: string, thread: string) => ({
@@ -142,6 +142,12 @@ test("participant messages use their own queue, including replies in operator th
   try {
     expect(await admission.receive(operatorMention)).toBe(true);
     expect(await admission.receive(fromParticipant)).toBe(true);
+    expect(
+      await admission.receive({
+        ...fromParticipant,
+        event: { ...fromParticipant.event, ts: "7.000", text: "<@UBOT>" },
+      }),
+    ).toBe(false);
     expect(await admission.receive(reply("3.000", "1.000"))).toBe(true);
     expect(await admission.receive(reply("4.000", "2.000"))).toBe(true);
     expect(await admission.receive(reply("5.000", "0.000"))).toBe(false);
@@ -173,6 +179,10 @@ test("participant messages use their own queue, including replies in operator th
     const jobs = store.ready(limited.key, Number.MAX_SAFE_INTEGER, 10);
     expect(jobs.map((job) => job.user)).toEqual(["U456", "U456"]);
     expect(jobs.map((job) => job.thread)).toEqual(["2.000", "1.000"]);
+    expect(jobs[0]).toMatchObject({
+      input_files: null,
+      text: "How about a shorter form?",
+    });
   } finally {
     store.close();
   }

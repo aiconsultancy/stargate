@@ -9,6 +9,21 @@ type Reaction = NonNullable<ReturnType<typeof routeReaction>>;
 
 type Intake = ReturnType<Gateway["slackIntake"]>;
 
+function textOnly(body: unknown) {
+  if (
+    typeof body !== "object" ||
+    !body ||
+    !("event" in body) ||
+    typeof body.event !== "object" ||
+    !body.event ||
+    !("files" in body.event)
+  ) {
+    return body;
+  }
+
+  return { ...body, event: { ...body.event, files: undefined } };
+}
+
 export class SlackAdmission {
   private tail = Promise.resolve();
 
@@ -44,7 +59,8 @@ export class SlackAdmission {
     }
 
     const participants = this.participants;
-    const participant = participants?.route(body);
+    const text = participants && textOnly(body);
+    const participant = participants?.route(text);
 
     if (participants && participant) {
       const thread = conversationKey(
@@ -54,7 +70,7 @@ export class SlackAdmission {
       );
 
       return participants.accept(
-        body,
+        text,
         undefined,
         this.intake.store.follows(thread),
       );

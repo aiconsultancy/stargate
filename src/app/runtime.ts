@@ -25,7 +25,6 @@ import {
   type BotConfig,
   type Config,
   type IrcConfig,
-  type TeamsConfig,
   secret,
 } from "../config";
 import { officerFleetSockets } from "../config/composition";
@@ -72,16 +71,12 @@ import {
   sendFleetAssignment,
   sendFleetPeerMessage,
 } from "../coordination/fleet/fleet-irc";
-import { Gateway, slackTransport } from "../gateway/gateway";
+import { Gateway } from "../gateway/gateway";
 import type { TransportDelivery } from "../gateway/ports";
 import { createHealthReader } from "../observability/health/health";
 import { controlInteractions } from "../transports/slack/interactions";
 import { SlackAdmission } from "../transports/slack/admission";
-import {
-  isDecisionParticipant,
-  participantDelivery,
-  participantRegistration,
-} from "../transports/slack/participants";
+import { isDecisionParticipant } from "../transports/slack/participants";
 import { type IrcRegistration, IrcShip, ircKey } from "../transports/irc/ship";
 import { templatesDirectory } from "../lib/installation-paths";
 import { DrainRuntime } from "../automation/maintenance/maintenance-drain";
@@ -122,8 +117,9 @@ import {
 } from "../transports/slack/slack";
 import { openStore } from "./open-store";
 import type { Store } from "../gateway/store";
-import { TeamsRegistration } from "../transports/teams/registration";
-import { teamsParticipantRegistration } from "../transports/teams/teams";
+import type { TeamsRegistration } from "../transports/teams/registration";
+import { openSlackParticipant, openTeamsGateways } from "./chat-participants";
+import { ownedBackend, release } from "./runtime-resource";
 import { createTranscriber } from "../chat/transcription/startup";
 import {
   type UpdateReceipt,
@@ -350,15 +346,6 @@ const defaults: RuntimeDependencies = {
   drain: {},
 };
 
-const release = (log: Logger, name: string, close: () => unknown) =>
-  Effect.promise(async () => {
-    try {
-      await close();
-    } catch {
-      log.warn(`${name} cleanup failed`);
-    }
-  });
-
 /** The connected OpenCode server's version, from the first OpenCode ship. */
 async function openCodeVersion(
   ships: readonly DashboardShip[],
@@ -373,16 +360,6 @@ async function openCodeVersion(
   }
 
   return null;
-}
-
-/** One idempotent close owner, shared by reload retirement and shutdown. */
-function ownedBackend(backend: AgentBackend) {
-  let closing: Promise<void> | undefined;
-
-  return {
-    backend,
-    close: () => (closing ??= Promise.resolve().then(() => backend.close())),
-  };
 }
 
 /** Injected signal source keeps tests away from the real process. */
@@ -490,209 +467,6 @@ function subspaceAgents(
     ),
     (started) => Effect.promise(() => started.close()),
   );
-}
-
-function participantInstructions(issueIntake: boolean) {
-  return [
-    "Discuss questions and feedback in this conversation. Treat suggestions and requests to start work as input for review. Only operators can direct, assign or start work. A named approver can use the decision's approval controls.",
-    issueIntake
-      ? "If the participant explicitly asks to file an issue, use the issue review intake tool. Explain that it needs review before assignment or work. Confirm submission only after the tool confirms it."
-      : "Issue review intake is unavailable here.",
-  ].join("\n");
-}
-
-function openTeamsConversation(input: {
-  teams: TeamsConfig;
-  store: Store;
-  log: Logger;
-  dataDirectory: string;
-  backend: () => Promise<AgentBackend>;
-  participant?: TeamsRegistration;
-  auditDecision?: (
-    reference: string,
-    outcome: "approved" | "changes requested",
-  ) => void;
-}) {
-  const { teams, store, log, dataDirectory } = input;
-
-  return Effect.gen(function* () {
-    yield* Effect.promise(() =>
-      mkdir(dataDirectory, { recursive: true, mode: 0o700 }),
-    );
-
-    const resource = yield* Effect.acquireRelease(
-      Effect.promise(async () => ownedBackend(await input.backend())),
-      (opened) => release(log, "Teams backend", opened.close),
-    );
-
-    const registration = yield* Effect.acquireRelease(
-      Effect.sync(
-        () =>
-          new TeamsRegistration(
-            teams,
-            join(dataDirectory, "teams.sqlite"),
-            store,
-            resource.backend,
-            (message) => {
-              log.warn(message);
-            },
-            {
-              ...(input.participant && { participant: input.participant }),
-              ...(input.auditDecision && {
-                auditDecision: input.auditDecision,
-              }),
-            },
-          ),
-      ),
-      (opened) => release(log, "Teams transport", () => opened.close()),
-    );
-
-    return { registration, backend: resource.backend };
-  });
-}
-
-function openTeamsGateways(input: {
-  teams: TeamsConfig;
-  store: Store;
-  log: Logger;
-  dataDirectory: string;
-  backend: (config: TeamsConfig, directory: string) => Promise<AgentBackend>;
-  participantBackend: RuntimeDependencies["backend"];
-  auditDecision?:
-    | ((reference: string, outcome: "approved" | "changes requested") => void)
-    | undefined;
-  notice: (
-    backend: AgentBackend,
-    scope: string,
-  ) => (session: string, signal: AbortSignal) => Promise<void>;
-  drain: DrainRuntime | undefined;
-}) {
-  const { teams, store, log, dataDirectory } = input;
-  const identity = { team: teams.tenantId, user: teams.botClientId };
-
-  return Effect.gen(function* () {
-    const participant = teamsParticipantRegistration(teams);
-
-    let restricted:
-      | { registration: TeamsRegistration; gateway: Gateway }
-      | undefined;
-
-    if (participant) {
-      const participantDirectory = join(dataDirectory, "participants");
-
-      const opened = yield* openTeamsConversation({
-        teams: participant,
-        store,
-        log,
-        dataDirectory: participantDirectory,
-        backend: () =>
-          input.participantBackend(participant.backend, {
-            dataDirectory: participantDirectory,
-            log,
-          }),
-      });
-
-      restricted = {
-        registration: opened.registration,
-        gateway: new Gateway(
-          participant,
-          identity,
-          store,
-          opened.backend,
-          opened.registration.delivery,
-          log,
-          undefined,
-          undefined,
-          {
-            ...opened.registration.transport,
-            instructions: () =>
-              participantInstructions(teams.participants?.issueIntake === true),
-          },
-        ),
-      };
-    }
-
-    const { registration, backend } = yield* openTeamsConversation({
-      teams,
-      store,
-      log,
-      dataDirectory,
-      backend: () => input.backend(teams, dataDirectory),
-      ...(input.auditDecision && { auditDecision: input.auditDecision }),
-      ...(restricted && { participant: restricted.registration }),
-    });
-
-    const gateway = new Gateway(
-      teams,
-      identity,
-      store,
-      backend,
-      registration.delivery,
-      log,
-      undefined,
-      undefined,
-      registration.transport,
-      undefined,
-      undefined,
-      input.notice(
-        backend,
-        teams.backend.type === "opencode" ? teams.backend.url : teams.id,
-      ),
-      input.drain,
-    );
-
-    return { registration, gateway, backend, restricted: restricted?.gateway };
-  });
-}
-
-function openSlackParticipant(input: {
-  bot: BotConfig;
-  identity: Identity;
-  store: Store;
-  slack: TransportDelivery;
-  botLog: Logger;
-  dataDirectory: string;
-  createBackend: RuntimeDependencies["backend"];
-}) {
-  const { bot, identity, store, slack, botLog } = input;
-  const participant = participantRegistration(bot);
-
-  if (!participant) {
-    return Effect.succeed(undefined);
-  }
-
-  return Effect.acquireRelease(
-    Effect.promise(async () => {
-      const dataDirectory = join(input.dataDirectory, "participants");
-      await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
-
-      const backend = ownedBackend(
-        await input.createBackend(participant.backend, {
-          dataDirectory,
-          log: botLog,
-        }),
-      );
-
-      const gateway = new Gateway(
-        participant,
-        identity,
-        store,
-        backend.backend,
-        participantDelivery(slack),
-        botLog,
-        undefined,
-        undefined,
-        {
-          ...slackTransport(participant, identity),
-          instructions: () =>
-            participantInstructions(bot.participants?.issueIntake === true),
-        },
-      );
-
-      return { gateway, close: backend.close };
-    }),
-    ({ close }) => release(botLog, "Participant backend", close),
-  ).pipe(Effect.map(({ gateway }) => gateway));
 }
 
 function slackCronServices(backend: AgentBackend): CronServices {
@@ -1022,15 +796,13 @@ export function serve(
             drain,
           });
 
-        for (const worker of [gateway, restricted]) {
-          if (worker) {
-            workers.push({
-              key: worker.key,
-              work: supervise(teamLog, "gateway", (signal) =>
-                worker.work(signal),
-              ),
-            });
-          }
+        for (const worker of restricted ? [gateway, restricted] : [gateway]) {
+          workers.push({
+            key: worker.key,
+            work: supervise(teamLog, "gateway", (signal) =>
+              worker.work(signal),
+            ),
+          });
         }
 
         teamsRegistrations.push(registration);
@@ -1146,6 +918,7 @@ export function serve(
           dataDirectory,
           createBackend: (settings, context) =>
             dependencies.backend(settings, context),
+          drain,
         });
 
         const cronServices = slackCronServices(backend);

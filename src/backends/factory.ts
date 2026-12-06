@@ -32,6 +32,7 @@ export async function createBackend(
         context.activity && openCodeTurnObserver(context.activity),
         context.crewActivity && crewActivityStarter(context.crewActivity),
         context.log,
+        context.participant,
       );
     case "pi-durable":
       return PiDurableBackend.open(config, context);

@@ -430,6 +430,7 @@ export class OpenCodeBackend implements AgentBackend {
     private readonly observeTurn?: OpenCodeTurnObserver,
     crewActivity?: OpenCodeCrewActivity,
     private readonly log?: BackendContext["log"],
+    private readonly participant?: true,
   ) {
     const options = {
       baseUrl: config.url,
@@ -965,7 +966,7 @@ export class OpenCodeBackend implements AgentBackend {
 
   public async checkPromptAdmission(sessionId: string, signal: AbortSignal) {
     try {
-      if (this.config.enforcePermissions === true && !this.sessionID) {
+      if (this.participant) {
         const session = decodePinnedSession(
           await this.client.session.get({ sessionID: sessionId }, { signal }),
         );

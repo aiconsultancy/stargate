@@ -7,7 +7,12 @@ const directory = "/workspace/assigned";
 const agentID = "configured-agent";
 const permissions = [{ action: "*", resource: "*", effect: "deny" }];
 
-type Options = { pinned?: boolean; enforce?: boolean; agent?: boolean };
+type Options = {
+  pinned?: boolean;
+  enforce?: boolean;
+  agent?: boolean;
+  participant?: true;
+};
 
 function fixture(options: Options = {}) {
   const calls: string[] = [];
@@ -96,6 +101,10 @@ function fixture(options: Options = {}) {
         });
       }
 
+      if (url.pathname === "/api/session/ses_created/message") {
+        return Response.json({ data: [] });
+      }
+
       throw new Error("Unexpected request before agent readiness");
     },
   });
@@ -113,7 +122,14 @@ function fixture(options: Options = {}) {
     throw new Error("Wrong fixture backend");
   }
 
-  const backend = new OpenCodeBackend(config);
+  const backend = new OpenCodeBackend(
+    config,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    options.participant,
+  );
 
   return {
     backend,
@@ -185,8 +201,8 @@ test("pinned session reuse rechecks readiness after the native engine restarts",
   }
 });
 
-test("enforced unpinned sessions refuse to prompt with a broader stored policy", async () => {
-  const f = fixture();
+test("participant sessions refuse to prompt with a broader stored policy", async () => {
+  const f = fixture({ participant: true });
 
   try {
     const session = await f.create();
@@ -194,6 +210,18 @@ test("enforced unpinned sessions refuse to prompt with a broader stored policy",
       f.backend.checkPromptAdmission(session, new AbortController().signal),
     ).rejects.toThrow("Incompatible OpenCode session permissions");
     expect(f.calls.at(-1)).toBe("/api/session/ses_created");
+  } finally {
+    await f.close();
+  }
+});
+
+test("ordinary unpinned sessions keep their existing prompt admission", async () => {
+  const f = fixture();
+
+  try {
+    const session = await f.create();
+    await f.backend.checkPromptAdmission(session, new AbortController().signal);
+    expect(f.calls).not.toContain("/api/session/ses_created");
   } finally {
     await f.close();
   }
