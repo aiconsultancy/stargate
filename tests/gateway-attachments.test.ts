@@ -257,14 +257,18 @@ test("attachment eval: Word and Excel text reaches OpenCode with the original pr
   );
 });
 
-test("attachment eval: an invalid Office file is reported before agent admission", async () => {
+test("attachment eval: malformed Office XML beyond the text budget fails before admission", async () => {
   const f = await fixture();
+
+  const document = await Bun.file(
+    new URL("./fixtures/office-malformed-tail.docx", import.meta.url),
+  ).bytes();
 
   f.transport.download = async () => [
     {
       name: "broken.docx",
       mime: wordMime,
-      data: new TextEncoder().encode("This is not a Word package."),
+      data: document,
     },
   ];
 
@@ -309,17 +313,17 @@ test("attachment eval: Office attachments share a text budget and keep native fi
   ).toBe(true);
   await f.drain();
 
-  const title = "[Sheet: Example]";
+  const workbookText = "[Sheet: Example]\nA1: 42";
   expect(f.prompts).toHaveLength(1);
   expect(f.prompts[0]?.files).toEqual([image]);
   expect(f.prompts[0]?.text).toContain(
     JSON.stringify({
       officeAttachments: [
-        { name: "large.xlsx", text: title, truncated: true },
+        { name: "large.xlsx", text: workbookText, truncated: true },
         { name: "first.docx", text: "A".repeat(80 * 1024), truncated: false },
         {
           name: "second.docx",
-          text: "A".repeat(48 * 1024 - title.length),
+          text: "A".repeat(48 * 1024 - workbookText.length),
           truncated: true,
         },
       ],

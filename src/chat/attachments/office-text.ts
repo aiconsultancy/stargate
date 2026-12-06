@@ -117,6 +117,68 @@ function wordText(xml: string, add: (value: string) => void) {
   });
 }
 
+async function readSharedStrings(read: XmlReader, part: string | undefined) {
+  const strings: string[] = [];
+
+  if (!part) {
+    return { strings, truncated: false };
+  }
+
+  const xml = await read(part).catch((error: unknown) => {
+    if (!(error instanceof OfficeDocumentLimit)) {
+      throw error;
+    }
+
+    return null;
+  });
+
+  if (xml === null) {
+    return { strings, truncated: true };
+  }
+
+  let truncated = false;
+  let value = "";
+  let run = "";
+  parse(xml, {
+    open(tag) {
+      if (tag.local === "si") {
+        value = "";
+      }
+
+      if (tag.local === "t") {
+        run = "";
+      }
+    },
+    text(text, stack) {
+      if (
+        stack.at(-1)?.local === "t" &&
+        !stack.some(({ local }) => local === "rPh")
+      ) {
+        run += text;
+      }
+    },
+    close(tag) {
+      if (tag.local === "t") {
+        value += spreadsheetText(run);
+      }
+
+      if (tag.local !== "si") {
+        return;
+      }
+
+      if (strings.length === 100_000) {
+        truncated = true;
+
+        return;
+      }
+
+      strings.push(value);
+    },
+  });
+
+  return { strings, truncated };
+}
+
 async function workbookText(
   main: string,
   read: XmlReader,
@@ -147,7 +209,6 @@ async function workbookText(
     },
   });
   const worksheets = new Map<string, string>();
-  const strings: string[] = [];
   let sharedStringsPart: string | undefined;
   parse(await read(relations), {
     open(tag) {
@@ -176,46 +237,10 @@ async function workbookText(
     },
   });
 
-  if (sharedStringsPart) {
-    let value = "";
-    let run = "";
-    parse(await read(sharedStringsPart), {
-      open(tag) {
-        if (tag.local === "si") {
-          value = "";
-        }
-
-        if (tag.local === "t") {
-          run = "";
-        }
-      },
-      text(text, stack) {
-        if (
-          stack.at(-1)?.local === "t" &&
-          !stack.some(({ local }) => local === "rPh")
-        ) {
-          run += text;
-        }
-      },
-      close(tag) {
-        if (tag.local === "t") {
-          value += spreadsheetText(run);
-        }
-
-        if (tag.local !== "si") {
-          return;
-        }
-
-        if (strings.length === 100_000) {
-          throw new OfficeDocumentLimit(
-            "Workbook has too many shared strings.",
-          );
-        }
-
-        strings.push(value);
-      },
-    });
-  }
+  const { strings, truncated } = await readSharedStrings(
+    read,
+    sharedStringsPart,
+  );
 
   for (const sheet of sheets) {
     const part = worksheets.get(sheet.relationship);
@@ -316,9 +341,9 @@ async function workbookText(
       },
     });
   }
-}
 
-const projectionFilled = new Error("Office text projection is full");
+  return truncated;
+}
 
 async function officeAttachmentText(
   mime: string,
@@ -337,6 +362,10 @@ async function officeAttachmentText(
     let truncated = false;
 
     const add = (value: string) => {
+      if (truncated) {
+        return;
+      }
+
       const remaining = limit - text.length;
 
       if (value.length <= remaining) {
@@ -350,20 +379,18 @@ async function officeAttachmentText(
         : remaining;
 
       text += value.slice(0, end);
-      throw projectionFilled;
+      truncated = true;
     };
 
     try {
       if (mime === wordMime) {
         wordText(await read(part), add);
       } else {
-        await workbookText(part, read, add);
+        const workbookTruncated = await workbookText(part, read, add);
+        truncated ||= workbookTruncated;
       }
     } catch (error) {
-      if (
-        error !== projectionFilled &&
-        !(error instanceof OfficeDocumentLimit)
-      ) {
+      if (!(error instanceof OfficeDocumentLimit)) {
         throw error;
       }
 
