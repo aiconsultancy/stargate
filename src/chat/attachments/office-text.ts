@@ -117,6 +117,16 @@ function wordText(xml: string, add: (value: string) => void) {
   });
 }
 
+function readOptionalPart(read: XmlReader, part: string) {
+  return read(part).catch((error: unknown) => {
+    if (!(error instanceof OfficeDocumentLimit)) {
+      throw error;
+    }
+
+    return null;
+  });
+}
+
 async function readSharedStrings(read: XmlReader, part: string | undefined) {
   const strings: string[] = [];
 
@@ -124,13 +134,7 @@ async function readSharedStrings(read: XmlReader, part: string | undefined) {
     return { strings, truncated: false };
   }
 
-  const xml = await read(part).catch((error: unknown) => {
-    if (!(error instanceof OfficeDocumentLimit)) {
-      throw error;
-    }
-
-    return null;
-  });
+  const xml = await readOptionalPart(read, part);
 
   if (xml === null) {
     return { strings, truncated: true };
@@ -237,10 +241,8 @@ async function workbookText(
     },
   });
 
-  const { strings, truncated } = await readSharedStrings(
-    read,
-    sharedStringsPart,
-  );
+  const shared = await readSharedStrings(read, sharedStringsPart);
+  let truncated = shared.truncated;
 
   for (const sheet of sheets) {
     const part = worksheets.get(sheet.relationship);
@@ -251,6 +253,13 @@ async function workbookText(
 
     add(`[Sheet: ${sheet.name}]\n`);
 
+    const xml = await readOptionalPart(read, part);
+
+    if (xml === null) {
+      truncated = true;
+      continue;
+    }
+
     let cell:
       | { address: string; inline: boolean; shared: boolean; value: string }
       | undefined;
@@ -259,7 +268,7 @@ async function workbookText(
     let rowHasValue = false;
     let column = 0;
     let run = "";
-    parse(await read(part), {
+    parse(xml, {
       open(tag, parents) {
         if (tag.local === "row" && parents.at(-1)?.local === "sheetData") {
           row = Number(attribute(tag, "r")) || row + 1;
@@ -319,7 +328,7 @@ async function workbookText(
 
         if (tag.local === "c" && cell) {
           const value = cell.shared
-            ? strings[
+            ? shared.strings[
                 /^\d+$/u.test(cell.value.trim()) ? Number(cell.value) : -1
               ]
             : cell.inline

@@ -313,7 +313,7 @@ test("attachment eval: Office attachments share a text budget and keep native fi
   ).toBe(true);
   await f.drain();
 
-  const workbookText = "[Sheet: Example]\nA1: 42";
+  const workbookText = "[Sheet: Oversized]\n[Sheet: Example]\nA1: 42";
   expect(f.prompts).toHaveLength(1);
   expect(f.prompts[0]?.files).toEqual([image]);
   expect(f.prompts[0]?.text).toContain(
