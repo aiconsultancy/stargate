@@ -34,6 +34,7 @@ test("tracker attachments use the shared file publisher and verify the reader re
       `#!${process.execPath}
 const request = await Bun.stdin.json();
 if (request.issue !== "EX-1" || !request.mediaId) process.exit(1);
+if (request.chatUploadId?.endsWith("002")) process.exit(1);
 const reference = request.chatUploadId
   ? "UPL-" + Buffer.from(request.chatUploadId.replaceAll("-", ""), "hex").toString("base64url")
   : undefined;
@@ -50,6 +51,11 @@ console.log(JSON.stringify({
       { issue: "EX-1", mediaId: "00000000-0000-4000-8000-000000000002" },
       { issue: "../other", mediaId },
       { issue: "EX-1", mediaId, chatUploadId: mediaId },
+      {
+        issue: "EX-1",
+        mediaId,
+        chatUploadId: "00000000-0000-4000-8000-000000000002",
+      },
     ].map((args, id) =>
       JSON.stringify({
         jsonrpc: "2.0",
@@ -80,7 +86,7 @@ console.log(JSON.stringify({
 
     expect(child.status).toBe(0);
 
-    const [valid, damaged, invalid, shared] = child.stdout
+    const [valid, damaged, invalid, shared, unconfirmed] = child.stdout
       .trim()
       .split("\n")
       .map(
@@ -110,6 +116,8 @@ console.log(JSON.stringify({
       sizeBytes: data.length,
       reference: "UPL-AAAAAAAAQACAAAAAAAAAAQ",
     });
+    expect(unconfirmed?.isError).toBe(true);
+    expect(unconfirmed?.content[0]?.text).toContain("same upload ID");
     expect(readdirSync(exports)).toHaveLength(1);
   } finally {
     rmSync(root, { recursive: true, force: true });

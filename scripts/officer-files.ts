@@ -366,6 +366,12 @@ async function externalIssueFile(
     ]);
 
     if (code !== 0) {
+      if (uploadId) {
+        throw new Refused(
+          "Chat upload unconfirmed. Check the same upload ID before retrying.",
+        );
+      }
+
       throw new Refused("The tracker could not read this issue attachment.");
     }
 
