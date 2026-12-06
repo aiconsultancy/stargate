@@ -38,7 +38,7 @@ const reference = request.chatUploadId
   ? "UPL-" + Buffer.from(request.chatUploadId.replaceAll("-", ""), "hex").toString("base64url")
   : undefined;
 console.log(JSON.stringify({
-  fileName: "approved.png", sizeBytes: ${data.length},
+  fileName: reference ? "Approved – image.png" : "approved.png", sizeBytes: ${data.length},
   sha256: request.mediaId === ${JSON.stringify(mediaId)} ? ${JSON.stringify(sha256)} : "0".repeat(64),
   ...(reference ? { reference } : { dataBase64: ${JSON.stringify(data.toString("base64"))} }),
 }));`,
@@ -106,7 +106,7 @@ console.log(JSON.stringify({
     expect(damaged?.isError).toBe(true);
     expect(invalid?.isError).toBe(true);
     expect(JSON.parse(shared?.content[0]?.text ?? "{}")).toEqual({
-      fileName: "approved.png",
+      fileName: "Approved – image.png",
       sizeBytes: data.length,
       reference: "UPL-AAAAAAAAQACAAAAAAAAAAQ",
     });

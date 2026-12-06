@@ -425,7 +425,7 @@ async function shareExternalIssueFile(
   }
 
   return {
-    fileName: safeName(receipt.fileName),
+    fileName: receipt.fileName,
     sizeBytes: receipt.sizeBytes,
     reference: expected,
   };
