@@ -22,6 +22,8 @@ export type TurnProgress = {
   observedAt: number;
   disconnected?: boolean;
   backend?: "claude" | "codex" | "acp" | "antigravity";
+  /** Confirmed quota failure for this input. The time is the next retry. */
+  quotaRetry?: { at?: number };
 };
 
 export function turnProgressText(progress?: TurnProgress) {

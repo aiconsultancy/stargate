@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 
 type RoutingRegistration = {
   id: string;
-  backend: { type: string; sessionID?: string | undefined };
+  backend: {
+    type: string;
+    sessionID?: string | undefined;
+    quotaNoticeAfterMs?: number | undefined;
+  };
   slack: { appId: string; inboundReactions?: boolean | undefined };
   access: {
     users: readonly string[];
@@ -30,11 +34,12 @@ export type Identity = { team: string; user: string };
 export function backendFingerprint<
   T extends Pick<RoutingRegistration, "backend">,
 >(config: T) {
-  // A pin selects execution identity, not a new Slack/outbox namespace.
+  // A pin selects execution identity. Chat notices affect delivery only.
   const backend = { ...config.backend };
 
   if (backend.type === "opencode") {
     delete backend.sessionID;
+    delete backend.quotaNoticeAfterMs;
   }
 
   return createHash("sha256").update(JSON.stringify(backend)).digest("hex");

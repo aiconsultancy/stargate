@@ -106,6 +106,7 @@ import {
   TranscriptConflict,
 } from "./store";
 import { LiveReply } from "./streaming";
+import { startTurnFeedback } from "./quota-notice";
 import { ThreadContextUnavailable, withThreadContext } from "./thread-context";
 import {
   type Transcriber,
@@ -115,7 +116,7 @@ import {
   spokenMentionNote,
   transcribeMedia,
 } from "../chat/transcription/transcription";
-import { type TurnProgress, turnProgressText } from "../shared/turn-progress";
+import { turnProgressText } from "../shared/turn-progress";
 import type { UpdateReceipt } from "../automation/maintenance/update-notice";
 import { resolveWaiting } from "../config/waiting-overrides";
 import { botDisplayName, waitingPhrase } from "../shared/waiting";
@@ -2349,29 +2350,19 @@ export class Gateway {
         budget.controller.signal,
       ]);
 
-      // Ends before delivery, so a typing indicator never outlasts the turn.
-      const typing = new AbortController();
-
-      const observeProgress =
-        !job.deferDelivery &&
-        ((turnStatus === "notice" && config.backend.type === "opencode") ||
-          turnStatus === "live");
-
-      let progress: TurnProgress | undefined;
-
-      const working = job.deferDelivery
-        ? undefined
-        : this.slack
-            .working?.(
-              job.channel,
-              job.thread,
-              AbortSignal.any([typing.signal, signal]),
-              () => allowed(job),
-              turnStatus,
-              observeProgress ? () => progress : undefined,
-              request,
-            )
-            .catch(() => {});
+      const feedback = startTurnFeedback({
+        backend: config.backend,
+        transport: transport.name,
+        job,
+        signal,
+        delivery: this.slack,
+        allowed: () => allowed(job),
+        mode: turnStatus,
+        request,
+        saveProgress: (update) => {
+          this.store.saveTurnProgress(job.id, update);
+        },
+      });
 
       const live = job.deferDelivery
         ? undefined
@@ -2631,6 +2622,7 @@ export class Gateway {
             signal,
             live
               ? (text) => {
+                  feedback.stopNotice();
                   live.push(reply(text, false));
                 }
               : undefined,
@@ -2648,21 +2640,12 @@ export class Gateway {
               : undefined,
             input.files,
             sourceContext,
-            observeProgress
-              ? (update) => {
-                  // Backend completion can precede durable reply delivery.
-                  if (update.stage !== "completed") {
-                    progress = update;
-                  }
-
-                  if (turnStatus === "live") {
-                    this.store.saveTurnProgress(job.id, update);
-                  }
-                }
-              : undefined,
+            feedback.report,
             turnStatus === "live",
             activityRequestsFor(transport, job),
           );
+
+          feedback.stopNotice();
 
           if (turnStatus === "live") {
             this.store.saveTurnProgress(job.id, {
@@ -2747,6 +2730,8 @@ export class Gateway {
             user: job.user,
           });
         } catch (error) {
+          feedback.stopNotice();
+
           const result = this.resolveTurnFailure({
             job: job.id,
             session,
@@ -2769,6 +2754,7 @@ export class Gateway {
           failure = result.failure;
           // Category, provider status and backend only: never error text.
           const detail = providerFailure(failure);
+          const progress = feedback.read();
           this.log.warn(
             {
               job: job.id,
@@ -2785,7 +2771,7 @@ export class Gateway {
             "Agent request failed or timed out",
           );
           output = [
-            failure === "timeout" && observeProgress
+            failure === "timeout" && feedback.observes
               ? `${statusText(job, failure, transport)} ${turnProgressText(progress)}`
               : statusText(job, failure, transport),
           ];
@@ -2878,8 +2864,7 @@ export class Gateway {
 
         failure = this.store.failure(job.id);
       } finally {
-        typing.abort();
-        await working;
+        await feedback.close();
         await maintenance?.close();
         budget.close();
         this.cancellations.delete(job.id);
