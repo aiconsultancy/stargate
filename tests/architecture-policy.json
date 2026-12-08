@@ -1254,6 +1254,7 @@
         "src/cancellation.ts",
         "src/gateway.ts",
         "src/gateway/quota-notice.ts",
+        "src/gateway/permission-denials.ts",
         "src/gateway/captain-transcript-store.ts",
         "src/gateway/fleet-job-store.ts",
         "src/gateway/initiative-update-store.ts",

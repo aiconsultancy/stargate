@@ -1,7 +1,12 @@
 import type { BotConfig } from "../../config";
 import type { Gateway } from "../../gateway/gateway";
 import { botSender, isSlackHuman, peerLookupMs } from "../../gateway/peers";
-import { conversationKey, routeReaction } from "../../gateway/routing";
+import {
+  conversationKey,
+  deniedSlackRequest,
+  routeReaction,
+} from "../../gateway/routing";
+import { chatPermissionDenied } from "../../shared/registration";
 
 type Admission = (write: () => boolean) => boolean | Promise<boolean>;
 
@@ -166,6 +171,17 @@ export class SlackAdmission {
   ) {
     const { identity, slack } = this.intake;
 
+    const denied = bot.access.replyToDeniedRequests
+      ? deniedSlackRequest(body, bot, identity)
+      : undefined;
+
+    if (denied && !bot.participants?.users.includes(denied.user)) {
+      return this.replyDenied(
+        denied,
+        () => open() && this.intake.bot() === bot,
+      );
+    }
+
     if (bot.resumeSlackThreads && slack.threadContext) {
       const input = this.intake.route(body);
 
@@ -203,6 +219,44 @@ export class SlackAdmission {
     }
 
     return admit(() => this.intake.accept(body));
+  }
+
+  private async replyDenied(
+    request: NonNullable<ReturnType<typeof deniedSlackRequest>>,
+    open: () => boolean,
+  ) {
+    const { slack, lifetime, store, key } = this.intake;
+
+    if (!slack.userInfo) {
+      return false;
+    }
+
+    if (
+      store.permissionDenials.has(key, request.eventId) ||
+      store.permissionDenials.coolingDown(key, request.user)
+    ) {
+      return true;
+    }
+
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(1800)]);
+
+    try {
+      const info = await slack.userInfo(request.user, signal);
+
+      if (!isSlackHuman(info, request.user) || signal.aborted || !open()) {
+        return false;
+      }
+
+      if (store.permissionDenials.claim(key, request.eventId, request.user)) {
+        void slack
+          .post(request.channel, request.thread, chatPermissionDenied)
+          .catch(() => {});
+      }
+
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async receiveReaction(

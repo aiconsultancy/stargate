@@ -29,6 +29,9 @@ type RoutingRegistration = {
   slackReadReceipts?: boolean | undefined;
 };
 
+export const chatPermissionDenied =
+  "You don't have permission to make requests to this agent here.";
+
 export type Identity = { team: string; user: string };
 
 export function backendFingerprint<

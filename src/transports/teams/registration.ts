@@ -46,7 +46,7 @@ import { TeamsPresence } from "./presence";
 import {
   type ActivityIdentity,
   TEAMS_MESSAGE_BYTE_BUDGET,
-  addressedParticipantActivity,
+  acceptRestrictedTeamsRequest,
   allowedActivity,
   allowedHuman,
   chunkText,
@@ -601,17 +601,16 @@ export class TeamsRegistration {
     }
 
     if (!allowedActivity(this.config, activity)) {
-      const participant = this.participant;
-
-      return participant &&
-        addressedParticipantActivity(
-          activity,
-          this.store,
-          this.key,
-          participant.key,
-        )
-        ? participant.accept({ ...activity, attachments: [] })
-        : false;
+      return acceptRestrictedTeamsRequest({
+        activity,
+        config: this.config,
+        store: this.store,
+        key: this.key,
+        participant: this.participant,
+        connector: this.connector,
+        signal: this.abort.signal,
+        log: this.log,
+      });
     }
 
     const user = activity.from.aadObjectId?.toLowerCase() ?? "";

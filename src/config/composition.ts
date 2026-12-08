@@ -494,6 +494,7 @@ export const teamsSchema = settingsStruct({
   access: settingsStruct({
     allowInstalledConversations: Schema.optional(Schema.Boolean),
     allowUnmentionedConversations: Schema.optional(Schema.Boolean),
+    replyToDeniedRequests: Schema.optional(Schema.Boolean),
     users: Schema.mutable(Schema.Array(settingsUUID)).check(
       Schema.isMinLength(1),
     ),

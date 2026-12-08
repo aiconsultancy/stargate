@@ -166,6 +166,49 @@ test("posts a usage-limit notice while the original Slack prompt waits", async (
   ]);
 });
 
+test("Slack replies once to an explicitly addressed human denial without queueing", async () => {
+  const config = bot();
+  const f = fixture(config);
+  f.slack.userInfo = async (id) => ({
+    ok: true,
+    user: { id, is_bot: id === "UBOT2", deleted: false },
+  });
+
+  const denied = (
+    ts: string,
+    user = "U456",
+    text = "<@UBOT> Can you help?",
+  ) => {
+    const body = event(text, ts);
+
+    return { ...body, event: { ...body.event, user } };
+  };
+
+  expect(await f.gateway.receive(denied("1.000"))).toBe(false);
+  config.access.replyToDeniedRequests = true;
+  expect(await f.gateway.receive(denied("2.000"))).toBe(true);
+  expect(await f.gateway.receive(denied("2.000"))).toBe(true);
+  expect(await f.gateway.receive(denied("2.001"))).toBe(true);
+  expect(await f.gateway.receive(denied("3.000", "UBOT2"))).toBe(false);
+  expect(await f.gateway.receive(denied("4.000", "U456", "Lunch?"))).toBe(
+    false,
+  );
+  const outside = denied("4.001");
+  outside.event.channel = "COTHER";
+  expect(await f.gateway.receive(outside)).toBe(false);
+
+  config.access.deniedUsers.push("U456");
+  expect(await f.gateway.receive(denied("5.000"))).toBe(false);
+  config.access.deniedUsers.length = 0;
+  config.access.users.push("U456");
+  expect(await f.gateway.receive(denied("2.000"))).toBe(false);
+  expect(f.delivered).toEqual([
+    "You don't have permission to make requests to this agent here.",
+  ]);
+  expect(f.store.ready(f.gateway.key, Date.now(), 10)).toEqual([]);
+  expect(f.prompts).toEqual([]);
+});
+
 test("timeout before native submission cannot read a previous turn as the new reply", async () => {
   const config = bot();
   config.turnTimeoutMs = 100;
