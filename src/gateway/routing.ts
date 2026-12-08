@@ -130,16 +130,10 @@ export function routeReaction<T extends Parameters<typeof botKey>[0]>(
   };
 }
 
-/**
- * `peer` is a sender that Slack's directory proved to be a peer captain bot.
- * Without it, every bot message is rejected.
- */
-export function routeEvent<T extends Parameters<typeof botKey>[0]>(
+function messageEvent(
   raw: unknown,
-  config: T,
+  config: Parameters<typeof botKey>[0],
   identity: Identity,
-  peer?: PeerSender,
-  notifications?: NotificationReader,
 ) {
   const parsed = Schema.decodeUnknownResult(envelopeSchema)(raw);
 
@@ -162,7 +156,66 @@ export function routeEvent<T extends Parameters<typeof botKey>[0]>(
     return;
   }
 
-  const event = result.success;
+  return result.success;
+}
+
+/** Match only an explicit request in a channel the registration can use. */
+export function deniedSlackRequest(
+  raw: unknown,
+  config: Parameters<typeof botKey>[0],
+  identity: Identity,
+) {
+  const event = messageEvent(raw, config, identity);
+
+  if (
+    !event ||
+    event.hidden ||
+    event.bot_id ||
+    event.subtype ||
+    event.user === identity.user ||
+    !/^[UW][A-Z0-9]+$/.test(event.user) ||
+    event.user === "USLACKBOT" ||
+    isAllowedUser(config, event.user) ||
+    config.access.deniedUsers.includes("*") ||
+    config.access.deniedUsers.includes(event.user) ||
+    !isAllowedChannel(config, event.channel)
+  ) {
+    return;
+  }
+
+  const mention = `<@${identity.user}>`;
+
+  if (
+    (event.channel_type !== "im" && !event.text.includes(mention)) ||
+    !event.text.replaceAll(mention, "").trim()
+  ) {
+    return;
+  }
+
+  return {
+    user: event.user,
+    channel: event.channel,
+    thread: event.thread_ts ?? event.ts,
+    eventId: `${event.channel}:${event.ts}`,
+  };
+}
+
+/**
+ * `peer` is a sender that Slack's directory proved to be a peer captain bot.
+ * Without it, every bot message is rejected.
+ */
+export function routeEvent<T extends Parameters<typeof botKey>[0]>(
+  raw: unknown,
+  config: T,
+  identity: Identity,
+  peer?: PeerSender,
+  notifications?: NotificationReader,
+) {
+  const event = messageEvent(raw, config, identity);
+
+  if (!event) {
+    return;
+  }
 
   const captain =
     event.bot_id !== undefined &&

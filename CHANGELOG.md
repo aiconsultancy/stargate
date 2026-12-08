@@ -6,6 +6,8 @@
 
 - New flag: `backend.quotaNoticeAfterMs` enables OpenCode usage-limit notices
   for Slack and Teams. The default is off.
+- New flag: `access.replyToDeniedRequests` enables fixed permission replies
+  for Slack and Teams. The default is off.
 - Default changes: none.
 - Enabled by default: none.
 

@@ -2,10 +2,12 @@ import type { TeamsConfig } from "../../config";
 import { participantBackend } from "../../backends/opencode/config";
 import { fleetAuthority } from "../../coordination/fleet/fleet-policy";
 import type { Store } from "../../gateway/store";
+import { chatPermissionDenied } from "../../shared/registration";
 import { Result, Schema } from "effect";
 
 // Adapted from CFP Starfleet Teams 0.4.0; transport logic is independent of Claude Code.
 import type { TeamsActivity } from "./activity";
+import type { ConnectorClient } from "./connector";
 
 type MessageEntity = NonNullable<TeamsActivity["entities"]>[number];
 
@@ -43,7 +45,7 @@ export function teamsParticipantRegistration(
   };
 }
 
-export function addressedParticipantActivity(
+function addressedParticipantActivity(
   activity: TeamsActivity,
   store: Store,
   operator: string,
@@ -475,19 +477,100 @@ export function listedTeamsUser(config: TeamsConfig, user: string) {
   );
 }
 
-export function allowedHuman(config: TeamsConfig, activity: ActivityIdentity) {
+function verifiedTeamsHuman(config: TeamsConfig, activity: ActivityIdentity) {
   const user = activity.from.aadObjectId?.toLowerCase();
 
   return user &&
-    hasHumanAuthority(config, user) &&
     activityTenantMatches(activity, config.tenantId) &&
     activity.recipient.id.toLowerCase() ===
       `28:${config.botClientId.toLowerCase()}` &&
     activity.from.id.toLowerCase() !== activity.recipient.id.toLowerCase() &&
-    activity.from.role !== "bot" &&
+    activity.from.role !== "bot"
+    ? user
+    : undefined;
+}
+
+export function allowedHuman(config: TeamsConfig, activity: ActivityIdentity) {
+  const user = verifiedTeamsHuman(config, activity);
+
+  return user &&
+    hasHumanAuthority(config, user) &&
     listedTeamsUser(config, user)
     ? user
     : undefined;
+}
+
+/** Match denied human requests without granting access to the conversation. */
+function deniedTeamsRequest(config: TeamsConfig, activity: TeamsActivity) {
+  const user = verifiedTeamsHuman(config, activity);
+  const channel = activity.channelData?.channel?.id ?? activity.conversation.id;
+  const personal = activity.conversation.conversationType === "personal";
+
+  return user &&
+    !allowedHuman(config, activity) &&
+    !config.access.deniedUsers.some((id) => id.toLowerCase() === user) &&
+    !config.participants?.users.some((id) => id.toLowerCase() === user) &&
+    (!config.fleetPolicy ||
+      fleetAuthority(config.fleetPolicy, user) !== "agent") &&
+    conversationAccess(config, channel, personal) &&
+    (personal || hasBotMention(activity)) &&
+    extractText(activity)
+    ? user
+    : undefined;
+}
+
+export async function acceptRestrictedTeamsRequest(input: {
+  activity: TeamsActivity;
+  config: TeamsConfig;
+  store: Store;
+  key: string;
+  participant:
+    | { key: string; accept: (activity: TeamsActivity) => Promise<boolean> }
+    | undefined;
+  connector: Pick<ConnectorClient, "sendToConversation">;
+  signal: AbortSignal;
+  log: (message: string) => void;
+}) {
+  const { activity, config, store, key, participant, connector, signal, log } =
+    input;
+
+  if (
+    participant &&
+    addressedParticipantActivity(activity, store, key, participant.key) &&
+    (await participant.accept({ ...activity, attachments: [] }))
+  ) {
+    return true;
+  }
+
+  const user = config.access.replyToDeniedRequests
+    ? deniedTeamsRequest(config, activity)
+    : undefined;
+
+  if (!user || signal.aborted) {
+    return false;
+  }
+
+  const conversation = activity.conversation.id;
+
+  if (
+    store.permissionDenials.claim(key, conversation + ":" + activity.id, user)
+  ) {
+    void connector
+      .sendToConversation(
+        activity.serviceUrl,
+        conversation,
+        { type: "message", text: chatPermissionDenied, replyToId: activity.id },
+        {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+          retryServerErrors: false,
+        },
+      )
+      .catch(() => {
+        log("Teams permission denial acknowledgement unavailable");
+      });
+  }
+
+  return true;
 }
 
 export function allowedActivity(config: TeamsConfig, activity: TeamsActivity) {

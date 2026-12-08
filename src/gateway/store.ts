@@ -1,3 +1,4 @@
+import { PermissionDenials } from "./permission-denials";
 import { InitiativeUpdateRecords } from "./initiative-update-store";
 import { MorningSummaryRecords } from "./morning-summary-store";
 import { Database } from "bun:sqlite";
@@ -79,6 +80,7 @@ export class JobTransitionRefused extends Error {
 }
 
 export class Store {
+  public readonly permissionDenials: PermissionDenials;
   public readonly backgroundCases: BackgroundCases;
   public readonly questions: QuestionRecords;
   public readonly slackDecisions: SlackDecisionRecords;
@@ -120,10 +122,12 @@ export class Store {
     this.irc = createIrcRecords(this.db);
     this.threadFollowUps = new ThreadFollowUpRecords(this.db, this, this.irc);
     this.ircAdmission = new IrcAdmission(this.db, this, this.irc);
+    this.permissionDenials = new PermissionDenials(this.db);
   }
 
   public enqueue(input: Incoming, fixedReply?: string): boolean {
     if (
+      this.permissionDenials.has(input.botKey, input.eventId) ||
       this.db
         .query(
           `SELECT 1 FROM ignored_events WHERE botKey=? AND eventId=?

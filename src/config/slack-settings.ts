@@ -101,6 +101,7 @@ export const slackAccessSchema = settingsStruct({
   deniedChannels: Schema.mutable(Schema.Array(channelRule)).pipe(
     settingsDefault([]),
   ),
+  replyToDeniedRequests: Schema.optional(Schema.Boolean),
   mentionOnly: Schema.Boolean.pipe(settingsDefault(false)),
   /** Admit verified peer captain bots (`*-captain`); other bots stay rejected. */
   peerCaptains: Schema.optional(Schema.Boolean),

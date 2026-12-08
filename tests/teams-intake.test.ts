@@ -20,6 +20,60 @@ import {
 } from "./teams-support";
 
 const secondBot = "aaaaaaaa-bbbb-4ccc-8ddd-555555555555";
+
+test("Teams replies once to a denied verified sender without admitting its input", async () => {
+  const release = Promise.withResolvers<void>();
+  const fixture = registrationFixture({ beforeSend: () => release.promise });
+  fixture.config.access.users = [HUMAN];
+
+  const denied = activity({
+    from: { id: "29:other", aadObjectId: OTHER_HUMAN },
+  });
+
+  try {
+    expect(await fixture.registration.accept(denied)).toBe(false);
+    fixture.config.access.replyToDeniedRequests = true;
+    expect(await fixture.registration.accept(denied)).toBe(true);
+    expect(await fixture.registration.accept(denied)).toBe(true);
+    expect(
+      await fixture.registration.accept({ ...denied, id: "another" }),
+    ).toBe(true);
+
+    expect(
+      await fixture.registration.accept({
+        ...denied,
+        id: "wrong-tenant",
+        channelData: { tenant: { id: secondBot } },
+      }),
+    ).toBe(false);
+    expect(
+      await fixture.registration.accept({
+        ...denied,
+        id: "bot",
+        from: { ...denied.from, role: "bot" },
+      }),
+    ).toBe(false);
+    fixture.config.access.deniedUsers.push(OTHER_HUMAN);
+    expect(
+      await fixture.registration.accept({ ...denied, id: "blocked" }),
+    ).toBe(false);
+
+    expect(fixture.sent.map((entry) => entry.activity)).toEqual([
+      {
+        type: "message",
+        text: "You don't have permission to make requests to this agent here.",
+        replyToId: denied.id,
+      },
+    ]);
+    expect(
+      fixture.store.ready(fixture.registration.key, Date.now(), 10),
+    ).toEqual([]);
+  } finally {
+    release.resolve();
+    await fixture.close();
+  }
+});
+
 const host = "example-my.sharepoint.com";
 const path = "/_layouts/15/download.aspx?token=+%2B'%22";
 const documentUrl = `https://${host}${path}`;

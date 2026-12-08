@@ -318,6 +318,15 @@ and is read when the turn starts. Image-only replies use normal attachment deliv
 when the turn ends or after ten minutes. Where informative updates are unavailable, Teams receives a typing
 activity while the turn runs.
 
+Set `teams[].access.replyToDeniedRequests: true` to answer a verified Teams
+sender who lacks access to request work. Stargate replies without a model call
+in a personal chat within the configured tenant or to an explicit mention in
+an allowed group conversation. It replies at most once per sender every 30
+seconds. Explicit user and channel denials remain silent. Configured
+participants and fleet agents continue to use their own access rules.
+After an access grant, the sender can start with a new message. This is
+off by default.
+
 ## Restricted participants
 
 Use the optional `teams[].participants` object for people who can ask questions,

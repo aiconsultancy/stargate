@@ -46,6 +46,12 @@ export function initializeStoreSchema(db: Database) {
     CREATE TABLE IF NOT EXISTS ignored_events (
       botKey TEXT NOT NULL, eventId TEXT NOT NULL, PRIMARY KEY(botKey, eventId)
     );
+    CREATE TABLE IF NOT EXISTS permission_denials (
+      botKey TEXT NOT NULL, eventId TEXT NOT NULL, user TEXT NOT NULL, at INTEGER NOT NULL,
+      PRIMARY KEY(botKey,eventId)
+    );
+    CREATE INDEX IF NOT EXISTS permission_denials_actor ON permission_denials(botKey,user,at);
+    CREATE INDEX IF NOT EXISTS permission_denials_at ON permission_denials(at);
     CREATE TABLE IF NOT EXISTS thread_followups (
       botKey TEXT NOT NULL, eventId TEXT NOT NULL, owner INTEGER NOT NULL,
       sessionID TEXT NOT NULL, inputID TEXT NOT NULL, nativeID TEXT NOT NULL,

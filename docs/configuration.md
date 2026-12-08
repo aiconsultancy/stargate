@@ -64,6 +64,15 @@ Set `bots[].access.mentionOnly` to require an explicit or configured mention
 on each Slack turn. By default, an allowed user can continue an active
 thread or send a direct message without another mention.
 
+Set `access.replyToDeniedRequests: true` to acknowledge a direct message or
+mention from a verified Slack user who lacks access to request work in an
+allowed conversation. Stargate sends a fixed permission reply in the thread
+without a model call, at most once per sender every 30 seconds. Explicit user
+and channel denials remain silent. Stargate checks the sender with Slack's
+user directory. Configured participants continue to use their own access
+rules. After an access grant, the sender can start with a new message.
+This is off by default.
+
 ### Slack participants
 
 Use the optional `bots[].participants` object to let named Slack users ask
