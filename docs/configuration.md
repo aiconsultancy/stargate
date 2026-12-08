@@ -295,6 +295,10 @@ directory; that file name is therefore refused as a `socketPath`. See
 
 ### OpenCode V2
 
+Set `backend.quotaNoticeAfterMs` on a Slack or Teams registration to send a
+fixed chat notice while OpenCode is waiting on a confirmed usage limit. See
+[OpenCode usage limits](waiting.md#opencode-usage-limits) for timing and defaults.
+
 Run and authenticate an OpenCode V2 server separately. Stargate uses
 `@opencode/client` and does not start or stop that server.
 Set `backend.url` and the server-side `backend.directory`. Optional `agent`

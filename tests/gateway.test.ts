@@ -120,6 +120,52 @@ test("persists once and resumes the same session on thread replies", async () =>
   expect(f.titles).toEqual(["helper (slack C123)"]);
 });
 
+test("posts a usage-limit notice while the original Slack prompt waits", async () => {
+  const config = bot();
+
+  if (config.backend.type !== "opencode") {
+    throw new Error("Expected an OpenCode registration");
+  }
+
+  config.backend.quotaNoticeAfterMs = 1000;
+  const f = fixture(config);
+  const notice = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let promptCount = 0;
+
+  f.slack.post = async (_channel, _thread, text) => {
+    f.delivered.push(text);
+    notice.resolve();
+  };
+
+  f.backend.prompt = async (...[, , , , , , , onProgress]) => {
+    promptCount++;
+    onProgress?.({ stage: "retry", observedAt: Date.now(), quotaRetry: {} });
+    await release.promise;
+
+    return "back online";
+  };
+
+  expect(f.gateway.accept(event())).toBe(true);
+  const working = f.gateway.process(f.next(), new AbortController().signal);
+
+  try {
+    await notice.promise;
+    expect(f.delivered).toEqual([
+      "My model has reached a usage limit. I'm waiting to retry.",
+    ]);
+  } finally {
+    release.resolve();
+    await working;
+  }
+
+  expect(promptCount).toBe(1);
+  expect(f.delivered).toEqual([
+    "My model has reached a usage limit. I'm waiting to retry.",
+    "back online",
+  ]);
+});
+
 test("timeout before native submission cannot read a previous turn as the new reply", async () => {
   const config = bot();
   config.turnTimeoutMs = 100;

@@ -1132,6 +1132,9 @@ export class OpenCodeBackend implements AgentBackend {
     const watch = onText ?? onProgress;
     const eventSignal = AbortSignal.any([signal, stop.signal]);
 
+    const watchRetry =
+      liveProgress || this.config.quotaNoticeAfterMs !== undefined;
+
     const consumeEvents = async () => {
       for await (const event of this.client.event.subscribe({
         types: [
@@ -1141,9 +1144,9 @@ export class OpenCodeBackend implements AgentBackend {
                 "session.inbox.enqueued",
                 "session.inbox.delivered",
                 "session.step.started",
+                ...(watchRetry ? (["session.retry.scheduled"] as const) : []),
                 ...(liveProgress
                   ? ([
-                      "session.retry.scheduled",
                       "form.created",
                       "form.replied",
                       "form.cancelled",
@@ -1266,10 +1269,17 @@ export class OpenCodeBackend implements AgentBackend {
           event.type !== "session.text.delta" &&
           event.type !== "session.text.ended"
         ) {
+          const quotaRetry =
+            event.type === "session.retry.scheduled" &&
+            generationFailureKind(event.data.error) === "quota"
+              ? { at: event.data.at }
+              : undefined;
+
           pendingProgress.set(assistantMessageID, {
             progress: {
               stage: assistantProgress[event.type],
               observedAt: Date.now(),
+              ...(quotaRetry && { quotaRetry }),
             },
             order: ++eventOrder,
           });
@@ -1383,7 +1393,7 @@ export class OpenCodeBackend implements AgentBackend {
             // Reattach progress observation, never replay the native prompt.
             await consumeEvents().catch(() => {});
 
-            if (liveProgress && !eventSignal.aborted && lastProgress) {
+            if (watchRetry && !eventSignal.aborted && lastProgress) {
               disconnected = true;
               onProgress?.({ ...lastProgress, disconnected: true });
             }

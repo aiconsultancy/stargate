@@ -28,6 +28,9 @@ export const opencodeBackendSchema = settingsStruct({
   ),
   agent: Schema.optional(Schema.String.check(Schema.isMinCodePoints(1))),
   enforcePermissions: Schema.optional(Schema.Boolean),
+  quotaNoticeAfterMs: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 3_600_000 })),
+  ),
   model: Schema.optional(
     settingsStruct({
       providerID: Schema.String.check(Schema.isMinCodePoints(1)),
@@ -51,6 +54,7 @@ export const participantBackendSchema = settingsStruct({
   headersEnv: opencodeBackendSchema.fields.headersEnv,
   agent: opencodeBackendSchema.fields.agent,
   model: opencodeBackendSchema.fields.model,
+  quotaNoticeAfterMs: opencodeBackendSchema.fields.quotaNoticeAfterMs,
 });
 
 export function participantBackend(

@@ -4,7 +4,8 @@
 
 ### Feature flags
 
-- New flags: none.
+- New flag: `backend.quotaNoticeAfterMs` enables OpenCode usage-limit notices
+  for Slack and Teams. The default is off.
 - Default changes: none.
 - Enabled by default: none.
 

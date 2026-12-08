@@ -437,6 +437,11 @@ export async function registrationFeatures(
         "OpenCode permission enforcement",
         backend.enforcePermissions === true,
       ),
+      flag(
+        "backend.quotaNoticeAfterMs",
+        "OpenCode chat usage limit notice",
+        kind !== "irc" && backend.quotaNoticeAfterMs !== undefined,
+      ),
     );
   } else if (backend.type === "pi-durable") {
     features.push(

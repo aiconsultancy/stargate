@@ -2227,7 +2227,7 @@ test("real Pi Durable harness persists sessions under Bun SQLite", async () => {
   }
 });
 
-test("live progress reports the exact waiting form and its closure, without retry payloads", async () => {
+test("live progress reports the exact quota retry and form without private payloads", async () => {
   const f = openCodeStreamFixture();
   const stop = new AbortController();
   const stages: TurnProgress[] = [];
@@ -2257,14 +2257,49 @@ test("live progress reports the exact waiting form and its closure, without retr
   try {
     await f.waiting;
     const sessionID = "session-current";
+    const retryAt = Date.now() + 120_000;
+
+    f.emit("session.retry.scheduled", {
+      sessionID,
+      assistantMessageID: "old-answer",
+      attempt: 1,
+      at: retryAt,
+      error: {
+        type: "APIError",
+        status: 429,
+        message: "private earlier retry",
+      },
+    });
     f.emit("session.retry.scheduled", {
       sessionID,
       assistantMessageID: "answer-current",
       attempt: 1,
-      at: 1,
-      error: { message: "private retry detail" },
+      at: retryAt,
+      error: {
+        type: "APIError",
+        status: 503,
+        message: "private transient error",
+      },
     });
     await wanted.get("retry")?.promise;
+    expect(
+      stages.filter((s) => s.stage === "retry").map((s) => s.quotaRetry),
+    ).toEqual([undefined]);
+
+    wanted.set("retry", Promise.withResolvers<void>());
+    f.emit("session.retry.scheduled", {
+      sessionID,
+      assistantMessageID: "answer-current",
+      attempt: 1,
+      at: retryAt,
+      error: { type: "APIError", status: 429, message: "private retry detail" },
+    });
+    await wanted.get("retry")?.promise;
+    expect(
+      stages.filter((s) => s.stage === "retry").at(-1)?.quotaRetry,
+    ).toEqual({
+      at: retryAt,
+    });
     f.emit("form.created", { form: f.currentForm });
     await wanted.get("waiting")?.promise;
     f.emit("form.replied", {

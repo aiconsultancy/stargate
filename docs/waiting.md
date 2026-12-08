@@ -30,6 +30,21 @@ tool output or claim that a particular check has completed.
   “Thinking” and “Working” progress labels. Specific labels are unchanged.
   See [Teams](teams.md#typing-and-progress).
 
+## OpenCode usage limits
+
+Set `backend.quotaNoticeAfterMs` on a Slack or Teams OpenCode registration
+to send one chat message when a confirmed usage limit keeps a request waiting.
+The delay starts when Stargate observes the quota retry. Set it to `30000` to
+wait 30 seconds. The accepted range is 1,000 to 3,600,000 milliseconds. Omit
+the field to disable the notice. This also works in Teams with live presence
+off. IRC registrations ignore this setting.
+
+Stargate checks that the OpenCode retry belongs to the current request and
+sends the message without a model call. The time in the message is the next
+scheduled retry in UTC. Stargate skips the notice if the retry time has
+already passed. OpenCode continues handling the existing request, so a reply
+can arrive while delivery of a usage-limit notice is in progress.
+
 ## Change delay through a captain
 
 An allowed human can also send `@your-captain /config waiting 3` or
