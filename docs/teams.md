@@ -57,7 +57,8 @@ On a dedicated conversation, set `access.allowUnmentionedConversations: true`
 to accept messages without a bot mention from the explicitly listed conversations.
 For channel messages, the channel ID in `channelData.channel.id` is the access
 scope even when the activity's conversation ID is different. Denied users and
-channels override the allow lists. Wildcards are not supported for Teams.
+channels override the allow lists. A `*` entry in `access.deniedChannels`
+blocks all conversations. Teams requires exact IDs for allow lists.
 Registration IDs and socket paths must be unique within the gateway.
 
 For a registration with `fleetPolicy.role: "rear_admiral"`, set

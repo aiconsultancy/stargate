@@ -75,7 +75,10 @@ import { Gateway } from "../gateway/gateway";
 import type { TransportDelivery } from "../gateway/ports";
 import { createHealthReader } from "../observability/health/health";
 import { controlInteractions } from "../transports/slack/interactions";
-import { SlackAdmission } from "../transports/slack/admission";
+import {
+  slackAdmissionHandler,
+  slackProjectChatIsReserved,
+} from "../transports/slack/admission";
 import { isDecisionParticipant } from "../transports/slack/participants";
 import { type IrcRegistration, IrcShip, ircKey } from "../transports/irc/ship";
 import { templatesDirectory } from "../lib/installation-paths";
@@ -1020,14 +1023,12 @@ export function serve(
           (body) => gateway.cancel(body),
           crewUI,
           (body, ack) => gateway.configInteraction(body, ack, () => open),
+          slackProjectChatIsReserved(store, bot, identity.team),
         );
 
         yield* Effect.promise(() =>
           slack.start(
-            new SlackAdmission(
-              gateway.slackIntake(),
-              participant?.slackIntake(),
-            ).handler(() => open),
+            slackAdmissionHandler(gateway, participant, () => open),
             botLog,
             interactions,
             () => open,

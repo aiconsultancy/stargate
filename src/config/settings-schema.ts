@@ -666,6 +666,53 @@ export const dispatchCaptainAccounts = (account: typeof Schema.String) =>
     account,
   ).pipe(settingsDefault({}));
 
+export function checkTeamsProjectOnly(
+  value: {
+    projectChatAccess?: unknown;
+    approvalUsers: readonly string[];
+    participants?: unknown;
+    designReviews?: unknown;
+    access: {
+      projectOnly?: boolean | undefined;
+      replyToDeniedRequests?: boolean | undefined;
+      users: readonly string[];
+    };
+  },
+  context: {
+    addIssue(issue: {
+      code: "custom";
+      path: PropertyKey[];
+      message: string;
+    }): void;
+  },
+) {
+  if (
+    value.access.projectOnly &&
+    (value.projectChatAccess === undefined ||
+      !value.access.replyToDeniedRequests ||
+      value.access.users.length > 0 ||
+      value.participants !== undefined ||
+      value.approvalUsers.length > 0 ||
+      value.designReviews !== undefined)
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: ["access", "projectOnly"],
+      message:
+        "Project-only Teams requires project chat access and denial replies, with no ordinary users, participants or approval routes",
+    });
+  }
+
+  if (!value.access.projectOnly && value.access.users.length === 0) {
+    context.addIssue({
+      code: "custom",
+      path: ["access", "users"],
+      message:
+        "Teams requires at least one ordinary user outside project-only mode",
+    });
+  }
+}
+
 export const teamsDesignReview = {
   schema: settingsStruct({
     fleetId: settingsUUID,
@@ -843,3 +890,67 @@ export const subspaceAgentsSchema = settingsStruct({
 });
 
 export type SubspaceAgentsConfig = typeof subspaceAgentsSchema.Type;
+
+export const projectChatAccess = settingsStruct({
+  baseUrl: Schema.String.check(
+    settingsRefine(
+      (value) => {
+        const url = URL.parse(value);
+
+        return (
+          url?.protocol === "https:" &&
+          !url.username &&
+          !url.password &&
+          !url.search &&
+          !url.hash
+        );
+      },
+      {
+        message:
+          "Use an HTTPS project chat API base URL without credentials or a query",
+      },
+    ),
+  ),
+  signingKeyPath: absolutePath,
+  tokenEnv: Schema.optional(envName),
+  managedIdentity: Schema.optional(
+    settingsStruct({
+      clientId: settingsUUID,
+      resource: Schema.String.check(Schema.isMinLength(1)).check(
+        Schema.isMaxLength(1024),
+      ),
+    }),
+  ),
+  headersEnv: settingsRecord(Schema.String, envName).pipe(settingsDefault({})),
+  routes: Schema.mutable(
+    Schema.Array(
+      settingsStruct({
+        conversation: Schema.String.check(Schema.isMinLength(1)).check(
+          Schema.isMaxLength(500),
+        ),
+        id: settingsUUID,
+        generation: settingsUUID,
+      }),
+    ),
+  ).check(Schema.isMinLength(1)),
+}).check(
+  settingsRefine(
+    (value) => {
+      const conversations = new Set(
+        value.routes.map((route) => route.conversation),
+      );
+
+      return (
+        Boolean(value.tokenEnv) !== Boolean(value.managedIdentity) &&
+        conversations.size === value.routes.length &&
+        Object.keys(value.headersEnv).every(
+          (key) => /^[a-z0-9!#$%&'*+.^_`|~-]+$/i.test(key) && /^x-/i.test(key),
+        )
+      );
+    },
+    {
+      message:
+        "Specify one credential source, custom X- headers and unique conversation routes",
+    },
+  ),
+);

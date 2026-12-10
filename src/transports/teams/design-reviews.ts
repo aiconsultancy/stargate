@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { Result, Schema } from "effect";
+import type { TeamsConfig } from "../../config";
 import { settingsUUID } from "../../config/settings-schema";
 import { checkServiceSocket } from "../../lib/unix-socket";
 import type { DesignCardInvoke, TeamsActivity } from "./activity";
@@ -90,6 +91,21 @@ type Options = {
     | ((reference: string, outcome: "approved" | "changes requested") => void)
     | undefined;
 };
+
+export function designReviews(
+  db: Database,
+  config: TeamsConfig,
+  audit: Options["auditDecision"],
+) {
+  return (
+    config.designReviews &&
+    new TeamsDesignReviews(db, {
+      ...config.designReviews,
+      tenant: config.tenantId,
+      auditDecision: audit,
+    })
+  );
+}
 
 type Send = SendDesignActivity;
 

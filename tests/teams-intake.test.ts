@@ -1,5 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Result, Schema } from "effect";
 import pino from "pino";
 import { maxAttachmentBytes } from "../src/chat/attachments/attachments";
@@ -8,8 +10,10 @@ import { teamsSchema } from "../src/config";
 import { decodeSettings } from "../src/config/settings-errors";
 import { activitySchema } from "../src/transports/teams/activity";
 import { TeamsDocuments } from "../src/transports/teams/inbound-documents";
+import { quotedReplies } from "../src/transports/teams/teams";
 import { wordMime } from "../src/chat/attachments/office-document";
 import { allowedActivity } from "../src/transports/teams/registration";
+import { chatPermissionDenied } from "../src/shared/registration";
 import {
   activity,
   APP_ID,
@@ -20,6 +24,345 @@ import {
 } from "./teams-support";
 
 const secondBot = "aaaaaaaa-bbbb-4ccc-8ddd-555555555555";
+
+test("project replies can use one verified Teams quote reference", () => {
+  const body = '<quoted messageId="12345"/>\nProject answer';
+
+  const entity = {
+    type: "quotedReply",
+    quotedReply: { messageId: "12345", validatedMessageReference: true },
+  };
+
+  expect(quotedReplies(body, [entity]).verifiedReference).toBe("12345");
+  expect(quotedReplies(body).verifiedReference).toBeUndefined();
+  expect(
+    quotedReplies(body, [entity, entity]).verifiedReference,
+  ).toBeUndefined();
+});
+
+test("an ordinary Teams registration leaves project-prefixed messages in ordinary chat", async () => {
+  const fixture = registrationFixture();
+
+  try {
+    expect(
+      await fixture.registration.accept(activity({ text: "/project status" })),
+    ).toBe(true);
+    expect(
+      fixture.store.ready(fixture.registration.key, Date.now(), 10),
+    ).toHaveLength(1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a Teams project chat refuses ordinary officer routing and survives route removal on replay", async () => {
+  const fixture = registrationFixture();
+
+  const direct = activity({
+    text: "project status",
+    timestamp: new Date().toISOString(),
+  });
+
+  fixture.config.projectChatAccess = {
+    baseUrl: "https://policy.example.test/project-chat",
+    signingKeyPath: "/missing-test-project-signing-key.pem",
+    tokenEnv: "TEST_UNUSED_PROJECT_CHAT_BEARER",
+    headersEnv: {},
+    routes: [
+      {
+        conversation: direct.conversation.id,
+        id: crypto.randomUUID(),
+        generation: crypto.randomUUID(),
+      },
+    ],
+  };
+
+  try {
+    await fixture.reopen();
+    expect(await fixture.registration.accept(direct)).toBe(true);
+    expect(await fixture.registration.accept(direct)).toBe(true);
+    expect(
+      await fixture.registration.accept({
+        ...direct,
+        id: "shared",
+        conversation: { ...direct.conversation, conversationType: "groupChat" },
+      }),
+    ).toBe(true);
+    expect(fixture.sent.map((entry) => entry.activity.text)).toEqual([
+      "Project chat is unavailable right now. Please try again.",
+    ]);
+    expect(
+      fixture.store.ready(fixture.registration.key, Date.now(), 10),
+    ).toEqual([]);
+
+    delete fixture.config.projectChatAccess;
+    await fixture.reopen();
+    expect(await fixture.registration.accept(direct)).toBe(true);
+    expect(
+      fixture.store.ready(fixture.registration.key, Date.now(), 10),
+    ).toEqual([]);
+    expect(
+      await fixture.registration.accept({
+        ...direct,
+        id: "fresh",
+        text: "Inspect the repository",
+      }),
+    ).toBe(true);
+    expect(
+      fixture.store.ready(fixture.registration.key, Date.now(), 10),
+    ).toEqual([]);
+    expect(
+      await fixture.registration.accept({
+        ...direct,
+        id: "fresh-other",
+        text: "Inspect the repository",
+        conversation: { ...direct.conversation, id: "personal-other" },
+      }),
+    ).toBe(true);
+    expect(
+      fixture.store.ready(fixture.registration.key, Date.now(), 10),
+    ).toHaveLength(1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("project-only Teams accepts four role-specific mentions without an ordinary sender list", async () => {
+  const fixture = registrationFixture({ fleet: true });
+  const { config } = fixture;
+  const mention = "<at>Project officer</at>";
+  const questionId = crypto.randomUUID();
+  const roles = ["contributor", "viewer", "expert", "no-access"] as const;
+
+  const users = roles.map((role) => ({
+    role,
+    actorId: crypto.randomUUID(),
+    conversation: `personal-${role}`,
+    id: crypto.randomUUID(),
+    generation: crypto.randomUUID(),
+  }));
+
+  const signingKeyPath = join(dirname(config.socketPath), "project-chat.pem");
+  const tokenEnv = "STARGATE_FIXTURE_TEAMS_POLICY_TOKEN";
+  const key = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+
+  const received = Schema.decodeUnknownSync(
+    Schema.Struct({
+      purpose: Schema.String,
+      action: Schema.String,
+      routeId: Schema.String,
+      actorId: Schema.String,
+      conversationId: Schema.String,
+    }),
+  );
+
+  const envelope = Schema.decodeUnknownSync(
+    Schema.Struct({ payload: Schema.String }),
+  );
+
+  const api = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (url: string | URL | Request, init?: RequestInit) => {
+        expect(String(url)).toStartWith(
+          "https://policy.example.test/project-chat/routes/",
+        );
+        const body = envelope(JSON.parse(String(init?.body)));
+
+        const operation = received(
+          JSON.parse(Buffer.from(body.payload, "base64").toString()),
+        );
+
+        const user = users.find(({ id }) => id === operation.routeId);
+        expect(operation.actorId).toBe(user?.actorId ?? "");
+        expect(user?.conversation).toBe(operation.conversationId);
+
+        const permitted =
+          user?.role !== "no-access" &&
+          (operation.action === "status" ||
+            (user?.role === "contributor" &&
+              operation.action === "issue-request") ||
+            (user?.role === "expert" && operation.action === "advice"));
+
+        if (!permitted) {
+          return new Response(null, { status: 403 });
+        }
+
+        if (operation.purpose === "admit") {
+          return Response.json({
+            outcome: "admitted",
+            admissionId: `admission-${user?.role}`,
+          });
+        }
+
+        if (operation.action === "issue-request") {
+          return Response.json({
+            outcome: "issue-recorded",
+            reference: "TEST-2",
+          });
+        }
+
+        return operation.action === "advice"
+          ? Response.json({ outcome: "answer-recorded" })
+          : Response.json({
+              outcome: "status",
+              status: { project: "Pilot", issues: [] },
+            });
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  );
+
+  const scenarios = [
+    {
+      role: "contributor",
+      input: "issue request\nFixture issue\nFixture summary",
+      reply: "Created TEST-2.",
+    },
+    {
+      role: "viewer",
+      input: "project status",
+      reply: "Pilot\n\nNo issues yet.",
+    },
+    {
+      role: "viewer",
+      input: "issue request\nFixture issue\nFixture summary",
+      reply: chatPermissionDenied,
+    },
+    {
+      role: "expert",
+      input: `advice ${questionId}\nUse the reviewed plan.`,
+      reply: "Your response is recorded.",
+    },
+    {
+      role: "expert",
+      input: "issue request\nFixture issue\nFixture summary",
+      reply: chatPermissionDenied,
+    },
+    { role: "no-access", input: "project status", reply: chatPermissionDenied },
+  ] as const;
+
+  try {
+    process.env[tokenEnv] = "fixture-token";
+    writeFileSync(
+      signingKeyPath,
+      key.privateKey.export({ type: "pkcs8", format: "pem" }),
+    );
+    config.projectChatAccess = {
+      baseUrl: "https://policy.example.test/project-chat",
+      signingKeyPath,
+      tokenEnv,
+      headersEnv: {},
+      routes: users.map(({ conversation, id, generation }) => ({
+        conversation,
+        id,
+        generation,
+      })),
+    };
+    config.access.users = [];
+    config.access.projectOnly = true;
+    config.access.replyToDeniedRequests = true;
+    config.access.allowInstalledConversations = true;
+    expect(decodeSettings(teamsSchema, config).access.projectOnly).toBe(true);
+    await fixture.reopen();
+
+    for (const [index, scenario] of scenarios.entries()) {
+      const user = users.find(({ role }) => role === scenario.role);
+
+      if (!user) {
+        throw new Error("Teams role fixture is missing a participant");
+      }
+
+      const request = activity({
+        id: `mention-${index}`,
+        from: { id: `29:${user.role}`, aadObjectId: user.actorId },
+        conversation: {
+          id: user.conversation,
+          conversationType: "personal",
+          tenantId: TENANT_ID,
+        },
+        timestamp: new Date().toISOString(),
+        text: `${mention} ${scenario.input}`,
+        entities: [
+          { type: "mention", text: mention, mentioned: { id: `28:${APP_ID}` } },
+        ],
+        ...(scenario.role === "expert" && { replyToId: "12345" }),
+      });
+
+      expect(await fixture.registration.accept(request)).toBe(true);
+      expect(fixture.sent.at(-1)?.activity.text).toBe(scenario.reply);
+    }
+
+    const before = api.mock.calls.length;
+    expect(
+      await fixture.registration.accept(
+        activity({
+          id: "shared-mention",
+          conversation: {
+            id: "installed-channel",
+            conversationType: "channel",
+            tenantId: TENANT_ID,
+          },
+          text: `${mention} /project status`,
+          entities: [
+            {
+              type: "mention",
+              text: mention,
+              mentioned: { id: `28:${APP_ID}` },
+            },
+          ],
+        }),
+      ),
+    ).toBe(true);
+    expect(fixture.sent.at(-1)?.activity.text).toBe(chatPermissionDenied);
+    expect(api.mock.calls.length).toBe(before);
+    config.access.deniedChannels = ["*"];
+    const sent = fixture.sent.length;
+    expect(
+      await fixture.registration.accept(
+        activity({
+          id: "blanket-deny",
+          timestamp: new Date().toISOString(),
+          conversation: {
+            id: "personal-contributor",
+            conversationType: "personal",
+            tenantId: TENANT_ID,
+          },
+          text: "project status",
+        }),
+      ),
+    ).toBe(true);
+    expect(fixture.sent.length).toBe(sent);
+    expect(api.mock.calls.length).toBe(before);
+    config.access.deniedChannels = [];
+    config.access.deniedUsers = ["*"];
+    expect(decodeSettings(teamsSchema, config).access.deniedUsers).toEqual([
+      "*",
+    ]);
+    expect(
+      await fixture.registration.accept(
+        activity({
+          id: "blanket-user-deny",
+          timestamp: new Date().toISOString(),
+          conversation: {
+            id: "personal-contributor",
+            conversationType: "personal",
+            tenantId: TENANT_ID,
+          },
+          text: "project status",
+        }),
+      ),
+    ).toBe(true);
+    expect(fixture.sent.length).toBe(sent);
+    expect(api.mock.calls.length).toBe(before);
+    expect(
+      fixture.store.ready(fixture.registration.key, Date.now(), 10),
+    ).toEqual([]);
+  } finally {
+    api.mockRestore();
+    delete process.env[tokenEnv];
+    await fixture.close();
+  }
+});
 
 test("Teams replies once to a denied verified sender without admitting its input", async () => {
   const release = Promise.withResolvers<void>();

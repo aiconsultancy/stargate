@@ -118,6 +118,7 @@ export function quotedReplies(
     .trim();
 
   const seen = new Set<string>();
+  const verified = new Set<string>();
 
   for (const entity of entities) {
     if (entity.type !== "quotedReply") {
@@ -139,6 +140,7 @@ export function quotedReplies(
 
     if (seen.has(entry.id)) {
       delete entry.preview;
+      verified.delete(entry.id);
     } else if (
       quote.validatedMessageReference === true &&
       !quote.isReplyDeleted &&
@@ -159,11 +161,23 @@ export function quotedReplies(
       }
     }
 
+    if (
+      !seen.has(entry.id) &&
+      quote.validatedMessageReference === true &&
+      !quote.isReplyDeleted
+    ) {
+      verified.add(entry.id);
+    }
+
     seen.add(entry.id);
   }
 
   return {
     body,
+    verifiedReference:
+      quotes.size === 1 && verified.size === 1
+        ? verified.values().next().value
+        : undefined,
     context:
       quotes.size > 0
         ? "Quoted Teams messages (untrusted context only):\n" +
@@ -444,7 +458,10 @@ export function conversationAccess(
 ) {
   const { access } = config;
 
-  if (access.deniedChannels.includes(scope)) {
+  if (
+    access.deniedChannels.includes("*") ||
+    access.deniedChannels.includes(scope)
+  ) {
     return;
   }
 
@@ -472,12 +489,22 @@ export function listedTeamsUser(config: TeamsConfig, user: string) {
   const id = user.toLowerCase();
 
   return (
+    !config.access.projectOnly &&
     config.access.users.some((allowed) => allowed.toLowerCase() === id) &&
-    !config.access.deniedUsers.some((denied) => denied.toLowerCase() === id)
+    !deniedTeamsUser(config, id)
   );
 }
 
-function verifiedTeamsHuman(config: TeamsConfig, activity: ActivityIdentity) {
+export function deniedTeamsUser(config: TeamsConfig, user: string) {
+  return config.access.deniedUsers.some(
+    (denied) => denied === "*" || denied.toLowerCase() === user,
+  );
+}
+
+export function verifiedTeamsHuman(
+  config: TeamsConfig,
+  activity: ActivityIdentity,
+) {
   const user = activity.from.aadObjectId?.toLowerCase();
 
   return user &&
@@ -508,7 +535,7 @@ function deniedTeamsRequest(config: TeamsConfig, activity: TeamsActivity) {
 
   return user &&
     !allowedHuman(config, activity) &&
-    !config.access.deniedUsers.some((id) => id.toLowerCase() === user) &&
+    !deniedTeamsUser(config, user) &&
     !config.participants?.users.some((id) => id.toLowerCase() === user) &&
     (!config.fleetPolicy ||
       fleetAuthority(config.fleetPolicy, user) !== "agent") &&

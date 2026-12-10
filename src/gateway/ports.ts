@@ -86,6 +86,11 @@ export interface TransportDelivery {
     /** Already classified content of `text`; the transport must not reparse. */
     content?: SlackContent,
   ): Promise<string> | Promise<void>;
+  postProjectQuestion?(
+    channel: string,
+    text: string,
+    signal: AbortSignal,
+  ): Promise<string>;
   /** False means the user removed the preview; post a replacement. */
   update?(
     channel: string,

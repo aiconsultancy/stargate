@@ -159,6 +159,41 @@ function messageEvent(
   return result.success;
 }
 
+export function projectChatSlackMessage(
+  raw: unknown,
+  config: Parameters<typeof botKey>[0],
+  identity: Identity,
+) {
+  const event = messageEvent(raw, config, identity);
+
+  if (!event) {
+    return;
+  }
+
+  const actor = event.user;
+
+  return {
+    channel: event.channel,
+    eventId: `${event.channel}:${event.ts}`,
+    sourceAt: Math.floor(Number(event.ts) * 1000),
+    thread: event.thread_ts ?? event.ts,
+    actor,
+    text: event.text.replaceAll(`<@${identity.user}>`, "").trim(),
+    replyTo: event.thread_ts,
+    allowed:
+      event.channel_type === "im" &&
+      !event.hidden &&
+      !event.bot_id &&
+      !event.subtype &&
+      /^[UW][A-Z0-9]+$/.test(actor) &&
+      actor !== identity.user &&
+      actor !== "USLACKBOT" &&
+      !config.access.deniedUsers.includes("*") &&
+      !config.access.deniedUsers.includes(actor) &&
+      isAllowedChannel(config, event.channel),
+  };
+}
+
 /** Match only an explicit request in a channel the registration can use. */
 export function deniedSlackRequest(
   raw: unknown,

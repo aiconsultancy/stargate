@@ -1,5 +1,10 @@
 import { SocketModeClient } from "@slack/socket-mode";
-import { LogLevel, WebClient, type WebClientOptions } from "@slack/web-api";
+import {
+  ErrorCode,
+  LogLevel,
+  WebClient,
+  type WebClientOptions,
+} from "@slack/web-api";
 import type { ViewsOpenArguments } from "@slack/web-api";
 import { Result, Schema } from "effect";
 import type { Logger } from "pino";
@@ -45,6 +50,23 @@ function slackError(error: unknown, code: string) {
     error.data !== null &&
     "error" in error.data &&
     error.data.error === code
+  );
+}
+
+export function isDefiniteSlackSendRefusal(error: unknown) {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error.code === ErrorCode.RateLimitedError ||
+      (error.code === ErrorCode.PlatformError &&
+        [
+          "not_authed",
+          "invalid_auth",
+          "channel_not_found",
+          "not_in_channel",
+          "restricted_action",
+        ].some((value) => slackError(error, value))))
   );
 }
 
@@ -271,13 +293,13 @@ export class SlackConnection implements TransportDelivery {
     channel: string,
     thread: string,
     text: string,
-    format: "markdown" | "plain",
     stopJob?: number,
     prepared?: SlackContent,
+    client = this.web,
   ) {
-    const content = prepared ?? slackContent(text, format);
+    const content = prepared ?? slackContent(text, "plain");
 
-    const result = await this.web.chat.postMessage({
+    const result = await client.chat.postMessage({
       channel,
       ...(thread && { thread_ts: thread }),
       ...content,
@@ -300,6 +322,23 @@ export class SlackConnection implements TransportDelivery {
 
   public readonly prepareReply = prepareSlackReply;
 
+  public async postProjectQuestion(
+    channel: string,
+    text: string,
+    signal: AbortSignal,
+  ) {
+    signal.throwIfAborted();
+
+    return this.send(
+      channel,
+      "",
+      text,
+      undefined,
+      undefined,
+      this.historyWeb(signal),
+    );
+  }
+
   public async post(
     channel: string,
     thread: string,
@@ -308,13 +347,13 @@ export class SlackConnection implements TransportDelivery {
     _unit?: { job: number; part: number },
     content?: SlackContent,
   ) {
-    return this.send(channel, thread, text, "plain", stopJob, content);
+    return this.send(channel, thread, text, stopJob, content);
   }
 
   public async announce(channel: string, text: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
 
-    return this.send(channel, "", text, "plain");
+    return this.send(channel, "", text);
   }
 
   public async notification(

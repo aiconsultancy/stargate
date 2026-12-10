@@ -302,6 +302,61 @@ directory; that file name is therefore refused as a `socketPath`. See
 
 ## Backend configuration
 
+### API-backed project chat
+
+Set `projectChatAccess` on a Slack or Teams registration to route selected
+one-to-one bot conversations through a project authorisation API. Configure one
+entry per direct conversation in `routes`, with `conversation`, the API's stable
+route `id`, and its current `generation`. The API assigns the project and resolves
+the roles for that route. Update the gateway generation after rotating a route.
+
+Set `baseUrl` to the HTTPS project chat API, including its resource prefix.
+Set `signingKeyPath` to a P-256 private key in PEM format readable by the
+gateway service identity. Keep it outside officer workspaces and agent sessions.
+Provide either a `tokenEnv` bearer reference or `managedIdentity` with `clientId`
+and `resource`. Optional `headersEnv` maps custom `X-` header names to environment
+variables. Use a signing key dedicated to project chat. Restart the gateway to
+apply route changes. Disabling a route on the API stops its project actions as
+soon as the next request is verified. Keep previously enrolled direct
+conversations reserved for project chat when retiring routes.
+
+For a Teams registration that serves only project chat, set `access.projectOnly`
+and `access.replyToDeniedRequests` to `true` and set `access.users` to `[]`.
+This mode requires project chat configuration and excludes ordinary officer,
+participant and approval routes. Requests for protected project operations stay
+in enrolled direct chats. Verified @mentions in unbound installed conversations
+receive the fixed refusal if installed conversations are enabled.
+
+In a configured direct chat, `project status` requests the API's status summary.
+In Teams, you can prefix project chat messages with `/project` to reserve them
+for this route. A gateway that has opted in keeps this prefix out of ordinary
+chat even after routes are retired. In Slack, send the text as a regular direct
+message.
+To submit an issue, send `issue request` on the first line, followed by a title,
+summary and optional description. Reply to a project question in its original
+conversation with `reply <question-id>` on the first line followed by your
+answer. Use `advice <question-id>` for a topic-specific advice request. Slack
+account pairing accepts `pair <code>` from the same direct conversation.
+
+Recipients can send `question <question-id>` as a regular message in their
+verified direct chat to retrieve an operator-authorised question. Stargate claims a single send
+and rechecks authorisation before posting. A trusted operator integration can
+also use `ProjectChatAccess` from `stargate/project-chat` to publish a question
+or reconcile an ambiguous send. For reconciliation, verify the original platform
+message's app author, direct conversation, message ID and embedded question ID.
+When a connector supplies a message ID, the gateway keeps it so another attempt
+can confirm delivery without posting again. If Stargate confirms no send took
+place, the operator can authorise a replacement with a new question ID.
+
+The gateway signs each typed operation, checks authorisation again before
+delivering protected results, and sends fixed text if the API refuses a request.
+A redelivered request checks the original admission for a recorded result after
+an interrupted write. If the gateway cannot confirm the outcome, check the
+project record before submitting a new request.
+These interactions use no model tokens or officer tools. Ordinary chat uses the
+registration's existing settings. Direct project routes accept only verified
+one-to-one messages.
+
 ### OpenCode V2
 
 Set `backend.quotaNoticeAfterMs` on a Slack or Teams registration to send a
