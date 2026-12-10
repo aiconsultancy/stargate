@@ -27,3 +27,7 @@ minimumReleaseAgeExcludes = [
   "effect",
   "@effect/*",
 ]
+
+[test]
+# Runs Tear's DST runner for exported `*.dst.test.ts` pins only.
+preload = ["@anomaly/tear/bun/preload"]

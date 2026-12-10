@@ -17,7 +17,8 @@
     ".git/**",
     ".opencode/**",
     "node_modules/**",
-    "tools/oxlint/**"
+    "tools/oxlint/**",
+    "tests/*.dst.test.ts"
   ],
   "rules": {
     "eslint/no-unused-vars": [

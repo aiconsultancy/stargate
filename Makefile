@@ -4,7 +4,7 @@ MISE ?= mise
 ARGS ?=
 
 TASKS := deps stargate init crew-init provision cua-install cua start \
-	config-check manifest service check test test-release-env eval \
+	config-check manifest service check test test-tear test-release-env eval \
 	typecheck lint oxlint format \
 	hooks-install hooks workflow-check
 
@@ -27,6 +27,7 @@ help:
 	  '  make check         Run typecheck, lint, and tests' \
 	  '  make eval          Run local conversation reliability evaluations' \
 	  '  make test | typecheck | lint | format' \
+	  '  make test-tear     Run Tear model tests on fixed seeds' \
 	  '  make oxlint         Run the anti-slop Oxlint rules (not in check yet)' \
 	  '  make test-release-env  Run tests as a self-update does (hidden TMPDIR)' \
 	  '  make hooks-install Install prek pre-commit hooks' \

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "runner": "bun",
+  "outDir": "tests",
+  "pins": [
+    {
+      "id": "gateway-ack-before-persist",
+      "kind": "bug",
+      "file": "tests/tear/gateway-delivery.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMBAAANAAAAAEKMgoE",
+      "test": "gateway-delivery",
+      "bug": true
+    }
+  ]
+}

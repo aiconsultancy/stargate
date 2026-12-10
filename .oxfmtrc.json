@@ -16,6 +16,7 @@
     ".agents/skills/**",
     ".agents/vendor/**",
     "tools/oxlint/**",
+    "tests/*.dst.test.ts",
     "templates/dashboard/index.html"
   ]
 }

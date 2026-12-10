@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Tear replay tokens are deterministic test inputs, not credentials"
+regexes = ['''tpbt1_[A-Za-z0-9_-]+''']

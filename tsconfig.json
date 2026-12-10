@@ -28,5 +28,6 @@
     "tests/**/*.ts",
     "perf/**/*.ts",
     "scripts/**/*.ts"
-  ]
+  ],
+  "exclude": ["node_modules", "tests/*.dst.test.ts"]
 }
