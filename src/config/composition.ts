@@ -40,6 +40,7 @@ import {
   agentDispatchConnections,
   checkAgentDispatchConnections,
   checkIncidentMonitoring,
+  checkTeamsProjectOnly,
   dispatchCaptainAccounts,
   dispatchPrimaryApi,
   dispatchSeconds,
@@ -47,6 +48,7 @@ import {
   envName,
   incidentMonitoringFields,
   officerModelSchema,
+  projectChatAccess,
   settingsCheck,
   settingsDefault,
   settingsPattern,
@@ -104,6 +106,7 @@ export const botSchema = settingsStruct({
   access: slackAccessSchema,
   backend: backendSchema,
   participants: Schema.optional(slackParticipants),
+  projectChatAccess: Schema.optional(projectChatAccess),
   /** Read-only health reporting; remote health uses a cached snapshot only. */
   health: Schema.optional(healthConfigSchema),
   /** Opt-in Slack configuration buttons; typed commands remain the default. */
@@ -470,6 +473,7 @@ const teamsParticipantChannel = teamsChannel.check(
 /** Bot Framework transport: exact sender IDs, no credential values in config. */
 export const teamsSchema = settingsStruct({
   designReviews: Schema.optional(teamsDesignReview.schema),
+  projectChatAccess: Schema.optional(projectChatAccess),
   followUpTimers: Schema.optional(Schema.Boolean),
   livePresence: Schema.optional(Schema.Boolean),
   incomingImages: Schema.optional(Schema.Boolean),
@@ -494,10 +498,9 @@ export const teamsSchema = settingsStruct({
   access: settingsStruct({
     allowInstalledConversations: Schema.optional(Schema.Boolean),
     allowUnmentionedConversations: Schema.optional(Schema.Boolean),
+    projectOnly: Schema.optional(Schema.Boolean),
     replyToDeniedRequests: Schema.optional(Schema.Boolean),
-    users: Schema.mutable(Schema.Array(settingsUUID)).check(
-      Schema.isMinLength(1),
-    ),
+    users: Schema.mutable(Schema.Array(settingsUUID)),
     channels: Schema.mutable(Schema.Array(teamsChannel)).pipe(
       settingsDefault([]),
     ),
@@ -545,6 +548,8 @@ export const teamsSchema = settingsStruct({
 }).check(
   settingsCheck((value, context) => {
     teamsDesignReview.check(value, context);
+
+    checkTeamsProjectOnly(value, context);
 
     const operatorUsers = new Set(
       value.access.users.map((user) => user.toLowerCase()),

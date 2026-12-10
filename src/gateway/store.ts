@@ -1,3 +1,4 @@
+import { ProjectChatReceipts } from "./project-chat";
 import { PermissionDenials } from "./permission-denials";
 import { InitiativeUpdateRecords } from "./initiative-update-store";
 import { MorningSummaryRecords } from "./morning-summary-store";
@@ -80,6 +81,7 @@ export class JobTransitionRefused extends Error {
 }
 
 export class Store {
+  public readonly projectChat: ProjectChatReceipts;
   public readonly permissionDenials: PermissionDenials;
   public readonly backgroundCases: BackgroundCases;
   public readonly questions: QuestionRecords;
@@ -122,6 +124,7 @@ export class Store {
     this.irc = createIrcRecords(this.db);
     this.threadFollowUps = new ThreadFollowUpRecords(this.db, this, this.irc);
     this.ircAdmission = new IrcAdmission(this.db, this, this.irc);
+    this.projectChat = new ProjectChatReceipts(this.db);
     this.permissionDenials = new PermissionDenials(this.db);
   }
 

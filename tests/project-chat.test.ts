@@ -1,0 +1,552 @@
+import { afterEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { generateKeyPairSync, verify } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Result, Schema } from "effect";
+import { openStore } from "../src/app/open-store";
+import {
+  ProjectChatAccess,
+  ProjectChatReceipts,
+  type ProjectChatMessage,
+} from "../src/gateway/project-chat";
+import { chatPermissionDenied } from "../src/shared/registration";
+
+const signing = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+
+const proofEnvelope = Schema.Struct({
+  payload: Schema.String,
+  signature: Schema.String,
+});
+
+const proof = Schema.Struct({
+  audience: Schema.String,
+  purpose: Schema.String,
+  action: Schema.String,
+  appId: Schema.String,
+  tenantId: Schema.String,
+  actorId: Schema.String,
+  conversationKind: Schema.String,
+  requestId: Schema.String,
+  conversationId: Schema.String,
+  admissionId: Schema.optional(Schema.String),
+  input: Schema.Unknown,
+});
+
+let fixtureRoot: string | undefined;
+const credentials = "STARGATE_FIXTURE_PROJECT_CHAT_TOKEN";
+
+afterEach(async () => {
+  delete process.env[credentials];
+
+  if (fixtureRoot) {
+    await rm(fixtureRoot, { recursive: true, force: true });
+    fixtureRoot = undefined;
+  }
+});
+
+async function fixture(request: (operation: typeof proof.Type) => Response) {
+  fixtureRoot = await mkdtemp(join(tmpdir(), "stargate-project-chat-test-"));
+  const signingKeyPath = join(fixtureRoot, "private.pem");
+  await writeFile(
+    signingKeyPath,
+    signing.privateKey.export({ type: "pkcs8", format: "pem" }),
+  );
+  process.env[credentials] = "test-only-token";
+
+  return new ProjectChatAccess(
+    {
+      baseUrl: "https://policy.example.test/project-chat",
+      signingKeyPath,
+      tokenEnv: credentials,
+      headersEnv: {},
+      routes: [
+        {
+          conversation: "test-direct",
+          id: crypto.randomUUID(),
+          generation: crypto.randomUUID(),
+        },
+      ],
+    },
+    async (url, init) => {
+      expect(new Headers(init?.headers).get("authorization")).toBe(
+        "Bearer test-only-token",
+      );
+
+      const body = Schema.decodeUnknownSync(proofEnvelope)(
+        JSON.parse(String(init?.body)),
+      );
+
+      const payload = Buffer.from(body.payload, "base64");
+      expect(
+        verify(
+          "sha256",
+          payload,
+          { key: signing.publicKey, dsaEncoding: "ieee-p1363" },
+          Buffer.from(body.signature, "base64"),
+        ),
+      ).toBe(true);
+
+      const operation = Schema.decodeUnknownResult(proof)(
+        JSON.parse(payload.toString("utf8")),
+      );
+
+      expect(Result.isSuccess(operation)).toBe(true);
+
+      if (Result.isFailure(operation)) {
+        throw new Error("Invalid project chat operation");
+      }
+
+      expect(String(url)).toEndWith(`/operations/${operation.success.purpose}`);
+
+      return request(operation.success);
+    },
+  );
+}
+
+const message: ProjectChatMessage = {
+  appId: "AAUTH",
+  tenantId: "TTENANT",
+  conversationId: "test-direct",
+  conversationKind: "im",
+  actorId: "UACTOR",
+  eventId: "test-direct:1234",
+  sourceAt: 1234,
+  text: "what's the project status?",
+};
+
+test("uses the same signed project status flow for a verified direct message from each transport", async () => {
+  const operations: (typeof proof.Type)[] = [];
+
+  const client = await fixture((operation) => {
+    operations.push(operation);
+
+    if (operation.purpose === "admit") {
+      return Response.json({
+        outcome: "admitted",
+        admissionId: "test-admission",
+      });
+    }
+
+    if (operation.purpose === "apply") {
+      return Response.json({ outcome: "status-ready" });
+    }
+
+    return Response.json({
+      outcome: "status",
+      status: { project: "Project", issues: [{ state: "To do", count: 2 }] },
+    });
+  });
+
+  for (const conversationKind of ["im", "personal"] as const) {
+    const response = await client.respond(
+      { ...message, conversationKind },
+      AbortSignal.timeout(1000),
+    );
+
+    expect(response).toContain("To do: 2");
+    expect(operations.splice(0)).toEqual([
+      expect.objectContaining({
+        purpose: "admit",
+        action: "status",
+        conversationKind,
+        input: null,
+      }),
+      expect.objectContaining({
+        purpose: "apply",
+        admissionId: "test-admission",
+      }),
+      expect.objectContaining({
+        purpose: "deliver",
+        admissionId: "test-admission",
+      }),
+    ]);
+  }
+});
+
+test("keeps orders typed and sends fixed text when the API denies access or changes before delivery", async () => {
+  const operations: (typeof proof.Type)[] = [];
+
+  const client = await fixture((operation) => {
+    operations.push(operation);
+
+    if (
+      operation.action === "issue-request" ||
+      operation.purpose === "deliver"
+    ) {
+      return new Response(null, { status: 403 });
+    }
+
+    return operation.purpose === "admit"
+      ? Response.json({ outcome: "admitted", admissionId: "test-admission" })
+      : Response.json({
+          outcome: "status",
+          status: { project: "Confidential", issues: [] },
+        });
+  });
+
+  expect(
+    await client.respond(
+      { ...message, text: "Please start work on this." },
+      AbortSignal.timeout(1000),
+    ),
+  ).toContain("You can ask for project status");
+  expect(operations).toEqual([]);
+  expect(
+    await client.respond(
+      { ...message, text: "issue request\nNew title\nNew summary" },
+      AbortSignal.timeout(1000),
+    ),
+  ).toBe(chatPermissionDenied);
+  expect(operations.splice(0)).toEqual([
+    expect.objectContaining({
+      action: "issue-request",
+      input: { title: "New title", summary: "New summary", description: "" },
+    }),
+  ]);
+  expect(await client.respond(message, AbortSignal.timeout(1000))).toBe(
+    chatPermissionDenied,
+  );
+  expect(operations.map((operation) => operation.purpose)).toEqual([
+    "admit",
+    "apply",
+    "deliver",
+  ]);
+});
+
+test("a failed transport send can reauthorise delivery without repeating a committed order", async () => {
+  const operations: string[] = [];
+  const request = { ...message, text: "issue request\nNew title\nNew summary" };
+  const store = openStore(":memory:");
+  const scope = "test-chat";
+  let canDeliver = true;
+
+  const client = await fixture((operation) => {
+    operations.push(operation.purpose);
+
+    if (operation.purpose === "admit") {
+      return Response.json({
+        outcome: "admitted",
+        admissionId: "admitted-order",
+      });
+    }
+
+    if (operation.purpose === "apply") {
+      return Response.json({ outcome: "issue-created" });
+    }
+
+    return canDeliver
+      ? Response.json({ outcome: "issue-recorded", reference: "TEST-1" })
+      : new Response(null, { status: 403 });
+  });
+
+  try {
+    expect(store.projectChat.remember(scope, request)).toBe(true);
+
+    const respond = () =>
+      client.respond(
+        request,
+        AbortSignal.timeout(1000),
+        store.projectChat.recovery(scope, request.eventId),
+      );
+
+    expect(await respond()).toBe("Created TEST-1.");
+    expect(
+      store.projectChat.recovery(scope, request.eventId).checkpoint,
+    ).toEqual({
+      admissionId: "admitted-order",
+      state: "applied",
+    });
+    expect(await respond()).toBe("Created TEST-1.");
+    canDeliver = false;
+    expect(await respond()).toBe(chatPermissionDenied);
+    expect(operations).toEqual([
+      "admit",
+      "apply",
+      "deliver",
+      "deliver",
+      "deliver",
+    ]);
+  } finally {
+    store.close();
+  }
+});
+
+test("an interrupted write keeps its durable admission and only reads the outcome on redelivery", async () => {
+  const scope = "test-chat";
+  const request = { ...message, text: "issue request\nNew title\nNew summary" };
+  const operations: string[] = [];
+  const store = openStore(":memory:");
+  let canReadOutcome = false;
+
+  try {
+    const client = await fixture((operation) => {
+      operations.push(operation.purpose);
+
+      if (operation.purpose === "admit") {
+        return Response.json({ outcome: "admitted", admissionId: "original" });
+      }
+
+      if (operation.purpose === "apply") {
+        expect(
+          store.projectChat.recovery(scope, request.eventId).checkpoint,
+        ).toEqual({
+          admissionId: "original",
+          state: "applying",
+        });
+        throw new Error("The write response was lost");
+      }
+
+      expect(operation.admissionId).toBe("original");
+
+      return canReadOutcome
+        ? Response.json({ outcome: "issue-recorded", reference: "TEST-2" })
+        : new Response(null, { status: 503 });
+    });
+
+    expect(store.projectChat.remember(scope, request)).toBe(true);
+
+    const respond = () =>
+      client.respond(
+        request,
+        AbortSignal.timeout(1000),
+        store.projectChat.recovery(scope, request.eventId),
+      );
+
+    expect(await respond()).toContain("could not confirm");
+    canReadOutcome = true;
+    expect(await respond()).toBe("Created TEST-2.");
+    expect(operations).toEqual(["admit", "apply", "deliver", "deliver"]);
+  } finally {
+    store.close();
+  }
+});
+
+test("expiry removes old admissions that never applied and preserves interrupted writes", () => {
+  const db = new Database(":memory:");
+  const receipts = new ProjectChatReceipts(db);
+
+  try {
+    receipts.remember("test-chat", { ...message, eventId: "unstarted" });
+    receipts.remember("test-chat", message);
+    expect(
+      receipts.recovery("test-chat", message.eventId).begin("original"),
+    ).toBe(true);
+    db.run("UPDATE project_chat_pending SET received=0");
+
+    expect(receipts.remember("test-chat", message)).toBe(true);
+    expect(receipts.recovery("test-chat", message.eventId).checkpoint).toEqual({
+      admissionId: "original",
+      state: "applying",
+    });
+    expect(db.query("SELECT eventId FROM project_chat_pending").all()).toEqual([
+      { eventId: message.eventId },
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("a verified project chat can retrieve an operator-approved question and record its message ID", async () => {
+  const questionId = crypto.randomUUID();
+  const operations: string[] = [];
+
+  const client = await fixture((operation) => {
+    operations.push(operation.purpose);
+
+    switch (operation.purpose) {
+      case "prepare-question":
+        return Response.json({
+          outcome: "question-prepared",
+          issuedId: questionId,
+        });
+      case "claim-question":
+        return Response.json({
+          outcome: "question-claimed",
+          text: "How should this release be tested?",
+          answerAction: "advice",
+        });
+      case "question-delivery":
+        return Response.json({ outcome: "question-deliverable" });
+      default:
+        expect(operation.input).toEqual({
+          questionId,
+          messageId: "native-post",
+        });
+
+        return Response.json({ outcome: "question-delivered" });
+    }
+  });
+
+  const delivered = await client.requestedQuestion(
+    { ...message, text: `/project question ${questionId}` },
+    AbortSignal.timeout(1000),
+    async (text) => {
+      expect(text).toContain(`advice ${questionId}`);
+
+      return "native-post";
+    },
+  );
+
+  expect(delivered).toBe(true);
+  expect(operations).toEqual([
+    "prepare-question",
+    "claim-question",
+    "question-delivery",
+    "record-question",
+  ]);
+});
+
+test("a failed question delivery gate or receipt does not post the same question twice", async () => {
+  const blocked = crypto.randomUUID();
+  const sent = crypto.randomUUID();
+  const store = openStore(":memory:");
+  let posts = 0;
+  let recordAttempts = 0;
+
+  try {
+    const client = await fixture((operation) => {
+      const input = Schema.decodeUnknownSync(
+        Schema.Struct({ questionId: Schema.String }),
+      )(operation.input);
+
+      switch (operation.purpose) {
+        case "prepare-question":
+          return Response.json({
+            outcome: "question-prepared",
+            issuedId: input.questionId,
+          });
+        case "claim-question":
+          return Response.json({
+            outcome: "question-claimed",
+            text: "Project question",
+            answerAction: "advice",
+          });
+        case "question-delivery":
+          return input.questionId === blocked
+            ? new Response(null, { status: 403 })
+            : Response.json({ outcome: "question-deliverable" });
+        default:
+          recordAttempts++;
+
+          return recordAttempts === 1
+            ? new Response(null, { status: 503 })
+            : Response.json({ outcome: "question-delivered" });
+      }
+    });
+
+    const target = { ...message, conversationKind: "personal" } as const;
+
+    const publish = (questionId: string) =>
+      client.publishQuestion({
+        questionId,
+        target,
+        signal: AbortSignal.timeout(1000),
+        recovery: store.projectChat.questionRecovery(
+          "test-chat",
+          target.conversationId,
+        ),
+        async send() {
+          posts++;
+
+          return "known-message";
+        },
+      });
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await publish(blocked)).toEqual({
+        id: blocked,
+        delivered: false,
+        notSent: true,
+      });
+    }
+
+    expect(posts).toBe(0);
+    expect(await publish(sent)).toEqual({ id: sent, delivered: false });
+    expect(await publish(sent)).toEqual({ id: sent, delivered: true });
+    expect(posts).toBe(1);
+    expect(recordAttempts).toBe(2);
+  } finally {
+    store.close();
+  }
+});
+
+test("an ambiguous Teams question send can be reconciled without posting twice", async () => {
+  const questionId = crypto.randomUUID();
+  let claimed = false;
+  let recorded: unknown;
+  let posts = 0;
+
+  const client = await fixture((operation) => {
+    if (operation.purpose === "prepare-question") {
+      return Response.json({
+        outcome: "question-prepared",
+        issuedId: questionId,
+      });
+    }
+
+    if (operation.purpose === "claim-question" && !claimed) {
+      claimed = true;
+
+      return Response.json({
+        outcome: "question-claimed",
+        text: "How should this release be tested?",
+        answerAction: "advice",
+      });
+    }
+
+    if (operation.purpose === "claim-question") {
+      return Response.json({ outcome: "question-delivery-uncertain" });
+    }
+
+    if (operation.purpose === "question-delivery") {
+      return Response.json({ outcome: "question-deliverable" });
+    }
+
+    recorded = operation.input;
+
+    return Response.json({ outcome: "question-delivered" });
+  });
+
+  const target = { ...message, conversationKind: "personal" } as const;
+  const signal = AbortSignal.timeout(1000);
+
+  const ask = () =>
+    client.publishQuestion({
+      target,
+      signal,
+      questionId,
+      async send(destination, text) {
+        expect(destination.conversationId).toBe(target.conversationId);
+        expect(text).toContain(questionId);
+        posts++;
+        throw new Error("Teams response lost after sending");
+      },
+    });
+
+  expect(await ask()).toEqual({ id: questionId, delivered: false });
+  expect(await ask()).toEqual({ id: questionId, delivered: false });
+  expect(posts).toBe(1);
+
+  const original = {
+    id: "original-teams-message",
+    appId: target.appId,
+    conversationId: target.conversationId,
+    text: `Original question ${questionId}`,
+  };
+
+  expect(
+    await client.recordQuestionDelivery(
+      target,
+      questionId,
+      { ...original, appId: "other-app" },
+      signal,
+    ),
+  ).toBe(false);
+  expect(recorded).toBeUndefined();
+  expect(
+    await client.recordQuestionDelivery(target, questionId, original, signal),
+  ).toBe(true);
+  expect(recorded).toEqual({ questionId, messageId: "original-teams-message" });
+});

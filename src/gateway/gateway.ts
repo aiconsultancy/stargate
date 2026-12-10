@@ -1019,12 +1019,16 @@ export class Gateway {
   public slackIntake() {
     const slack: Pick<
       TransportDelivery,
-      "threadContext" | "userInfo" | "reactionThread" | "post"
+      | "threadContext"
+      | "userInfo"
+      | "reactionThread"
+      | "post"
+      | "postProjectQuestion"
     > = this.slack;
 
     const store: Pick<
       Store,
-      "follows" | "slackReplyThread" | "permissionDenials"
+      "follows" | "slackReplyThread" | "permissionDenials" | "projectChat"
     > = this.store;
 
     return {

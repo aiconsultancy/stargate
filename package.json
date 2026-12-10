@@ -12,7 +12,8 @@
   },
   "type": "module",
   "exports": {
-    ".": "./plugins/opencode/crew/plugin.ts"
+    ".": "./plugins/opencode/crew/plugin.ts",
+    "./project-chat": "./src/gateway/project-chat.ts"
   },
   "scripts": {
     "start": "bun run src/main.ts",

@@ -378,3 +378,11 @@ export class DesignCardUpdates {
     }
   }
 }
+
+export function cardMessage(value: string) {
+  return {
+    statusCode: 200 as const,
+    type: "application/vnd.microsoft.activity.message" as const,
+    value,
+  };
+}

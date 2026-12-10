@@ -30,6 +30,37 @@ const pairingAction = Schema.Union([
 const decodeCommand = Schema.decodeUnknownResult(commandName);
 const decodePairing = Schema.decodeUnknownResult(pairingAction);
 
+const decodeChannel = Schema.decodeUnknownResult(
+  Schema.Struct({
+    channel_id: Schema.optional(Schema.String),
+    channel: Schema.optional(Schema.Struct({ id: Schema.String })),
+    container: Schema.optional(
+      Schema.Struct({ channel_id: Schema.optional(Schema.String) }),
+    ),
+  }),
+);
+
+function restrictedConversation(
+  body: unknown,
+  isReserved: ((channel: string) => boolean) | undefined,
+) {
+  if (!isReserved) {
+    return false;
+  }
+
+  const parsed = decodeChannel(body);
+
+  if (Result.isFailure(parsed)) {
+    return false;
+  }
+
+  return [
+    parsed.success.channel_id,
+    parsed.success.channel?.id,
+    parsed.success.container?.channel_id,
+  ].some((channel) => channel !== undefined && isReserved(channel));
+}
+
 function commandTarget(body: unknown) {
   const parsed = decodeCommand(body);
 
@@ -68,9 +99,19 @@ export function controlInteractions(
     body: unknown,
     ack: Parameters<SlackInteractions["interactive"]>[1],
   ) => Promise<boolean>,
+  isProjectChat?: (channel: string) => boolean,
 ): SlackInteractions {
   return {
     async command(body, ack) {
+      if (restrictedConversation(body, isProjectChat)) {
+        await ack({
+          response_type: "ephemeral",
+          text: "Use a project chat message for project requests here.",
+        });
+
+        return;
+      }
+
       const target = commandTarget(body);
 
       if (target === "pairing") {
@@ -87,7 +128,9 @@ export function controlInteractions(
       }
     },
     async interactive(body, ack) {
-      if (Result.isSuccess(decodePairing(body))) {
+      if (restrictedConversation(body, isProjectChat)) {
+        await ack();
+      } else if (Result.isSuccess(decodePairing(body))) {
         await pairing.interactive(body, ack);
       } else if (config && (await config(body, ack))) {
         return;

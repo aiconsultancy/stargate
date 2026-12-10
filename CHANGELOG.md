@@ -8,6 +8,10 @@
   for Slack and Teams. The default is off.
 - New flag: `access.replyToDeniedRequests` enables fixed permission replies
   for Slack and Teams. The default is off.
+- New flag: `projectChatAccess` uses an external API for typed project requests
+  in configured Slack and Teams direct conversations. The default is off.
+- New flag: Teams `access.projectOnly` uses project chat as the registration's
+  only authority for requests. The default is off.
 - Default changes: none.
 - Enabled by default: none.
 

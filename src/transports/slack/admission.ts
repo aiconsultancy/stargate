@@ -1,18 +1,50 @@
 import type { BotConfig } from "../../config";
+import {
+  ProjectChatAccess,
+  isExplicitProjectCommand,
+  projectQuestionNotSent,
+} from "../../gateway/project-chat";
 import type { Gateway } from "../../gateway/gateway";
 import { botSender, isSlackHuman, peerLookupMs } from "../../gateway/peers";
 import {
   conversationKey,
   deniedSlackRequest,
+  projectChatSlackMessage,
   routeReaction,
 } from "../../gateway/routing";
 import { chatPermissionDenied } from "../../shared/registration";
+import { isDefiniteSlackSendRefusal } from "./slack";
 
 type Admission = (write: () => boolean) => boolean | Promise<boolean>;
 
 type Reaction = NonNullable<ReturnType<typeof routeReaction>>;
 
 type Intake = ReturnType<Gateway["slackIntake"]>;
+
+export function slackAdmissionHandler(
+  gateway: Gateway,
+  participant: Gateway | undefined,
+  open: () => boolean,
+) {
+  return new SlackAdmission(
+    gateway.slackIntake(),
+    participant?.slackIntake(),
+  ).handler(open);
+}
+
+export function slackProjectChatIsReserved(
+  store: Intake["store"],
+  bot: BotConfig,
+  workspace: string,
+) {
+  const scope = slackProjectChatScope(bot.slack.appId, workspace);
+
+  return (channel: string) => store.projectChat.conversation(scope, channel);
+}
+
+function slackProjectChatScope(appId: string | undefined, workspace: string) {
+  return JSON.stringify(["slack", appId, workspace]);
+}
 
 function textOnly(body: unknown) {
   if (
@@ -31,11 +63,33 @@ function textOnly(body: unknown) {
 
 export class SlackAdmission {
   private tail = Promise.resolve();
+  private readonly projectChat: ProjectChatAccess | undefined;
+  private readonly projectChatScope: string;
 
   public constructor(
     private readonly intake: Intake,
     private readonly participants?: Intake,
-  ) {}
+  ) {
+    const config = intake.bot();
+    const settings = config?.projectChatAccess;
+    this.projectChat = settings && new ProjectChatAccess(settings);
+    this.projectChatScope = slackProjectChatScope(
+      config?.slack.appId,
+      intake.identity.team,
+    );
+
+    if (settings) {
+      intake.store.projectChat.namespaceReserved(this.projectChatScope, true);
+    }
+
+    for (const route of settings?.routes ?? []) {
+      intake.store.projectChat.conversation(
+        this.projectChatScope,
+        route.conversation,
+        true,
+      );
+    }
+  }
 
   public handler(open: () => boolean) {
     return async (body: unknown) => open() && this.receive(body, open);
@@ -63,6 +117,12 @@ export class SlackAdmission {
       return false;
     }
 
+    const projectChat = await this.receiveProjectChat(body, bot, open);
+
+    if (projectChat !== undefined) {
+      return projectChat;
+    }
+
     const participants = this.participants;
     const text = participants && textOnly(body);
     const participant = participants?.route(text);
@@ -85,6 +145,15 @@ export class SlackAdmission {
     const reaction = routeReaction(body, bot, this.intake.identity);
 
     if (reaction) {
+      if (
+        this.intake.store.projectChat.conversation(
+          this.projectChatScope,
+          reaction.channel,
+        )
+      ) {
+        return true;
+      }
+
       return this.ordered(current, (admit) =>
         this.receiveReaction(reaction, bot, current, admit),
       );
@@ -109,6 +178,140 @@ export class SlackAdmission {
           this.receiveMessage(body, bot, current, admit),
         )
       : this.receiveMessage(body, bot, open);
+  }
+
+  private async receiveProjectChat(
+    body: unknown,
+    bot: BotConfig,
+    open: () => boolean,
+  ) {
+    const { identity, slack, lifetime, store } = this.intake;
+    const message = projectChatSlackMessage(body, bot, identity);
+
+    if (!message) {
+      return;
+    }
+
+    const scope = this.projectChatScope;
+
+    if (!this.projectChat?.has(message.channel)) {
+      const reserved =
+        store.projectChat.conversation(scope, message.channel) ||
+        store.projectChat.event(scope, message.eventId);
+
+      return reserved ||
+        (isExplicitProjectCommand(message.text) &&
+          store.projectChat.namespaceReserved(scope))
+        ? true
+        : undefined;
+    }
+
+    store.projectChat.event(scope, message.eventId, true);
+
+    if (
+      !message.allowed ||
+      !message.text ||
+      store.projectChat.finished(scope, message.eventId)
+    ) {
+      return true;
+    }
+
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(2200)]);
+
+    if (!slack.userInfo) {
+      throw new Error("Project chat sender verification is unavailable");
+    }
+
+    if (
+      !isSlackHuman(await slack.userInfo(message.actor, signal), message.actor)
+    ) {
+      return true;
+    }
+
+    const request = {
+      appId: bot.slack.appId,
+      tenantId: identity.team,
+      conversationId: message.channel,
+      conversationKind: "im" as const,
+      actorId: message.actor,
+      eventId: message.eventId,
+      sourceAt: message.sourceAt,
+      text: message.text,
+      ...(message.replyTo && { replyTo: message.replyTo }),
+    };
+
+    if (!store.projectChat.remember(scope, request)) {
+      return true;
+    }
+
+    const question = await this.projectChat.requestedQuestion(
+      request,
+      signal,
+      async (text, sendSignal) => {
+        sendSignal.throwIfAborted();
+
+        if (
+          !open() ||
+          this.intake.bot() !== bot ||
+          !slack.postProjectQuestion
+        ) {
+          throw projectQuestionNotSent;
+        }
+
+        try {
+          return await slack.postProjectQuestion(
+            message.channel,
+            text,
+            sendSignal,
+          );
+        } catch (error) {
+          if (isDefiniteSlackSendRefusal(error)) {
+            throw projectQuestionNotSent;
+          }
+
+          throw error;
+        }
+      },
+      store.projectChat.questionRecovery(scope, message.channel),
+    );
+
+    if (question === true) {
+      store.projectChat.finish(scope, message.eventId);
+
+      return true;
+    }
+
+    const response =
+      question ??
+      (await this.projectChat.respond(
+        request,
+        signal,
+        store.projectChat.recovery(scope, message.eventId),
+      ));
+
+    if (
+      response === undefined ||
+      !open() ||
+      lifetime.aborted ||
+      this.intake.bot() !== bot ||
+      !store.projectChat.claimReply(scope, message.eventId)
+    ) {
+      throw new Error("Project chat reply delivery is pending");
+    }
+
+    try {
+      await slack.post(message.channel, message.thread, response);
+    } catch (error) {
+      if (isDefiniteSlackSendRefusal(error)) {
+        store.projectChat.releaseReply(scope, message.eventId);
+      }
+
+      throw new Error("Project chat reply delivery was not confirmed");
+    }
+
+    store.projectChat.finish(scope, message.eventId);
+
+    return true;
   }
 
   /** Start lookups on arrival; only the durable writes wait their turn. */

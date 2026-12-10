@@ -1,4 +1,4 @@
-import { designCardFeedback } from "./design-approval-card";
+import { cardMessage, designCardFeedback } from "./design-approval-card";
 import {
   type TeamsActivity,
   activitySchema,
@@ -37,12 +37,14 @@ import {
   ConnectorClient,
   ConnectorError,
   ManagedIdentityTokenProvider,
+  type TeamsConversationReference,
   isDefiniteRefusal,
 } from "./connector";
 import { RetryTeamsActivity, createTeamsListener } from "./http";
 import { teamsImageTransport } from "./images";
-import { TeamsDesignReviews } from "./design-reviews";
+import { designReviews } from "./design-reviews";
 import { TeamsPresence } from "./presence";
+import { teamsProjectChat } from "./project-chat";
 import {
   type ActivityIdentity,
   TEAMS_MESSAGE_BYTE_BUDGET,
@@ -66,25 +68,8 @@ export { type TeamsActivity, activitySchema } from "./activity";
 
 export { allowedActivity } from "./teams";
 
-function cardMessage(value: string) {
-  return {
-    statusCode: 200 as const,
-    type: "application/vnd.microsoft.activity.message" as const,
-    value,
-  };
-}
-
 type TeamsConnector = Pick<ConnectorClient, "sendToConversation"> &
   Partial<Pick<ConnectorClient, "fetchImage">>;
-
-type Reference = {
-  conversation: string;
-  service: string;
-  recipient: string;
-  user: string;
-  personal: number;
-  scope: string;
-};
 
 type Approval = {
   token: string;
@@ -111,8 +96,9 @@ export class TeamsRegistration {
   private readonly db: Database;
   private readonly documents: TeamsDocuments;
   private readonly connector: TeamsConnector;
-  private readonly designReviews: TeamsDesignReviews | undefined;
+  private readonly designReviews: ReturnType<typeof designReviews>;
   private readonly participant: TeamsRegistration | undefined;
+  private readonly projectChat: ReturnType<typeof teamsProjectChat>;
   private server: Server | undefined;
   private socketIdentity: SocketIdentity | undefined;
   private readonly abort = new AbortController();
@@ -135,6 +121,12 @@ export class TeamsRegistration {
     } = {},
   ) {
     this.participant = io.participant;
+    this.projectChat = teamsProjectChat(
+      config,
+      store,
+      () => this.connector,
+      log,
+    );
     this.documents = io.documents ?? new TeamsDocuments(config);
     this.key = JSON.stringify([
       "teams",
@@ -146,13 +138,7 @@ export class TeamsRegistration {
     this.db = new Database(path, { create: true });
     chmodSync(path, 0o600);
 
-    if (config.designReviews) {
-      this.designReviews = new TeamsDesignReviews(this.db, {
-        ...config.designReviews,
-        tenant: config.tenantId,
-        auditDecision: io.auditDecision,
-      });
-    }
+    this.designReviews = designReviews(this.db, config, io.auditDecision);
 
     this.db.run(
       "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS conversations(conversation TEXT PRIMARY KEY, service TEXT NOT NULL, recipient TEXT NOT NULL, user TEXT NOT NULL, personal INTEGER NOT NULL, scope TEXT NOT NULL); CREATE TABLE IF NOT EXISTS approvals(token TEXT PRIMARY KEY, request TEXT NOT NULL UNIQUE, session TEXT NOT NULL, conversation TEXT NOT NULL, user TEXT NOT NULL, input TEXT NOT NULL, expires INTEGER NOT NULL, fingerprint TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0, notified INTEGER NOT NULL DEFAULT 0);",
@@ -398,7 +384,7 @@ export class TeamsRegistration {
   }
   private reference(conversation: string) {
     return this.db
-      .query<Reference, [string]>(
+      .query<TeamsConversationReference, [string]>(
         "SELECT * FROM conversations WHERE conversation=?",
       )
       .get(conversation);
@@ -442,7 +428,7 @@ export class TeamsRegistration {
       this.reference(channel) ??
       (channel.endsWith("@thread.tacv2")
         ? this.db
-            .query<Reference, [string, string]>(
+            .query<TeamsConversationReference, [string, string]>(
               "SELECT * FROM conversations WHERE scope=? AND personal=0 AND instr(conversation,?)=1 ORDER BY rowid DESC LIMIT 1",
             )
             .get(channel, channel + ";messageid=")
@@ -596,7 +582,10 @@ export class TeamsRegistration {
 
     const activity = parsed.success;
 
-    if (await this.designAnswer(activity)) {
+    if (
+      (await this.designAnswer(activity)) ||
+      (await this.projectChat(activity, this.abort.signal))
+    ) {
       return true;
     }
 
