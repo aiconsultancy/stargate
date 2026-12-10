@@ -126,12 +126,16 @@ export type OutgoingActivity = {
       }
   )[];
   replyToId?: string;
-  entities?: {
-    type: "streamInfo";
-    streamType: "informative" | "final";
-    streamId?: string;
-    streamSequence?: number;
-  }[];
+  recipient?: { id: string; role: "user" };
+  entities?: (
+    | {
+        type: "streamInfo";
+        streamType: "informative" | "final";
+        streamId?: string;
+        streamSequence?: number;
+      }
+    | { type: "activityTreatment"; treatment: "targeted" }
+  )[];
 };
 
 export class ConnectorClient {

@@ -12,6 +12,9 @@
   in configured Slack and Teams direct conversations. The default is off.
 - New flag: Teams `access.projectOnly` uses project chat as the registration's
   only authority for requests. The default is off.
+- New setting: Teams project chat routes with `conversationKind: "groupChat"`
+  use the project's API permissions for verified @mentions and send replies to
+  the requesting member. Existing routes keep their direct-chat behaviour.
 - Default changes: none.
 - Enabled by default: none.
 

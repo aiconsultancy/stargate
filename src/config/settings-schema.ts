@@ -930,6 +930,7 @@ export const projectChatAccess = settingsStruct({
         ),
         id: settingsUUID,
         generation: settingsUUID,
+        conversationKind: Schema.optional(Schema.Literal("groupChat")),
       }),
     ),
   ).check(Schema.isMinLength(1)),

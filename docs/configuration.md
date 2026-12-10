@@ -305,10 +305,19 @@ directory; that file name is therefore refused as a `socketPath`. See
 ### API-backed project chat
 
 Set `projectChatAccess` on a Slack or Teams registration to route selected
-one-to-one bot conversations through a project authorisation API. Configure one
-entry per direct conversation in `routes`, with `conversation`, the API's stable
-route `id`, and its current `generation`. The API assigns the project and resolves
-the roles for that route. Update the gateway generation after rotating a route.
+conversations through a project authorisation API. Configure one entry per
+conversation in `routes`, with `conversation`, the API's stable route `id`, and
+its current `generation`. The API assigns the project and resolves the sender's
+current role. Update the gateway generation after rotating a route.
+
+For a Teams group or meeting chat, enrol its exact conversation with the API
+and set `conversationKind: "groupChat"` on the matching gateway route. List the
+chat in `access.channels` or use the existing installed conversation setting.
+Stargate checks authenticated human @mentions for this route with the API. It
+sends responses through Teams targeted messages to the requesting member, with
+no public reply if targeted delivery fails. The shared route takes precedence
+over ordinary chat and text-based design approvals in that conversation. Teams
+deny rules still apply. Slack project chat uses direct conversations.
 
 Set `baseUrl` to the HTTPS project chat API, including its resource prefix.
 Set `signingKeyPath` to a P-256 private key in PEM format readable by the
@@ -317,17 +326,18 @@ Provide either a `tokenEnv` bearer reference or `managedIdentity` with `clientId
 and `resource`. Optional `headersEnv` maps custom `X-` header names to environment
 variables. Use a signing key dedicated to project chat. Restart the gateway to
 apply route changes. Disabling a route on the API stops its project actions as
-soon as the next request is verified. Keep previously enrolled direct
+soon as the next request is verified. Keep previously enrolled
 conversations reserved for project chat when retiring routes.
 
 For a Teams registration that serves only project chat, set `access.projectOnly`
 and `access.replyToDeniedRequests` to `true` and set `access.users` to `[]`.
 This mode requires project chat configuration and excludes ordinary officer,
 participant and approval routes. Requests for protected project operations stay
-in enrolled direct chats. Verified @mentions in unbound installed conversations
+in enrolled chats. Verified @mentions in unbound installed conversations
 receive the fixed refusal if installed conversations are enabled.
 
-In a configured direct chat, `project status` requests the API's status summary.
+Send `project status` to request the API's summary. Include a verified @mention
+of the bot in a shared Teams chat.
 In Teams, you can prefix project chat messages with `/project` to reserve them
 for this route. A gateway that has opted in keeps this prefix out of ordinary
 chat even after routes are retired. In Slack, send the text as a regular direct
@@ -335,11 +345,14 @@ message.
 To submit an issue, send `issue request` on the first line, followed by a title,
 summary and optional description. Reply to a project question in its original
 conversation with `reply <question-id>` on the first line followed by your
-answer. Use `advice <question-id>` for a topic-specific advice request. Slack
+answer. In a shared Teams chat, @mention the bot with the question ID and the
+answer as a new message. Use `advice <question-id>` for a topic-specific advice
+request. Slack
 account pairing accepts `pair <code>` from the same direct conversation.
 
 Recipients can send `question <question-id>` as a regular message in their
-verified direct chat to retrieve an operator-authorised question. Stargate claims a single send
+verified direct chat or as an @mention in an enrolled Teams group chat to
+retrieve an operator-authorised question. Stargate claims a single send
 and rechecks authorisation before posting. A trusted operator integration can
 also use `ProjectChatAccess` from `stargate/project-chat` to publish a question
 or reconcile an ambiguous send. For reconciliation, verify the original platform

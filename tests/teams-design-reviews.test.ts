@@ -558,6 +558,35 @@ test("the Teams registration consumes stale commands and retries only current hu
       OTHER_HUMAN,
       HUMAN,
     ]);
+
+    config.projectChatAccess = {
+      baseUrl: "https://policy.example.test/project-chat",
+      signingKeyPath: "/missing-test-project-signing-key.pem",
+      tokenEnv: "TEST_UNUSED_PROJECT_CHAT_BEARER",
+      headersEnv: {},
+      routes: [
+        {
+          conversation: conversation.id,
+          conversationKind: "groupChat",
+          id: crypto.randomUUID(),
+          generation: crypto.randomUUID(),
+        },
+      ],
+    };
+    await fixture.reopen();
+    const sent = fixture.sent.length;
+    const relayCalls = submitted.length;
+
+    expect(
+      await fixture.registration.accept({
+        ...stale,
+        id: "approval-text-after-project-enrolment",
+        from: reply.from,
+        entities: [],
+      }),
+    ).toBe(true);
+    expect(fixture.sent.length).toBe(sent);
+    expect(submitted.length).toBe(relayCalls);
   } finally {
     openingReceipt.resolve();
     await fixture.close();

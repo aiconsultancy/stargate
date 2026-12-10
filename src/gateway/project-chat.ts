@@ -14,7 +14,7 @@ export type ProjectChatMessage = {
   appId: string;
   tenantId: string;
   conversationId: string;
-  conversationKind: "personal" | "im";
+  conversationKind: "personal" | "im" | "groupChat";
   actorId: string;
   eventId: string;
   sourceAt: number;
@@ -35,6 +35,7 @@ export type VerifiedProjectQuestionMessage = {
 };
 
 type Command =
+  | { action: "check"; input: null }
   | { action: "status"; input: null }
   | {
       action: "issue-request";
@@ -42,7 +43,7 @@ type Command =
     }
   | {
       action: "reply" | "advice";
-      input: { questionId: string; messageId: string; text: string };
+      input: { questionId: string; messageId: string | null; text: string };
     }
   | { action: "pair"; input: { code: string } };
 
@@ -159,15 +160,18 @@ function parseCommand(message: ProjectChatMessage): Command | undefined {
   const questionId = question?.[2];
   const answer = lines.join("\n").trim();
 
+  const messageId =
+    message.conversationKind === "groupChat" ? null : message.replyTo;
+
   if (
     (action === "reply" || action === "advice") &&
     questionId &&
-    message.replyTo &&
+    messageId !== undefined &&
     answer
   ) {
     return {
       action,
-      input: { questionId, messageId: message.replyTo, text: answer },
+      input: { questionId, messageId, text: answer },
     };
   }
 
@@ -229,13 +233,22 @@ export class ProjectChatAccess {
     return this.routes.has(conversation);
   }
 
+  public isSharedTeams(conversation: string) {
+    return this.routes.get(conversation)?.conversationKind === "groupChat";
+  }
+
   public async respond(
     message: ProjectChatMessage,
     signal: AbortSignal,
     recovery?: ProjectChatRecovery,
   ): Promise<string | undefined> {
     const route = this.routes.get(message.conversationId);
-    const command = parseCommand(message);
+
+    const command: Command | undefined =
+      parseCommand(message) ??
+      (message.conversationKind === "groupChat"
+        ? { action: "check", input: null }
+        : undefined);
 
     if (!route) {
       return chatPermissionDenied;
@@ -245,7 +258,11 @@ export class ProjectChatAccess {
       return help;
     }
 
-    const mutates = command.action !== "status" && command.action !== "pair";
+    const mutates =
+      command.action === "issue-request" ||
+      command.action === "reply" ||
+      command.action === "advice";
+
     const checkpoint = recovery?.checkpoint;
     let writeNeedsConfirmation = mutates && checkpoint !== undefined;
     let applied = checkpoint?.state === "applied";
@@ -280,6 +297,12 @@ export class ProjectChatAccess {
           headers,
           signal,
         });
+
+      if (command.action === "check") {
+        return (await perform("check")).outcome === "available"
+          ? help
+          : unavailable;
+      }
 
       if (command.action === "pair") {
         const paired = await perform("pair");
@@ -462,9 +485,14 @@ export class ProjectChatAccess {
       signal.throwIfAborted();
       sendStarted = true;
 
+      const instruction =
+        target.conversationKind === "groupChat"
+          ? "Mention me in this chat with"
+          : "Reply to this message with";
+
       const messageId = await send(
         target,
-        `${claimed.text}\n\nReply to this message with ${claimed.answerAction} ${id} on the first line and your answer below.`,
+        `${claimed.text}\n\n${instruction} ${claimed.answerAction} ${id} on the first line and your answer below.`,
         signal,
       );
 

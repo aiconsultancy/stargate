@@ -141,6 +141,13 @@ export const botSchema = settingsStruct({
 }).check(
   settingsRefine(
     (bot) =>
+      !bot.projectChatAccess?.routes.some(
+        (route) => route.conversationKind === "groupChat",
+      ),
+    { message: "Shared project chat routes require a Teams registration" },
+  ),
+  settingsRefine(
+    (bot) =>
       !bot.participants ||
       (!bot.access.users.includes("*") &&
         !bot.participants.users.some((user) =>
