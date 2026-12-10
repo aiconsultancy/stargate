@@ -490,6 +490,11 @@ test("a failed question delivery gate or receipt does not post the same question
     expect(await publish(sent)).toEqual({ id: sent, delivered: true });
     expect(posts).toBe(1);
     expect(recordAttempts).toBe(2);
+    expect(
+      store.projectChat
+        .questionRecovery("test-chat", target.conversationId)
+        .lookup(sent),
+    ).toBeUndefined();
   } finally {
     store.close();
   }

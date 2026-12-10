@@ -53,6 +53,7 @@ type QuestionPost = { notSent: true } | { messageId: string };
 type QuestionRecovery = {
   lookup: (id: string) => QuestionPost | undefined;
   save: (id: string, post: QuestionPost) => void;
+  forget: (id: string) => void;
 };
 
 export const projectQuestionNotSent = new Error(
@@ -409,6 +410,8 @@ export class ProjectChatAccess {
     }
 
     if (prepared.outcome === "question-delivered") {
+      recovery?.forget(id);
+
       return { id, delivered: true };
     }
 
@@ -424,7 +427,13 @@ export class ProjectChatAccess {
         messageId: previous.messageId,
       });
 
-      return { id, delivered: recorded.outcome === "question-delivered" };
+      const delivered = recorded.outcome === "question-delivered";
+
+      if (delivered) {
+        recovery?.forget(id);
+      }
+
+      return { id, delivered };
     }
 
     const claimed = await perform("claim-question", { questionId: id });
@@ -466,7 +475,13 @@ export class ProjectChatAccess {
         messageId,
       });
 
-      return { id, delivered: recorded.outcome === "question-delivered" };
+      const delivered = recorded.outcome === "question-delivered";
+
+      if (delivered) {
+        recovery?.forget(id);
+      }
+
+      return { id, delivered };
     } catch (error) {
       if (!sendStarted || error === projectQuestionNotSent) {
         recovery?.save(id, { notSent: true });
@@ -810,6 +825,13 @@ export class ProjectChatReceipts {
             "INSERT OR IGNORE INTO project_chat_question_posts (scope,questionId,messageId) VALUES (?,?,?)",
           )
           .run(key, id, "messageId" in post ? post.messageId : null);
+      },
+      forget: (id) => {
+        this.db
+          .query(
+            "DELETE FROM project_chat_question_posts WHERE scope=? AND questionId=?",
+          )
+          .run(key, id);
       },
     };
   }

@@ -10,6 +10,7 @@ import { type ConnectorClient, isDefiniteRefusal } from "./connector";
 import { RetryTeamsActivity } from "./http";
 import {
   conversationAccess,
+  deniedTeamsUser,
   extractText,
   quotedReplies,
   verifiedTeamsHuman,
@@ -94,7 +95,7 @@ async function receiveTeamsProjectChat(input: {
   if (
     !actorId ||
     activity.conversation.conversationType !== "personal" ||
-    config.access.deniedUsers.some((id) => id.toLowerCase() === actorId) ||
+    deniedTeamsUser(config, actorId) ||
     !conversationAccess(config, conversationId, true) ||
     store.projectChat.finished(scope, eventId)
   ) {

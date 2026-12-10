@@ -491,7 +491,13 @@ export function listedTeamsUser(config: TeamsConfig, user: string) {
   return (
     !config.access.projectOnly &&
     config.access.users.some((allowed) => allowed.toLowerCase() === id) &&
-    !config.access.deniedUsers.some((denied) => denied.toLowerCase() === id)
+    !deniedTeamsUser(config, id)
+  );
+}
+
+export function deniedTeamsUser(config: TeamsConfig, user: string) {
+  return config.access.deniedUsers.some(
+    (denied) => denied === "*" || denied.toLowerCase() === user,
   );
 }
 
@@ -529,7 +535,7 @@ function deniedTeamsRequest(config: TeamsConfig, activity: TeamsActivity) {
 
   return user &&
     !allowedHuman(config, activity) &&
-    !config.access.deniedUsers.some((id) => id.toLowerCase() === user) &&
+    !deniedTeamsUser(config, user) &&
     !config.participants?.users.some((id) => id.toLowerCase() === user) &&
     (!config.fleetPolicy ||
       fleetAuthority(config.fleetPolicy, user) !== "agent") &&

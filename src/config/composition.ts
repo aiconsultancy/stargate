@@ -504,9 +504,9 @@ export const teamsSchema = settingsStruct({
     channels: Schema.mutable(Schema.Array(teamsChannel)).pipe(
       settingsDefault([]),
     ),
-    deniedUsers: Schema.mutable(Schema.Array(settingsUUID)).pipe(
-      settingsDefault([]),
-    ),
+    deniedUsers: Schema.mutable(
+      Schema.Array(Schema.Union([settingsUUID, Schema.Literal("*")])),
+    ).pipe(settingsDefault([])),
     deniedChannels: Schema.mutable(Schema.Array(teamsChannel)).pipe(
       settingsDefault([]),
     ),

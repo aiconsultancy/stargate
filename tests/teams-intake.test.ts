@@ -333,6 +333,27 @@ test("project-only Teams accepts four role-specific mentions without an ordinary
     ).toBe(true);
     expect(fixture.sent.length).toBe(sent);
     expect(api.mock.calls.length).toBe(before);
+    config.access.deniedChannels = [];
+    config.access.deniedUsers = ["*"];
+    expect(decodeSettings(teamsSchema, config).access.deniedUsers).toEqual([
+      "*",
+    ]);
+    expect(
+      await fixture.registration.accept(
+        activity({
+          id: "blanket-user-deny",
+          timestamp: new Date().toISOString(),
+          conversation: {
+            id: "personal-contributor",
+            conversationType: "personal",
+            tenantId: TENANT_ID,
+          },
+          text: "project status",
+        }),
+      ),
+    ).toBe(true);
+    expect(fixture.sent.length).toBe(sent);
+    expect(api.mock.calls.length).toBe(before);
     expect(
       fixture.store.ready(fixture.registration.key, Date.now(), 10),
     ).toEqual([]);
