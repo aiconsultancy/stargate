@@ -1,6 +1,12 @@
 [extend]
 useDefault = true
 
-[allowlist]
-description = "Tear replay tokens are deterministic test inputs, not credentials"
-regexes = ['''tpbt1_[A-Za-z0-9_-]+''']
+# Tear replay tokens are deterministic test inputs, not credentials. Only an
+# exact token in the Tear model or pin paths is allowed.
+[[allowlists]]
+description = "Tear replay tokens in Tear models and the pinned replay list"
+condition = "AND"
+paths = [
+  '''(^|/)(tests/tear/[A-Za-z0-9_.-]+\.tear\.ts|scripts/tear-pins\.ts)$''',
+]
+regexes = ['''^tpbt1_[A-Za-z0-9_-]+$''']

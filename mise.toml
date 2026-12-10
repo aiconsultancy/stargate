@@ -93,8 +93,11 @@ description = "Compare CLI startup against origin/main on a quiet machine"
 run = "bun x --no-install strobe bench perf/smoke.bench.ts --base origin/main --head . --power keep --reserve-cpus off --require-verdict"
 
 [tasks.test-tear]
-description = "Run Tear model tests on fixed seeds (deterministic, PR-sized)"
-run = 'PATH="$(dirname "$(mise which bun)"):$PATH" bunx --no-install tear test tests/tear/*.tear.ts --fixed --seed 1 --runs 50 --max-steps 20'
+description = "Run Tear model tests on fixed seeds and replay pinned failures"
+run = [
+  'PATH="$(dirname "$(mise which bun)"):$PATH" bunx --no-install tear test tests/tear/*.tear.ts --fixed --seed 1 --runs 50 --max-steps 20',
+  'PATH="$(dirname "$(mise which bun)"):$PATH" bun scripts/tear-pins.ts',
+]
 
 [tasks.test-tear-deep]
 description = "Explore Tear model tests with a time budget and PCT schedule (nightly)"

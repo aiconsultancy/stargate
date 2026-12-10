@@ -34,10 +34,6 @@ const readers = [
     tests: /^tests\/api-v1-git-status\.test\.ts$/,
   },
   {
-    path: /^(tests\/tear\/.*\.tear\.ts|tear\.pins\.json)$/,
-    tests: /^tests\/gateway-ack-before-persist\.dst\.test\.ts$/,
-  },
-  {
     path: /^scripts\/hooks\/affected-tests\.ts$/,
     tests: /^tests\/affected-tests-hook\.test\.ts$/,
   },
