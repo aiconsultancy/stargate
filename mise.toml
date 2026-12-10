@@ -60,8 +60,8 @@ run = "bun run src/main.ts service"
 raw = true
 
 [tasks.check]
-description = "Run typecheck, lint, and tests"
-run = "bun run check"
+description = "Run typecheck, lint, tests, and Tear model tests"
+run = "bun run check && mise run test-tear"
 
 [tasks.check-affected]
 description = "Run typecheck, lint, and bounded tests affected by the Git index"
@@ -91,6 +91,17 @@ run = "bun x --no-install strobe bench perf/smoke.bench.ts --head . --check --po
 [tasks.perf-compare]
 description = "Compare CLI startup against origin/main on a quiet machine"
 run = "bun x --no-install strobe bench perf/smoke.bench.ts --base origin/main --head . --power keep --reserve-cpus off --require-verdict"
+
+[tasks.test-tear]
+description = "Run Tear model tests on fixed seeds and replay pinned failures"
+run = [
+  'PATH="$(dirname "$(mise which bun)"):$PATH" bunx --no-install tear test tests/tear/*.tear.ts --fixed --seed 1 --runs 50 --max-steps 20',
+  'PATH="$(dirname "$(mise which bun)"):$PATH" bun scripts/tear-pins.ts',
+]
+
+[tasks.test-tear-deep]
+description = "Explore Tear model tests with a time budget and PCT schedule (nightly)"
+run = 'PATH="$(dirname "$(mise which bun)"):$PATH" bunx --no-install tear test tests/tear/*.tear.ts --fixed --time 3m --schedule pct --concurrency 3 --max-steps 40'
 
 [tasks.test-release-env]
 description = "Run tests as a self-update does: minimal environment, hidden TMPDIR"

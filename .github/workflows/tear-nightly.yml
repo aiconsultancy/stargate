@@ -1,0 +1,154 @@
+name: Tear nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: tear-nightly
+  cancel-in-progress: false
+
+jobs:
+  explore:
+    name: Tear deep exploration
+    if: >-
+      github.repository_id == '1459142785' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      failed: ${{ steps.record.outputs.failed }}
+      token: ${{ steps.record.outputs.token }}
+      replay_file: ${{ steps.record.outputs.replay_file }}
+      replay_test: ${{ steps.record.outputs.replay_test }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned tools
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+      - name: Install locked dependencies
+        run: mise run deps
+      - name: Explore Tear models on rotating seeds
+        id: explore
+        continue-on-error: true
+        shell: bash
+        run: set -o pipefail; mise run test-tear-deep 2>&1 | tee tear.log
+      - name: Record the outcome and replay the counterexample
+        id: record
+        if: always()
+        shell: bash
+        env:
+          EXPLORE_OUTCOME: ${{ steps.explore.outcome }}
+        run: |
+          set -uo pipefail
+          # Written first, so the report job sees a verdict even if the rest fails.
+          if [ "$EXPLORE_OUTCOME" = "failure" ]; then
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "failed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          line=$(grep -m1 '^  replay: ' tear.log || true)
+          pattern='^  replay: tear test (tests/tear/[A-Za-z0-9_.-]+\.tear\.ts) --test ([a-z-]+) --replay (tpbt1_[A-Za-z0-9_-]+)[[:space:]]*$'
+          if [[ ! $line =~ $pattern ]]; then
+            echo "::error::Tear failed without a replay line this workflow recognises; see the log artifact"
+            exit 0
+          fi
+          file=${BASH_REMATCH[1]}
+          test_id=${BASH_REMATCH[2]}
+          token=${BASH_REMATCH[3]}
+          if [ ! -f "$file" ]; then
+            echo "::error::replay file $file is not in the repository"
+            exit 0
+          fi
+          args=(bunx --no-install tear test "$file" --test "$test_id" --fixed --replay "$token" --record rec --twice)
+          printf '%s\n' "${args[*]}" > replay-command.txt
+          "${args[@]}" > replay.log 2>&1
+          replay_status=$?
+          {
+            echo "## Tear counterexample"
+            echo
+            echo "Replay exit code: $replay_status (1 means the failure reproduced)."
+            echo
+            echo '```sh'
+            cat replay-command.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "token=$token"
+            echo "replay_file=$file"
+            echo "replay_test=$test_id"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload the trace and log
+        if: always() && steps.explore.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tear-counterexample-${{ github.run_id }}
+          path: |
+            tear.log
+            replay.log
+            replay-command.txt
+            rec/
+          if-no-files-found: ignore
+
+  report:
+    name: Report the Tear counterexample
+    needs: explore
+    if: >-
+      always() &&
+      needs.explore.outputs.failed == 'true' &&
+      github.repository_id == '1459142785' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      TOKEN: ${{ needs.explore.outputs.token }}
+      REPLAY_FILE: ${{ needs.explore.outputs.replay_file }}
+      REPLAY_TEST: ${{ needs.explore.outputs.replay_test }}
+    steps:
+      - name: Open or update the counterexample issue
+        shell: bash
+        run: |
+          set -euo pipefail
+          title="Tear nightly counterexample"
+          body_file=$(mktemp)
+          {
+            echo "Nightly Tear exploration failed: $RUN_URL"
+            echo
+            if [[ $TOKEN =~ ^tpbt1_[A-Za-z0-9_-]+$ && $REPLAY_FILE =~ ^tests/tear/[A-Za-z0-9_.-]+\.tear\.ts$ && $REPLAY_TEST =~ ^[a-z-]+$ ]]; then
+              echo "Replay the counterexample with:"
+              echo
+              echo '```sh'
+              printf 'bunx --no-install tear test %s --test %s --fixed --replay %s\n' "$REPLAY_FILE" "$REPLAY_TEST" "$TOKEN"
+              echo '```'
+              echo
+              echo "The run artifact has the trace and log."
+            else
+              echo "Tear did not return a replay token this workflow recognises; see the run log artifact."
+            fi
+          } > "$body_file"
+          gh label create tear-nightly --repo "$GH_REPO" --color d93f0b \
+            --description "Nightly Tear exploration found a counterexample" --force >/dev/null
+          existing=$(gh issue list --repo "$GH_REPO" --state open --label tear-nightly \
+            --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GH_REPO" --body-file "$body_file"
+          else
+            gh issue create --repo "$GH_REPO" --title "$title" --label tear-nightly \
+              --body-file "$body_file"
+          fi
+      - name: Keep the workflow red for the counterexample
+        run: exit 1
