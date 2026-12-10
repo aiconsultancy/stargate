@@ -1,0 +1,115 @@
+name: Tear nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: tear-nightly
+  cancel-in-progress: false
+
+jobs:
+  explore:
+    name: Tear deep exploration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned tools
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+      - name: Install locked dependencies
+        run: mise run deps
+      - name: Explore Tear models on rotating seeds
+        id: explore
+        continue-on-error: true
+        shell: bash
+        run: set -o pipefail; mise run test-tear-deep 2>&1 | tee tear.log
+      - name: Record the counterexample
+        if: steps.explore.outcome == 'failure'
+        shell: bash
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          replay=$(grep -m1 '^  replay: ' tear.log | sed 's/^  replay: //')
+          if [ -z "$replay" ]; then
+            echo "::error::Tear exited without a replay token; see the log artifact"
+            exit 0
+          fi
+          token=$(printf '%s' "$replay" | grep -o 'tpbt1_[A-Za-z0-9_-]*')
+          command="bunx --no-install ${replay#tear }"
+          mkdir -p rec
+          # Replays the failing token under the same planted-bug setting, recording a trace.
+          eval "$command --record rec --twice" > replay.log 2>&1 || true
+          {
+            echo "## Tear counterexample"
+            echo
+            echo "Token: \`$token\`"
+            echo
+            echo "Replay locally with the same flags:"
+            echo
+            echo '```sh'
+            echo "$command"
+            echo '```'
+            echo
+            echo "Run: $RUN_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$replay" > replay-command.txt
+      - name: Upload the trace and log
+        if: always() && steps.explore.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tear-counterexample-${{ github.run_id }}
+          path: |
+            tear.log
+            replay.log
+            replay-command.txt
+            rec/
+          if-no-files-found: ignore
+      - name: Open or update the counterexample issue
+        if: steps.explore.outcome == 'failure'
+        shell: bash
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Tear nightly counterexample"
+          body_file=$(mktemp)
+          {
+            echo "Nightly Tear exploration failed. Run: $RUN_URL"
+            echo
+            if [ -f replay-command.txt ]; then
+              echo "Replay command (also in the run artifact):"
+              echo
+              echo '```sh'
+              echo "bunx --no-install $(sed 's/^tear //' replay-command.txt)"
+              echo '```'
+            else
+              echo "Tear did not print a replay token; see the run log artifact."
+            fi
+          } > "$body_file"
+          gh label create tear-nightly --repo "$GH_REPO" --color d93f0b \
+            --description "Nightly Tear exploration found a counterexample" --force >/dev/null
+          existing=$(gh issue list --repo "$GH_REPO" --state open --label tear-nightly \
+            --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GH_REPO" --body-file "$body_file"
+          else
+            gh issue create --repo "$GH_REPO" --title "$title" --label tear-nightly \
+              --body-file "$body_file"
+          fi
+      - name: Fail the nightly job on any non-pass result
+        if: steps.explore.outcome == 'failure'
+        run: exit 1
