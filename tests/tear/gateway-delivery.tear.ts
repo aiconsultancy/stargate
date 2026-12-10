@@ -1,3 +1,5 @@
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import pino, { type Logger } from "pino";
 import { assert, choice, host, test, type HostCtx } from "@anomaly/tear/mbt";
 import type { AgentBackend } from "../../src/backends/backend";
@@ -27,13 +29,23 @@ type Snap = {
   cancelledWhileQueued: string[];
 };
 
-type App = {
+// One gateway generation: a process from before a crash must not reach the
+// Store, the agent or Slack once a later generation exists.
+type Generation = {
+  alive: { current: boolean };
+  controller: AbortController;
   store: Store;
   gateway: SlackGateway;
   log: Logger;
+};
+
+type App = {
+  path: string;
+  generation: Generation;
+  sessions: { count: number };
+  errors: string[];
   intakeOpen: boolean;
   postFails: boolean;
-  errors: string[];
   acks: { eventId: string; rowExists: boolean }[];
   prompts: Record<string, number>;
   cancelledWhileQueued: string[];
@@ -56,25 +68,74 @@ function slotOfText(text: string) {
   return text.match(/ask (\d+)/)?.[1] ?? "?";
 }
 
+function openGeneration(app: App): Generation {
+  const alive = { current: true };
+  const store = openStore(app.path);
+
+  const log = pino(
+    { level: "error" },
+    {
+      write(line: string) {
+        if (alive.current) {
+          app.errors.push(JSON.parse(line).msg);
+        }
+      },
+    },
+  );
+
+  const backend: AgentBackend = {
+    async createSession() {
+      return `session-${++app.sessions.count}`;
+    },
+    async prompt(_session, text) {
+      if (!alive.current) {
+        throw new Error("stale generation");
+      }
+
+      const slot = slotOfText(text);
+      app.prompts[slot] = (app.prompts[slot] ?? 0) + 1;
+      const gate = Promise.withResolvers<void>();
+      app.gates.set(slot, gate);
+      app.starts.get(slot)?.resolve();
+      await gate.promise;
+
+      return `answer ${slot}`;
+    },
+    async close() {},
+  };
+
+  const slack: TransportDelivery = {
+    async post() {
+      if (!alive.current) {
+        throw new Error("stale generation");
+      }
+
+      if (app.postFails) {
+        throw new Error("slack send failed");
+      }
+    },
+  };
+
+  const gateway = new SlackGateway(bot(), identity, store, backend, slack, log);
+
+  return { alive, controller: new AbortController(), store, gateway, log };
+}
+
 const gatewayHost = host<App, Act, void, Snap>({
-  open() {
-    const store = openStore(":memory:");
-    const sessions = { count: 0 };
+  open(ctx: HostCtx) {
+    const path = join(ctx.dataDir, "gateway.sqlite");
+
+    for (const suffix of ["", "-wal", "-shm"]) {
+      rmSync(path + suffix, { force: true });
+    }
 
     const app: App = {
-      store,
-      gateway: undefined as unknown as SlackGateway,
-      log: pino(
-        { level: "error" },
-        {
-          write(line: string) {
-            app.errors.push(JSON.parse(line).msg);
-          },
-        },
-      ),
+      path,
+      generation: undefined as unknown as Generation,
+      sessions: { count: 0 },
+      errors: [],
       intakeOpen: true,
       postFails: false,
-      errors: [],
       acks: [],
       prompts: {},
       cancelledWhileQueued: [],
@@ -83,39 +144,7 @@ const gatewayHost = host<App, Act, void, Snap>({
       starts: new Map(),
     };
 
-    const backend: AgentBackend = {
-      async createSession() {
-        return `session-${++sessions.count}`;
-      },
-      async prompt(_session, text) {
-        const slot = slotOfText(text);
-        app.prompts[slot] = (app.prompts[slot] ?? 0) + 1;
-        const gate = Promise.withResolvers<void>();
-        app.gates.set(slot, gate);
-        app.starts.get(slot)?.resolve();
-        await gate.promise;
-
-        return `answer ${slot}`;
-      },
-      async close() {},
-    };
-
-    const slack: TransportDelivery = {
-      async post() {
-        if (app.postFails) {
-          throw new Error("slack send failed");
-        }
-      },
-    };
-
-    app.gateway = new SlackGateway(
-      bot(),
-      identity,
-      store,
-      backend,
-      slack,
-      app.log,
-    );
+    app.generation = openGeneration(app);
 
     return app;
   },
@@ -131,11 +160,16 @@ const gatewayHost = host<App, Act, void, Snap>({
     };
   },
   close(app) {
-    app.store.close();
+    app.generation.alive.current = false;
+    app.generation.controller.abort();
+    app.generation.store.close();
   },
 });
 
 async function perform(app: App, action: Act, ctx: HostCtx) {
+  const gen = app.generation;
+  const { store, gateway } = gen;
+
   if ("Deliver" in action) {
     const { slot } = action.Deliver;
     const eventId = slotEvent(slot);
@@ -148,22 +182,22 @@ async function perform(app: App, action: Act, ctx: HostCtx) {
       ack: async () => {
         app.acks.push({
           eventId,
-          rowExists: app.store.jobByEvent(app.gateway.key, eventId) !== null,
+          rowExists: store.jobByEvent(gateway.key, eventId) !== null,
         });
       },
     };
 
     if (ctx.bug === "ack-before-persist") {
       await request.ack();
-      await app.gateway.receive(body, open);
+      await gateway.receive(body, open);
 
       return;
     }
 
     await handleSlackRequest(
       request,
-      (intake) => app.gateway.receive(intake, open),
-      app.log,
+      (intake) => gateway.receive(intake, open),
+      gen.log,
       undefined,
       open,
     );
@@ -184,10 +218,8 @@ async function perform(app: App, action: Act, ctx: HostCtx) {
   }
 
   if ("Work" in action) {
-    const ready = app.store.ready(app.gateway.key, Number.MAX_SAFE_INTEGER, 8);
-
+    const ready = store.ready(gateway.key, Number.MAX_SAFE_INTEGER, 8);
     const free = ready.filter((item) => !app.inFlight.has(item.id));
-
     const job = free.find((item) => item.status === "responding") ?? free[0];
 
     if (!job) {
@@ -203,12 +235,16 @@ async function perform(app: App, action: Act, ctx: HostCtx) {
     const started = Promise.withResolvers<void>();
     app.starts.set(slot, started);
 
-    const run = app.gateway
-      .process(job, new AbortController().signal)
+    const run = gateway
+      .process(job, app.generation.controller.signal)
       .catch(() => {});
 
     app.inFlight.set(job.id, { run, slot });
-    void run.finally(() => app.inFlight.delete(job.id));
+    void run.finally(() => {
+      if (app.inFlight.get(job.id)?.run === run) {
+        app.inFlight.delete(job.id);
+      }
+    });
     await Promise.race([run, started.promise]);
 
     return;
@@ -232,10 +268,7 @@ async function perform(app: App, action: Act, ctx: HostCtx) {
   }
 
   if ("Stop" in action) {
-    const job = app.store.jobByEvent(
-      app.gateway.key,
-      slotEvent(action.Stop.slot),
-    );
+    const job = store.jobByEvent(gateway.key, slotEvent(action.Stop.slot));
 
     if (!job) {
       return;
@@ -245,14 +278,21 @@ async function perform(app: App, action: Act, ctx: HostCtx) {
       app.cancelledWhileQueued.push(String(action.Stop.slot));
     }
 
-    app.gateway.stopTurn(job.conversation, job.thread);
+    gateway.stopTurn(job.conversation, job.thread);
 
     return;
   }
 
-  app.store.recover(app.gateway.key);
+  // Crash: the running generation dies with its process; its in-flight turns
+  // Can no longer reach the store, the agent or Slack.
+  const old = app.generation;
+  old.alive.current = false;
+  old.controller.abort();
+  old.store.close();
   app.gates.clear();
   app.inFlight.clear();
+  app.generation = openGeneration(app);
+  app.generation.store.recover(app.generation.gateway.key);
 }
 
 export default test<Act, undefined, { gateway: typeof gatewayHost }>({
