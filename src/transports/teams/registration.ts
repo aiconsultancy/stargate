@@ -583,8 +583,8 @@ export class TeamsRegistration {
     const activity = parsed.success;
 
     if (
-      (await this.designAnswer(activity)) ||
-      (await this.projectChat(activity, this.abort.signal))
+      (await this.projectChat(activity, this.abort.signal)) ||
+      (await this.designAnswer(activity))
     ) {
       return true;
     }

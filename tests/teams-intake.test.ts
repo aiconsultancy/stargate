@@ -127,17 +127,33 @@ test("a Teams project chat refuses ordinary officer routing and survives route r
   }
 });
 
-test("project-only Teams accepts four role-specific mentions without an ordinary sender list", async () => {
+test.each(["personal", "groupChat"] as const)(
+  "Teams project chat checks the sender in a %s conversation",
+  verifyProjectChatRoles,
+);
+
+async function verifyProjectChatRoles(
+  conversationKind: "personal" | "groupChat",
+) {
   const fixture = registrationFixture({ fleet: true });
   const { config } = fixture;
   const mention = "<at>Project officer</at>";
   const questionId = crypto.randomUUID();
+  const shared = conversationKind === "groupChat";
+
+  const sharedRoute = {
+    conversation: "19:meeting_example@thread.v2",
+    id: crypto.randomUUID(),
+    generation: crypto.randomUUID(),
+    conversationKind: "groupChat" as const,
+  };
+
   const roles = ["contributor", "viewer", "expert", "no-access"] as const;
 
   const users = roles.map((role) => ({
     role,
     actorId: crypto.randomUUID(),
-    conversation: `personal-${role}`,
+    conversation: shared ? sharedRoute.conversation : `personal-${role}`,
     id: crypto.randomUUID(),
     generation: crypto.randomUUID(),
   }));
@@ -153,6 +169,7 @@ test("project-only Teams accepts four role-specific mentions without an ordinary
       routeId: Schema.String,
       actorId: Schema.String,
       conversationId: Schema.String,
+      conversationKind: Schema.String,
     }),
   );
 
@@ -172,19 +189,28 @@ test("project-only Teams accepts four role-specific mentions without an ordinary
           JSON.parse(Buffer.from(body.payload, "base64").toString()),
         );
 
-        const user = users.find(({ id }) => id === operation.routeId);
+        const user = users.find(({ actorId }) => actorId === operation.actorId);
         expect(operation.actorId).toBe(user?.actorId ?? "");
+        expect(operation.routeId).toBe(
+          shared ? sharedRoute.id : (user?.id ?? ""),
+        );
+        expect(operation.conversationKind).toBe(conversationKind);
         expect(user?.conversation).toBe(operation.conversationId);
 
         const permitted =
           user?.role !== "no-access" &&
           (operation.action === "status" ||
+            operation.action === "check" ||
             (user?.role === "contributor" &&
               operation.action === "issue-request") ||
             (user?.role === "expert" && operation.action === "advice"));
 
         if (!permitted) {
           return new Response(null, { status: 403 });
+        }
+
+        if (operation.purpose === "check") {
+          return Response.json({ outcome: "available" });
         }
 
         if (operation.purpose === "admit") {
@@ -238,7 +264,16 @@ test("project-only Teams accepts four role-specific mentions without an ordinary
       input: "issue request\nFixture issue\nFixture summary",
       reply: chatPermissionDenied,
     },
-    { role: "no-access", input: "project status", reply: chatPermissionDenied },
+    {
+      role: "no-access",
+      input: "project status",
+      reply: chatPermissionDenied,
+    },
+    ...(shared
+      ? ([
+          { role: "no-access", input: "Hello", reply: chatPermissionDenied },
+        ] as const)
+      : []),
   ] as const;
 
   try {
@@ -252,11 +287,13 @@ test("project-only Teams accepts four role-specific mentions without an ordinary
       signingKeyPath,
       tokenEnv,
       headersEnv: {},
-      routes: users.map(({ conversation, id, generation }) => ({
-        conversation,
-        id,
-        generation,
-      })),
+      routes: shared
+        ? [sharedRoute]
+        : users.map(({ conversation, id, generation }) => ({
+            conversation,
+            id,
+            generation,
+          })),
     };
     config.access.users = [];
     config.access.projectOnly = true;
@@ -277,19 +314,40 @@ test("project-only Teams accepts four role-specific mentions without an ordinary
         from: { id: `29:${user.role}`, aadObjectId: user.actorId },
         conversation: {
           id: user.conversation,
-          conversationType: "personal",
+          conversationType: conversationKind,
           tenantId: TENANT_ID,
         },
         timestamp: new Date().toISOString(),
         text: `${mention} ${scenario.input}`,
         entities: [
-          { type: "mention", text: mention, mentioned: { id: `28:${APP_ID}` } },
+          {
+            type: "mention",
+            text: mention,
+            mentioned: { id: `28:${APP_ID}` },
+          },
         ],
-        ...(scenario.role === "expert" && { replyToId: "12345" }),
+        ...(!shared && scenario.role === "expert" && { replyToId: "12345" }),
       });
 
       expect(await fixture.registration.accept(request)).toBe(true);
       expect(fixture.sent.at(-1)?.activity.text).toBe(scenario.reply);
+
+      if (shared) {
+        expect(fixture.sent.at(-1)?.activity).toMatchObject({
+          recipient: { id: request.from.id, role: "user" },
+          entities: [{ type: "activityTreatment", treatment: "targeted" }],
+        });
+        expect(fixture.sent.at(-1)?.activity.replyToId).toBeUndefined();
+        const calls = api.mock.calls.length;
+        expect(
+          await fixture.registration.accept({
+            ...request,
+            id: `plain-${index}`,
+            entities: [],
+          }),
+        ).toBe(true);
+        expect(api.mock.calls.length).toBe(calls);
+      }
     }
 
     const before = api.mock.calls.length;
@@ -323,11 +381,18 @@ test("project-only Teams accepts four role-specific mentions without an ordinary
           id: "blanket-deny",
           timestamp: new Date().toISOString(),
           conversation: {
-            id: "personal-contributor",
-            conversationType: "personal",
+            id: shared ? sharedRoute.conversation : "personal-contributor",
+            conversationType: conversationKind,
             tenantId: TENANT_ID,
           },
-          text: "project status",
+          text: `${mention} project status`,
+          entities: [
+            {
+              type: "mention",
+              text: mention,
+              mentioned: { id: `28:${APP_ID}` },
+            },
+          ],
         }),
       ),
     ).toBe(true);
@@ -344,11 +409,18 @@ test("project-only Teams accepts four role-specific mentions without an ordinary
           id: "blanket-user-deny",
           timestamp: new Date().toISOString(),
           conversation: {
-            id: "personal-contributor",
-            conversationType: "personal",
+            id: shared ? sharedRoute.conversation : "personal-contributor",
+            conversationType: conversationKind,
             tenantId: TENANT_ID,
           },
-          text: "project status",
+          text: `${mention} project status`,
+          entities: [
+            {
+              type: "mention",
+              text: mention,
+              mentioned: { id: `28:${APP_ID}` },
+            },
+          ],
         }),
       ),
     ).toBe(true);
@@ -362,7 +434,7 @@ test("project-only Teams accepts four role-specific mentions without an ordinary
     delete process.env[tokenEnv];
     await fixture.close();
   }
-});
+}
 
 test("Teams replies once to a denied verified sender without admitting its input", async () => {
   const release = Promise.withResolvers<void>();

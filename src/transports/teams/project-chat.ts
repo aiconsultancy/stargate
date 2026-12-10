@@ -1,17 +1,23 @@
 import {
   ProjectChatAccess,
+  type ProjectChatMessage,
   isExplicitProjectCommand,
   projectQuestionNotSent,
 } from "../../gateway/project-chat";
 import type { TeamsConfig } from "../../config";
 import type { Store } from "../../gateway/store";
 import type { TeamsActivity } from "./activity";
-import { type ConnectorClient, isDefiniteRefusal } from "./connector";
+import {
+  type ConnectorClient,
+  type OutgoingActivity,
+  isDefiniteRefusal,
+} from "./connector";
 import { RetryTeamsActivity } from "./http";
 import {
   conversationAccess,
   deniedTeamsUser,
   extractText,
+  hasBotMention,
   quotedReplies,
   verifiedTeamsHuman,
 } from "./teams";
@@ -90,13 +96,16 @@ async function receiveTeamsProjectChat(input: {
       : undefined;
   }
 
+  const shared = access.isSharedTeams(conversationId);
+  const conversationKind = shared ? "groupChat" : "personal";
   const actorId = verifiedTeamsHuman(config, activity);
 
   if (
     !actorId ||
-    activity.conversation.conversationType !== "personal" ||
+    activity.conversation.conversationType !== conversationKind ||
+    (shared && (!activity.from.id || !hasBotMention(activity))) ||
     deniedTeamsUser(config, actorId) ||
-    !conversationAccess(config, conversationId, true) ||
+    !conversationAccess(config, conversationId, !shared) ||
     store.projectChat.finished(scope, eventId)
   ) {
     return true;
@@ -105,17 +114,20 @@ async function receiveTeamsProjectChat(input: {
   const quote = quotedReplies(activity.text, activity.entities);
   const text = extractText({ ...activity, text: quote.body });
   const sourceAt = Date.parse(activity.timestamp ?? "");
-  const replyTo = activity.replyToId ?? quote.verifiedReference;
 
-  if (!text || !Number.isSafeInteger(sourceAt)) {
+  const replyTo = shared
+    ? undefined
+    : (activity.replyToId ?? quote.verifiedReference);
+
+  if ((!shared && !text) || !Number.isSafeInteger(sourceAt)) {
     return true;
   }
 
-  const request = {
+  const request: ProjectChatMessage = {
     appId,
     tenantId,
     conversationId,
-    conversationKind: "personal" as const,
+    conversationKind,
     actorId,
     eventId,
     sourceAt,
@@ -129,6 +141,18 @@ async function receiveTeamsProjectChat(input: {
 
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
 
+  const outgoing = (text: string, replyToId?: string): OutgoingActivity => ({
+    type: "message",
+    text,
+    textFormat: "plain",
+    ...(shared
+      ? {
+          recipient: { id: activity.from.id, role: "user" },
+          entities: [{ type: "activityTreatment", treatment: "targeted" }],
+        }
+      : replyToId && { replyToId }),
+  });
+
   const question = await access.requestedQuestion(
     request,
     deadline,
@@ -137,7 +161,7 @@ async function receiveTeamsProjectChat(input: {
         const sent = await connector.sendToConversation(
           activity.serviceUrl,
           conversationId,
-          { type: "message", text, textFormat: "plain" },
+          outgoing(text),
           { signal: sendSignal, retryServerErrors: false },
         );
 
@@ -184,12 +208,7 @@ async function receiveTeamsProjectChat(input: {
       await connector.sendToConversation(
         activity.serviceUrl,
         conversationId,
-        {
-          type: "message",
-          text: response,
-          textFormat: "plain",
-          replyToId: activity.id,
-        },
+        outgoing(response, activity.id),
         { signal, retryServerErrors: false },
       );
       store.projectChat.finish(scope, eventId);
