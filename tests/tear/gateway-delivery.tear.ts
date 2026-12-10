@@ -1,5 +1,5 @@
 import pino, { type Logger } from "pino";
-import { assert, choice, host, test } from "@anomaly/tear/mbt";
+import { assert, choice, host, test, type HostCtx } from "@anomaly/tear/mbt";
 import type { AgentBackend } from "../../src/backends/backend";
 import { openStore } from "../../src/app/open-store";
 import type { TransportDelivery } from "../../src/gateway/ports";
@@ -37,9 +37,9 @@ type App = {
   acks: { eventId: string; rowExists: boolean }[];
   prompts: Record<string, number>;
   cancelledWhileQueued: string[];
-  gates: PromiseWithResolvers<void>[];
-  inFlight: Promise<unknown>[];
-  promptStarted?: PromiseWithResolvers<void>;
+  gates: Map<string, PromiseWithResolvers<void>>;
+  inFlight: Map<number, { run: Promise<unknown>; slot: string }>;
+  starts: Map<string, PromiseWithResolvers<void>>;
 };
 
 const slots = [0, 1, 2];
@@ -78,8 +78,9 @@ const gatewayHost = host<App, Act, void, Snap>({
       acks: [],
       prompts: {},
       cancelledWhileQueued: [],
-      gates: [],
-      inFlight: [],
+      gates: new Map(),
+      inFlight: new Map(),
+      starts: new Map(),
     };
 
     const backend: AgentBackend = {
@@ -90,8 +91,8 @@ const gatewayHost = host<App, Act, void, Snap>({
         const slot = slotOfText(text);
         app.prompts[slot] = (app.prompts[slot] ?? 0) + 1;
         const gate = Promise.withResolvers<void>();
-        app.gates.push(gate);
-        app.promptStarted?.resolve();
+        app.gates.set(slot, gate);
+        app.starts.get(slot)?.resolve();
         await gate.promise;
 
         return `answer ${slot}`;
@@ -118,121 +119,9 @@ const gatewayHost = host<App, Act, void, Snap>({
 
     return app;
   },
-  async act(app, action, ctx) {
-    if ("Deliver" in action) {
-      const { slot } = action.Deliver;
-      const eventId = slotEvent(slot);
-      const body = event(`<@UBOT> ask ${slot}`, slotTs(slot));
-      const open = () => app.intakeOpen;
-
-      const request: SocketRequest = {
-        type: "events_api",
-        body,
-        ack: async () => {
-          app.acks.push({
-            eventId,
-            rowExists: app.store.jobByEvent(app.gateway.key, eventId) !== null,
-          });
-        },
-      };
-
-      if (ctx.bug === "ack-before-persist") {
-        await request.ack();
-        await app.gateway.receive(body, open);
-
-        return;
-      }
-
-      await handleSlackRequest(
-        request,
-        (intake) => app.gateway.receive(intake, open),
-        app.log,
-        undefined,
-        open,
-      );
-
-      return;
-    }
-
-    if ("Intake" in action) {
-      app.intakeOpen = action.Intake.open;
-
-      return;
-    }
-
-    if ("Post" in action) {
-      app.postFails = action.Post.fail;
-
-      return;
-    }
-
-    if ("Work" in action) {
-      const ready = app.store.ready(
-        app.gateway.key,
-        Number.MAX_SAFE_INTEGER,
-        8,
-      );
-
-      const job =
-        ready.find((item) => item.status === "responding") ?? ready[0];
-
-      if (!job) {
-        return;
-      }
-
-      if (
-        ctx.bug === "rerun-on-delivery-retry" &&
-        job.status === "responding"
-      ) {
-        const slot = slotOfText(job.text);
-        app.prompts[slot] = (app.prompts[slot] ?? 0) + 1;
-      }
-
-      const started = Promise.withResolvers<void>();
-      app.promptStarted = started;
-      const run = app.gateway.process(job, new AbortController().signal);
-      app.inFlight.push(run.catch(() => {}));
-      await Promise.race([run, started.promise]);
-
-      return;
-    }
-
-    if ("Finish" in action) {
-      const gates = app.gates.splice(0);
-      const runs = app.inFlight.splice(0);
-
-      for (const gate of gates) {
-        gate.resolve();
-      }
-
-      await Promise.all(runs);
-
-      return;
-    }
-
-    if ("Stop" in action) {
-      const job = app.store.jobByEvent(
-        app.gateway.key,
-        slotEvent(action.Stop.slot),
-      );
-
-      if (!job) {
-        return;
-      }
-
-      if (job.status === "queued") {
-        app.cancelledWhileQueued.push(String(action.Stop.slot));
-      }
-
-      app.gateway.stopTurn(job.conversation, job.thread);
-
-      return;
-    }
-
-    app.store.recover(app.gateway.key);
-    app.gates.length = 0;
-    app.inFlight.length = 0;
-  },
+  act: (app, action, ctx) => perform(app, action, ctx),
+  round: (app, actions, ctx) =>
+    Promise.all(actions.map((action) => perform(app, action, ctx))),
   observe(app) {
     return {
       errors: app.errors,
@@ -246,11 +135,132 @@ const gatewayHost = host<App, Act, void, Snap>({
   },
 });
 
+async function perform(app: App, action: Act, ctx: HostCtx) {
+  if ("Deliver" in action) {
+    const { slot } = action.Deliver;
+    const eventId = slotEvent(slot);
+    const body = event(`<@UBOT> ask ${slot}`, slotTs(slot));
+    const open = () => app.intakeOpen;
+
+    const request: SocketRequest = {
+      type: "events_api",
+      body,
+      ack: async () => {
+        app.acks.push({
+          eventId,
+          rowExists: app.store.jobByEvent(app.gateway.key, eventId) !== null,
+        });
+      },
+    };
+
+    if (ctx.bug === "ack-before-persist") {
+      await request.ack();
+      await app.gateway.receive(body, open);
+
+      return;
+    }
+
+    await handleSlackRequest(
+      request,
+      (intake) => app.gateway.receive(intake, open),
+      app.log,
+      undefined,
+      open,
+    );
+
+    return;
+  }
+
+  if ("Intake" in action) {
+    app.intakeOpen = action.Intake.open;
+
+    return;
+  }
+
+  if ("Post" in action) {
+    app.postFails = action.Post.fail;
+
+    return;
+  }
+
+  if ("Work" in action) {
+    const ready = app.store.ready(app.gateway.key, Number.MAX_SAFE_INTEGER, 8);
+
+    const free = ready.filter((item) => !app.inFlight.has(item.id));
+
+    const job = free.find((item) => item.status === "responding") ?? free[0];
+
+    if (!job) {
+      return;
+    }
+
+    if (ctx.bug === "rerun-on-delivery-retry" && job.status === "responding") {
+      const slot = slotOfText(job.text);
+      app.prompts[slot] = (app.prompts[slot] ?? 0) + 1;
+    }
+
+    const slot = slotOfText(job.text);
+    const started = Promise.withResolvers<void>();
+    app.starts.set(slot, started);
+
+    const run = app.gateway
+      .process(job, new AbortController().signal)
+      .catch(() => {});
+
+    app.inFlight.set(job.id, { run, slot });
+    void run.finally(() => app.inFlight.delete(job.id));
+    await Promise.race([run, started.promise]);
+
+    return;
+  }
+
+  if ("Finish" in action) {
+    // Only turns already waiting at the agent can finish; a turn that has not
+    // Reached the agent yet is left running.
+    const gated = [...app.inFlight.values()].filter((item) =>
+      app.gates.has(item.slot),
+    );
+
+    for (const gate of app.gates.values()) {
+      gate.resolve();
+    }
+
+    app.gates.clear();
+    await Promise.all(gated.map((item) => item.run));
+
+    return;
+  }
+
+  if ("Stop" in action) {
+    const job = app.store.jobByEvent(
+      app.gateway.key,
+      slotEvent(action.Stop.slot),
+    );
+
+    if (!job) {
+      return;
+    }
+
+    if (job.status === "queued") {
+      app.cancelledWhileQueued.push(String(action.Stop.slot));
+    }
+
+    app.gateway.stopTurn(job.conversation, job.thread);
+
+    return;
+  }
+
+  app.store.recover(app.gateway.key);
+  app.gates.clear();
+  app.inFlight.clear();
+}
+
 export default test<Act, undefined, { gateway: typeof gatewayHost }>({
   id: "gateway-delivery",
   description:
     "Slack intake persists before ACK; redelivery, delivery retry and crash recovery never rerun the agent",
   maxSteps: 20,
+  concurrency: 3,
   bug: "ack-before-persist",
   hosts: { gateway: gatewayHost },
   choices: () => [

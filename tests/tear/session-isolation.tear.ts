@@ -14,8 +14,7 @@ type Act =
 type Snap = {
   running: { conversation: string; pin: string | null }[];
   startedWhileHeld: number;
-  texts: string[];
-  uncertain: string[];
+  uncertain: { eventId: string; requeued: boolean }[];
 };
 
 type Tracked = {
@@ -28,7 +27,6 @@ type Tracked = {
 type App = {
   store: Store;
   tracked: Tracked[];
-  texts: string[];
   uncertain: string[];
   held: string[];
   startedWhileHeld: number;
@@ -89,7 +87,6 @@ const sessionModel = host<App, Act, void, Snap>({
     return {
       store,
       tracked: [],
-      texts: [],
       uncertain: [],
       held: [],
       startedWhileHeld: 0,
@@ -110,7 +107,6 @@ const sessionModel = host<App, Act, void, Snap>({
 
       if (job) {
         app.tracked.push({ id: job.id, botKey, conversation, pin: null });
-        app.texts.push(text);
       }
 
       return;
@@ -213,11 +209,10 @@ const sessionModel = host<App, Act, void, Snap>({
     }
 
     const { outcome } = action.Settle;
-    const text = (JSON.parse(pending.payload) as Incoming).text;
 
     if (outcome === "uncertain") {
       app.store.threadFollowUps.settleFollowUp(pending, "uncertain");
-      app.uncertain.push(text);
+      app.uncertain.push(pending.eventId);
 
       if (ctx.bug === "requeue-uncertain-followup") {
         const copy: Incoming = {
@@ -225,9 +220,7 @@ const sessionModel = host<App, Act, void, Snap>({
           eventId: `${pending.eventId}-retry`,
         };
 
-        if (app.store.enqueue(copy)) {
-          app.texts.push(text);
-        }
+        app.store.enqueue(copy);
       }
 
       return;
@@ -239,7 +232,16 @@ const sessionModel = host<App, Act, void, Snap>({
     );
 
     if (outcome === "refused") {
-      app.texts.push(text);
+      const job = app.store.jobByEvent(at(bots, 0), pending.eventId);
+
+      if (job) {
+        app.tracked.push({
+          id: job.id,
+          botKey: at(bots, 0),
+          conversation: job.conversation,
+          pin: null,
+        });
+      }
     }
   },
   observe(app) {
@@ -249,8 +251,12 @@ const sessionModel = host<App, Act, void, Snap>({
         pin: job.pin,
       })),
       startedWhileHeld: app.startedWhileHeld,
-      texts: app.texts,
-      uncertain: app.uncertain,
+      uncertain: app.uncertain.map((eventId) => ({
+        eventId,
+        requeued: [eventId, `${eventId}-retry`].some(
+          (id) => app.store.jobByEvent(at(bots, 0), id) !== null,
+        ),
+      })),
     };
   },
   close(app) {
@@ -263,6 +269,7 @@ export default test<Act, undefined, { sessions: typeof sessionModel }>({
   description:
     "One running turn per conversation and pinned session; uncertain steers are never requeued; holds block admission only",
   maxSteps: 20,
+  concurrency: 3,
   bug: "allow-overlap-pinned-session",
   hosts: { sessions: sessionModel },
   choices: () => [
@@ -314,13 +321,11 @@ export default test<Act, undefined, { sessions: typeof sessionModel }>({
       "a turn started while its session was held",
     );
 
-    for (const text of snap.uncertain) {
-      const copies = snap.texts.filter((item) => item === text).length;
-
+    for (const followUp of snap.uncertain) {
       assert(
-        copies === 0,
+        !followUp.requeued,
         "requeue-uncertain-followup",
-        `uncertain steer "${text}" was requeued as a turn`,
+        `uncertain steer ${followUp.eventId} was requeued as a turn`,
       );
     }
   },
