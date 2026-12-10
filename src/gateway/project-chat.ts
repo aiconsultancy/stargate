@@ -75,6 +75,9 @@ const unavailable = "Project chat is unavailable right now. Please try again.";
 const uncertainWrite =
   "I could not confirm whether your project request was recorded. Check the existing project record before sending a new request.";
 
+const deniedDelivery = `${chatPermissionDenied} A previous request may already be recorded. Check the project record before sending it again.`;
+const replyRetentionMs = 24 * 60 * 60_000;
+
 const help =
   "You can ask for project status, submit an issue request, or reply to a project question here.";
 
@@ -333,8 +336,8 @@ export class ProjectChatAccess {
       const definitiveRefusal =
         error instanceof ProjectChatError && error.accessDenied;
 
-      if (writeNeedsConfirmation && !(definitiveRefusal && applied)) {
-        return uncertainWrite;
+      if (writeNeedsConfirmation) {
+        return definitiveRefusal && applied ? deniedDelivery : uncertainWrite;
       }
 
       return definitiveRefusal ? chatPermissionDenied : unavailable;
@@ -667,6 +670,10 @@ export class ProjectChatReceipts {
       admissionId TEXT, applyState TEXT,
       PRIMARY KEY (scope, eventId));
       CREATE INDEX IF NOT EXISTS project_chat_pending_age ON project_chat_pending(received);
+      CREATE TABLE IF NOT EXISTS project_chat_replies (
+        scope TEXT NOT NULL, eventId TEXT NOT NULL, received INTEGER NOT NULL, finished INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (scope, eventId));
+      CREATE INDEX IF NOT EXISTS project_chat_replies_age ON project_chat_replies(received);
       CREATE TABLE IF NOT EXISTS project_chat_question_posts (
         scope TEXT NOT NULL, questionId TEXT NOT NULL, messageId TEXT, PRIMARY KEY (scope, questionId));`);
   }
@@ -700,7 +707,13 @@ export class ProjectChatReceipts {
   }
 
   public finished(scope: string, eventId: string) {
-    return this.event(`project-chat-finished:${scope}`, eventId);
+    return (
+      this.db
+        .query(
+          "SELECT 1 FROM project_chat_replies WHERE scope=? AND eventId=? AND finished=1 AND received>=?",
+        )
+        .get(scope, eventId, Date.now() - replyRetentionMs) !== null
+    );
   }
 
   public recovery(scope: string, eventId: string): ProjectChatRecovery {
@@ -730,14 +743,18 @@ export class ProjectChatReceipts {
 
   public finish(scope: string, eventId: string) {
     this.db.transaction(() => {
-      this.event(`project-chat-finished:${scope}`, eventId, true);
+      this.db
+        .query(
+          "INSERT INTO project_chat_replies (scope,eventId,received,finished) VALUES (?,?,?,1) ON CONFLICT(scope,eventId) DO UPDATE SET finished=1",
+        )
+        .run(scope, eventId, Date.now());
       this.db
         .query("DELETE FROM project_chat_pending WHERE scope=? AND eventId=?")
         .run(scope, eventId);
     })();
   }
 
-  public event(botKey: string, eventId: string, protect = false) {
+  private reserve(botKey: string, eventId: string, protect = false) {
     if (protect) {
       this.db
         .query(
@@ -756,7 +773,7 @@ export class ProjectChatReceipts {
   }
 
   public conversation(scope: string, conversation: string, reserve = false) {
-    return this.event(
+    return this.reserve(
       `project-chat-conversation:${scope}`,
       conversation,
       reserve,
@@ -764,7 +781,7 @@ export class ProjectChatReceipts {
   }
 
   public namespaceReserved(scope: string, reserve = false) {
-    return this.event("project-chat-namespace", scope, reserve);
+    return this.reserve("project-chat-namespace", scope, reserve);
   }
 
   public questionRecovery(
@@ -798,18 +815,27 @@ export class ProjectChatReceipts {
   }
 
   public claimReply(scope: string, eventId: string) {
-    return (
+    return this.db.transaction(() => {
+      const now = Date.now();
       this.db
-        .query(
-          "INSERT OR IGNORE INTO ignored_events (botKey,eventId) VALUES (?,?)",
-        )
-        .run(`project-chat-reply:${scope}`, eventId).changes > 0
-    );
+        .query("DELETE FROM project_chat_replies WHERE received < ?")
+        .run(now - replyRetentionMs);
+
+      return (
+        this.db
+          .query(
+            "INSERT OR IGNORE INTO project_chat_replies (scope,eventId,received) VALUES (?,?,?)",
+          )
+          .run(scope, eventId, now).changes === 1
+      );
+    })();
   }
 
   public releaseReply(scope: string, eventId: string) {
     this.db
-      .query("DELETE FROM ignored_events WHERE botKey=? AND eventId=?")
-      .run(`project-chat-reply:${scope}`, eventId);
+      .query(
+        "DELETE FROM project_chat_replies WHERE scope=? AND eventId=? AND finished=0",
+      )
+      .run(scope, eventId);
   }
 }

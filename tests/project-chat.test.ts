@@ -260,7 +260,7 @@ test("a failed transport send can reauthorise delivery without repeating a commi
     });
     expect(await respond()).toBe("Created TEST-1.");
     canDeliver = false;
-    expect(await respond()).toBe(chatPermissionDenied);
+    expect(await respond()).toStartWith(chatPermissionDenied);
     expect(operations).toEqual([
       "admit",
       "apply",
@@ -343,6 +343,29 @@ test("expiry removes old admissions that never applied and preserves interrupted
     expect(db.query("SELECT eventId FROM project_chat_pending").all()).toEqual([
       { eventId: message.eventId },
     ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("expiry removes reply markers and keeps retired conversation reservations", () => {
+  const db = new Database(":memory:");
+  db.run(
+    "CREATE TABLE ignored_events (botKey TEXT NOT NULL, eventId TEXT NOT NULL, PRIMARY KEY (botKey,eventId))",
+  );
+  const receipts = new ProjectChatReceipts(db);
+
+  try {
+    receipts.conversation("test-chat", "personal", true);
+    receipts.namespaceReserved("test-chat", true);
+    expect(receipts.claimReply("test-chat", "answered")).toBe(true);
+    receipts.finish("test-chat", "answered");
+    expect(receipts.finished("test-chat", "answered")).toBe(true);
+    db.run("UPDATE project_chat_replies SET received=0");
+    expect(receipts.claimReply("test-chat", "new")).toBe(true);
+    expect(receipts.finished("test-chat", "answered")).toBe(false);
+    expect(receipts.conversation("test-chat", "personal")).toBe(true);
+    expect(receipts.namespaceReserved("test-chat")).toBe(true);
   } finally {
     db.close();
   }

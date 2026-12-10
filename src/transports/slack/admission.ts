@@ -195,9 +195,7 @@ export class SlackAdmission {
     const scope = this.projectChatScope;
 
     if (!this.projectChat?.has(message.channel)) {
-      const reserved =
-        store.projectChat.conversation(scope, message.channel) ||
-        store.projectChat.event(scope, message.eventId);
+      const reserved = store.projectChat.conversation(scope, message.channel);
 
       return reserved ||
         (isExplicitProjectCommand(message.text) &&
@@ -205,8 +203,6 @@ export class SlackAdmission {
         ? true
         : undefined;
     }
-
-    store.projectChat.event(scope, message.eventId, true);
 
     if (
       !message.allowed ||

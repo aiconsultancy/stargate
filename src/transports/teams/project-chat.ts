@@ -80,9 +80,7 @@ async function receiveTeamsProjectChat(input: {
       return;
     }
 
-    const reserved =
-      store.projectChat.conversation(scope, conversationId) ||
-      store.projectChat.event(scope, eventId);
+    const reserved = store.projectChat.conversation(scope, conversationId);
 
     return reserved ||
       (isExplicitProjectCommand(extractText(activity)) &&
@@ -92,7 +90,6 @@ async function receiveTeamsProjectChat(input: {
   }
 
   const actorId = verifiedTeamsHuman(config, activity);
-  store.projectChat.event(scope, eventId, true);
 
   if (
     !actorId ||
