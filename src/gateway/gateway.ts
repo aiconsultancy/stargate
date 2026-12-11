@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { Effect, FiberMap, Schedule } from "effect";
+import { Effect, Fiber, FiberMap, Schedule } from "effect";
 import type { Logger } from "pino";
 import {
   ActivityDelivery,
@@ -1222,28 +1222,37 @@ export class Gateway {
   }
 
   /**
-   * Supervise this bot until the signal aborts. One scope owns the per-
-   * conversation slots, the transcript watch and activity reporting. A failed
-   * poll closes that scope, stops the watch and rejects, so the runtime can
-   * restart Stargate instead of leaving a silent, half-stopped worker.
+   * Promise boundary for callers that own a signal, such as tests. The
+   * runtime runs `supervision()` in its own scope instead.
    */
   public async work(signal: AbortSignal) {
-    const stopQuestions = () => {
-      this.questionLifetime.abort();
-    };
+    await runAbortable(this.supervision(), signal).catch((error: unknown) => {
+      if (!signal.aborted) {
+        throw error;
+      }
+    });
+  }
 
-    signal.addEventListener("abort", stopQuestions, { once: true });
-
-    try {
-      await runAbortable(this.supervise(), signal).catch((error: unknown) => {
-        if (!signal.aborted) {
-          throw error;
-        }
-      });
-    } finally {
-      stopQuestions();
-      signal.removeEventListener("abort", stopQuestions);
-    }
+  /**
+   * Supervise this bot until interrupted. One scope owns the per-
+   * conversation slots, the transcript watch and activity reporting. A failed
+   * poll closes that scope, stops the watch and fails, so the runtime can
+   * restart Stargate instead of leaving a silent, half-stopped worker.
+   */
+  public supervision(): Effect.Effect<void> {
+    return Effect.scoped(
+      Effect.gen({ self: this }, function* () {
+        const worker = yield* Effect.forkScoped(this.supervise());
+        // Registered after the fork, so shutdown ends native clarification
+        // Waits before it interrupts the worker, whatever stage it is in.
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            this.questionLifetime.abort();
+          }),
+        );
+        yield* Fiber.join(worker);
+      }),
+    );
   }
 
   private supervise() {
