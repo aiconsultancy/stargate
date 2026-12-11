@@ -102,6 +102,10 @@ function openTeamsConversation(input: {
               log.warn(message);
             },
             {
+              // A participant registration shares the operator's logger.
+              info: (fields, message) => {
+                log.info({ ...fields, registration: teams.id }, message);
+              },
               ...(input.participant && { participant: input.participant }),
               ...(input.auditDecision && {
                 auditDecision: input.auditDecision,

@@ -23,6 +23,14 @@
 
 ### Changes
 
+- Each Teams message queued as a job logs one info line with the job, the
+  attachments Teams sent by kind, and the images, documents and library files
+  Stargate kept, without file names, links or text. When the gateway fails to
+  download or check a turn's files, or to extract text from its Office files,
+  before submitting its prompt to the backend, it logs the job and the failed
+  step as a warning. See
+  [Teams](docs/teams.md#attachment-intake-log).
+
 - In a Teams channel or group chat, including a shared project chat with the
   agent handler, an edit that contains a mention of the bot can start work for
   that registration's agent. Editing a message the same registration and

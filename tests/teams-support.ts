@@ -15,6 +15,7 @@ import type {
   OutgoingActivity,
 } from "../src/transports/teams/connector";
 import type { TeamsDocuments } from "../src/transports/teams/inbound-documents";
+import type { TeamsIntakeLog } from "../src/transports/teams/message-input";
 import {
   type TeamsActivity,
   TeamsRegistration,
@@ -171,6 +172,11 @@ export function registrationFixture(
 
   let store = openStore(storePath);
   let participant: TeamsRegistration | undefined;
+  const intake: Parameters<TeamsIntakeLog>[] = [];
+
+  const info: TeamsIntakeLog = (fields, message) => {
+    intake.push([fields, message]);
+  };
 
   let registration = new TeamsRegistration(
     config,
@@ -178,13 +184,18 @@ export function registrationFixture(
     store,
     backend,
     () => {},
-    { connector, ...(options.documents && { documents: options.documents }) },
+    {
+      connector,
+      info,
+      ...(options.documents && { documents: options.documents }),
+    },
   );
 
   return {
     config,
     backend,
     sent,
+    intake,
     get store() {
       return store;
     },
@@ -234,7 +245,7 @@ export function registrationFixture(
         store,
         backend,
         () => {},
-        { connector, ...(participant && { participant }) },
+        { connector, info, ...(participant && { participant }) },
       );
     },
     async close() {

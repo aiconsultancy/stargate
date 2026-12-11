@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Predicate, Schema } from "effect";
 import {
   settingsDefault,
   settingsPattern,
@@ -114,3 +114,25 @@ export const designCardInvokeSchema = Schema.Struct({
 });
 
 export type DesignCardInvoke = typeof designCardInvokeSchema.Type;
+
+/** Teams' content type for a file uploaded to a personal chat. */
+export const teamsFileUpload =
+  "application/vnd.microsoft.teams.file.download.info";
+
+/** An attachment's content type without parameters, in lower case. */
+export function attachmentType(contentType: string | undefined) {
+  return contentType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+}
+
+/** Counts the `<attachment id>` markers Teams puts in the message HTML. */
+export function attachmentMarkers(activity: TeamsActivity) {
+  return [
+    activity.text,
+    ...(activity.attachments ?? []).map((item) => item.content),
+  ]
+    .filter((part) => Predicate.isString(part))
+    .reduce(
+      (count, part) => count + part.split("<attachment id=").length - 1,
+      0,
+    );
+}

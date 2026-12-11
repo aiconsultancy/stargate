@@ -265,6 +265,38 @@ consent permission available on 15 January 2027. Include that permission in
 the Teams manifest by 1 March 2027 for continued document receipt. See
 [Microsoft's bot file authentication guidance](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4#authenticate-bot-file-requests).
 
+### Attachment intake log
+
+Stargate writes one info line to the service log in two cases:
+`Teams message attachments` when it queues a job for a new Teams message, and
+`Teams message has no text or usable attachments` when it ignores a message
+with neither. A redelivery or edit of a queued message writes no second line,
+and a message refused at intake writes none. The line records what Teams sent
+and what Stargate kept, with no file names, links, sender or message text:
+
+- `job` is the job Stargate queued, and is absent from the ignored-message
+  line. Gateway lines about the same request carry the same `job`. `message`
+  is the Teams message ID, which the job records as its thread.
+- `registration` names the Teams registration. `conversationType` is
+  `personal`, `groupChat` or `channel`, `route` is `standard` or
+  `project agent`, and `edited` marks an edit.
+- `attachments` counts what Teams sent by kind: `image`, `fileUpload`,
+  `fileReference`, `html`, `card` or `other`. `markers` counts literal
+  `<attachment id=` markers in the message text and string-valued attachment
+  bodies.
+- `images` and `documents` count the files kept for the job.
+  `imageUnavailable` marks a failure while preparing inline images, and
+  `documentsRefused` marks uploads reported as unavailable, which replace
+  every other file, images included. A project agent route adds
+  `libraryDocuments` and `libraryFileMissing`.
+
+A participant registration receives messages with their attachments already
+removed, so its lines show an empty `attachments` count, though `markers` can
+still count markers left in the text. Teams delivers document uploads to a bot only
+in personal chats, so a group chat or channel message normally shows no
+`fileUpload` even when the person attached a file. See
+[Microsoft's file guidance](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4#receive-files).
+
 ## Fleet roles and commissioning
 
 An optional `fleetPolicy` can describe a rear admiral, captain or crew member,

@@ -29,6 +29,11 @@ export function imageView(service: string, value: string): string {
   return value;
 }
 
+/** Teams marks a pasted inline image by its content type. */
+export function isIncomingImage(contentType: string | undefined) {
+  return contentType?.toLowerCase().startsWith("image/") === true;
+}
+
 export function incomingImageRefs(
   service: string,
   attachments: readonly IncomingImage[] = [],
@@ -37,7 +42,7 @@ export function incomingImageRefs(
   let unavailable = false;
 
   for (const item of attachments) {
-    if (!item.contentType?.toLowerCase().startsWith("image/")) {
+    if (!isIncomingImage(item.contentType)) {
       continue;
     }
 

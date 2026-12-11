@@ -1316,6 +1316,7 @@ describe("Teams personal document receipt", () => {
 
   test("the gateway reports unavailable documents to the original Teams request", async () => {
     const fixture = documentFixture(() => new Response(null, { status: 403 }));
+    const logged: string[] = [];
 
     const backend = Object.assign(fixture.backend, {
       supportsAttachments: true,
@@ -1329,7 +1330,10 @@ describe("Teams personal document receipt", () => {
       fixture.store,
       backend,
       fixture.registration.delivery,
-      pino({ enabled: false }),
+      pino(
+        { level: "info" },
+        { write: (line: string) => void logged.push(line) },
+      ),
       undefined,
       undefined,
       fixture.registration.transport,
@@ -1352,6 +1356,14 @@ describe("Teams personal document receipt", () => {
 
       await gateway.process(job, new AbortController().signal);
       expect(prompt).not.toHaveBeenCalled();
+      // The intake line and the gateway warning name the same job.
+      expect(fixture.intake.map(([fields]) => fields.job)).toEqual([job.id]);
+      expect(logged.join("")).toContain(
+        JSON.stringify({ job: job.id, files: 1, step: "download" }).slice(
+          1,
+          -1,
+        ),
+      );
 
       const messages = fixture.sent
         .filter((entry) => entry.activity.type === "message")
@@ -1403,6 +1415,178 @@ describe("Teams personal document receipt", () => {
           fixture.store.attachmentRecords.inputFiles(job.id),
         ]),
       ).toEqual([[current.text, []]]);
+      expect(
+        fixture.intake.map(([fields, message]) => [
+          fields.job,
+          fields.message,
+          fields.attachments,
+          fields.documents,
+          message,
+        ]),
+      ).toEqual([
+        [
+          undefined,
+          "file-only",
+          { fileUpload: 1 },
+          0,
+          "Teams message has no text or usable attachments",
+        ],
+        [
+          jobs[0]?.id,
+          "message-1",
+          { fileUpload: 1 },
+          0,
+          "Teams message attachments",
+        ],
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("intake logs count attachment kinds and kept files, never names, links or text", async () => {
+    const fixture = documentFixture();
+    const screenshot = `${activity().serviceUrl}v3/attachments/real/views/original`;
+
+    const group = {
+      id: "allowed-channel",
+      conversationType: "groupChat" as const,
+      tenantId: TENANT_ID,
+    };
+
+    try {
+      await fixture.registration.accept(
+        activity({
+          text: "PRIVATE_MESSAGE_TEXT",
+          attachments: [
+            file(),
+            { contentType: "image/png", contentUrl: screenshot },
+            {
+              contentType: "text/html",
+              content: '<p>PRIVATE_MESSAGE_TEXT</p><attachment id="a">',
+            },
+            { contentType: "application/vnd.microsoft.card.adaptive" },
+            { contentType: "application/x-private-type" },
+          ],
+        }),
+      );
+      await fixture.registration.accept(
+        activity({
+          id: "group-upload",
+          conversation: group,
+          text: "<at>Captain</at> PRIVATE_MESSAGE_TEXT",
+          entities: [
+            {
+              type: "mention",
+              text: "<at>Captain</at>",
+              mentioned: { id: `28:${APP_ID}` },
+            },
+          ],
+          attachments: [
+            file(),
+            { contentType: "reference" },
+            { contentType: "image/png", contentUrl: screenshot },
+          ],
+        }),
+      );
+
+      const job = (id: string, conversation: string) => {
+        const queued = fixture.store.jobByEvent(
+          fixture.registration.key,
+          `${conversation}:${id}`,
+        );
+
+        if (!queued) {
+          throw new Error(`Missing job for ${id}`);
+        }
+
+        return queued.id;
+      };
+
+      expect(fixture.intake).toEqual([
+        [
+          {
+            job: job("message-1", activity().conversation.id),
+            message: "message-1",
+            conversationType: "personal",
+            route: "standard",
+            attachments: {
+              fileUpload: 1,
+              image: 1,
+              html: 1,
+              card: 1,
+              other: 1,
+            },
+            markers: 1,
+            images: 1,
+            documents: 1,
+            imageUnavailable: false,
+            documentsRefused: false,
+          },
+          "Teams message attachments",
+        ],
+        [
+          {
+            job: job("group-upload", group.id),
+            message: "group-upload",
+            conversationType: "groupChat",
+            route: "standard",
+            attachments: { fileUpload: 1, fileReference: 1, image: 1 },
+            markers: 0,
+            // The refused upload replaces every ref, the screenshot included.
+            images: 0,
+            documents: 0,
+            imageUnavailable: false,
+            documentsRefused: true,
+          },
+          "Teams message attachments",
+        ],
+      ]);
+
+      const logged = JSON.stringify(fixture.intake);
+
+      for (const value of [
+        "PRIVATE_MESSAGE_TEXT",
+        "client-file-name",
+        host,
+        "x-private-type",
+        "attachments/real",
+      ]) {
+        expect(logged).not.toContain(value);
+      }
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("an edit of a queued message writes no second intake line", async () => {
+    const fixture = registrationFixture();
+    const mention = { type: "mention", text: "<at>Captain</at>" };
+
+    const original = activity({
+      id: "queued-then-edited",
+      conversation: {
+        id: "allowed-channel",
+        conversationType: "groupChat",
+        tenantId: TENANT_ID,
+      },
+      text: "<at>Captain</at> Check the permissions",
+      entities: [{ ...mention, mentioned: { id: `28:${APP_ID}` } }],
+    });
+
+    try {
+      expect(await fixture.registration.accept(original)).toBe(true);
+      expect(
+        await fixture.registration.accept({
+          ...original,
+          type: "messageUpdate",
+          channelData: { tenant: { id: TENANT_ID }, eventType: "editMessage" },
+          text: "<at>Captain</at>",
+        }),
+      ).toBe(true);
+      expect(fixture.intake.map(([fields]) => fields.message)).toEqual([
+        "queued-then-edited",
+      ]);
     } finally {
       await fixture.close();
     }
