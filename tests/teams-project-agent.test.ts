@@ -86,8 +86,12 @@ function projectMessage(
   });
 }
 
-function projectFixture(library = false) {
-  const fixture = registrationFixture({ fleet: true, presence: false });
+function projectFixture(library = false, beforeSend?: () => Promise<void>) {
+  const fixture = registrationFixture({
+    fleet: true,
+    presence: false,
+    ...(beforeSend && { beforeSend }),
+  });
 
   const signingKeyPath = join(
     dirname(fixture.config.socketPath),
@@ -112,6 +116,7 @@ function projectFixture(library = false) {
 
   const operations: ReturnType<typeof decodeOperation>[] = [];
   const fileRequests: string[] = [];
+  const outages = new Set([outage]);
 
   const api = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
@@ -148,7 +153,7 @@ function projectFixture(library = false) {
             return new Response(null, { status: 403 });
           }
 
-          if (operation.actorId === outage) {
+          if (outages.has(operation.actorId)) {
             return new Response(null, { status: 503 });
           }
 
@@ -220,6 +225,7 @@ function projectFixture(library = false) {
   return {
     fixture,
     operations,
+    outages,
     fileRequests,
     async close() {
       api.mockRestore();
@@ -653,6 +659,76 @@ test("a member's edit that adds the mention reaches the agent once", async () =>
       ),
     ).toBeFalsy();
   } finally {
+    await close();
+  }
+});
+
+test("an edit after an outage reply starts work once the outage has passed", async () => {
+  const sending = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+
+  const { fixture, operations, outages, close } = projectFixture(false, () => {
+    sending.resolve();
+
+    return release.promise;
+  });
+
+  let replying: Promise<boolean> | undefined;
+
+  try {
+    await fixture.reopen();
+    const original = projectMessage("after-outage", viewer);
+
+    const edit = {
+      ...original,
+      type: "messageUpdate",
+      channelData: { tenant: { id: TENANT_ID }, eventType: "editMessage" },
+    };
+
+    outages.add(viewer);
+    const reply = fixture.registration.accept(original);
+    replying = reply;
+
+    expect(
+      await Promise.race([
+        sending.promise.then(() => "sending"),
+        reply.then(() => "finished"),
+      ]),
+    ).toBe("sending");
+    await expect(fixture.registration.accept(edit)).rejects.toBeInstanceOf(
+      RetryTeamsActivity,
+    );
+    release.resolve();
+    expect(await reply).toBe(true);
+    expect(fixture.sent).toHaveLength(1);
+    expect(await fixture.registration.accept(edit)).toBe(true);
+    expect(operations).toHaveLength(2);
+    expect(
+      fixture.store.jobByEvent(
+        fixture.registration.key,
+        `${chat}:after-outage`,
+      ),
+    ).toBeFalsy();
+
+    outages.delete(viewer);
+    expect(await fixture.registration.accept(original)).toBe(true);
+    expect(operations).toHaveLength(2);
+    expect(await fixture.registration.accept(edit)).toBe(true);
+    expect(await fixture.registration.accept(edit)).toBe(true);
+    expect(operations).toHaveLength(3);
+    expect(fixture.sent).toHaveLength(1);
+    expect(
+      fixture.store.jobByEvent(
+        fixture.registration.key,
+        `${chat}:after-outage`,
+      ),
+    ).toMatchObject({ status: "queued", user: viewer });
+    expect(
+      fixture.store.ready(fixture.registration.key, Date.now(), 10),
+    ).toHaveLength(1);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([replying]);
     await close();
   }
 });

@@ -28,7 +28,9 @@
   that registration's agent. Editing a message the same registration and
   backend already queued starts nothing. Edits are ignored in the design review
   chat, are not forwarded to participant registrations, and get no permission
-  denial or project chat refusal or outage reply at intake.
+  denial or project chat refusal or outage reply at intake. An edit can still
+  start work after such a reply to the original message, for example once an
+  outage has passed.
 
 - Agent dispatch pauses pick-up requests and offers while an issue waits
   on a person. Assignment handoffs stay paused across restarts and
