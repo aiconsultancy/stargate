@@ -628,6 +628,46 @@ test("queues a text-only project agent turn without reading library files", asyn
   }
 });
 
+test("reads library files when Teams marks them only in the message HTML", async () => {
+  const { fixture, close } = projectFixture(true);
+
+  const read = spyOn(TeamsProjectFiles.prototype, "read").mockResolvedValue([
+    { name: "plan.txt", text: "Plan" },
+  ]);
+
+  try {
+    await fixture.reopen();
+
+    const message = {
+      ...projectMessage("html-file", viewer),
+      attachments: [
+        {
+          contentType: "text/html",
+          content: '<p>See this</p><attachment id="file-1"></attachment>',
+        },
+      ],
+    };
+
+    expect(await fixture.registration.accept(message)).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(
+      fixture.store.jobByEvent(
+        fixture.registration.key,
+        `${chat}:${message.id}`,
+      ),
+    ).toMatchObject({
+      status: "queued",
+      projectChat: {
+        documents: [{ name: "plan.txt", text: "Plan" }],
+        missingLibraryFile: false,
+      },
+    });
+  } finally {
+    read.mockRestore();
+    await close();
+  }
+});
+
 test.each([true, false])(
   "agent turns use only configured library files (enabled: %s)",
   async (library) => {
