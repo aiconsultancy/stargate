@@ -64,6 +64,8 @@ and still passes admission, it can start one more turn for the sender's own
 message. An edit never answers a design review, never reaches a conversational
 project chat or a participant registration, and gets no permission denial or
 project chat refusal or outage reply at intake; send a new message for those.
+An edit can still start work after the original message received such a reply,
+for example once an outage has passed.
 Once an edit has started work, the usual replies about that work still apply.
 Edits in personal chats, in the design review chat, and without a mention of
 this bot are ignored.

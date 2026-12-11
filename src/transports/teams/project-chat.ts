@@ -161,6 +161,22 @@ export function teamsProjectChat(
   };
 }
 
+/**
+ * Whether the agent route has already handled this message, as a job or as a
+ * refusal or outage reply. That reply answers only the original message: an
+ * edit can start work after one, and its job deduplicates it.
+ */
+function agentHandled(
+  input: { store: Store; botKey: string; edited: boolean },
+  scope: string,
+  eventId: string,
+) {
+  return (
+    input.store.jobByEvent(input.botKey, eventId) !== null ||
+    (!input.edited && input.store.projectChat.replyClaimed(scope, eventId))
+  );
+}
+
 async function receiveTeamsProjectChat(input: {
   access: ProjectChatAccess | undefined;
   activity: TeamsActivity;
@@ -211,10 +227,7 @@ async function receiveTeamsProjectChat(input: {
     activity.conversation.conversationType !== conversationKind ||
     (shared && (!activity.from.id || !hasBotMention(activity))) ||
     deniedTeamsUser(config, actorId) ||
-    !conversationAccess(config, conversationId, !shared) ||
-    (input.agent
-      ? store.projectChat.replyClaimed(scope, eventId)
-      : store.projectChat.finished(scope, eventId))
+    !conversationAccess(config, conversationId, !shared)
   ) {
     return true;
   }
@@ -273,7 +286,7 @@ async function receiveTeamsProjectChat(input: {
   };
 
   if (input.agent) {
-    if (store.jobByEvent(input.botKey, eventId)) {
+    if (agentHandled(input, scope, eventId)) {
       return true;
     }
 
@@ -300,8 +313,7 @@ async function receiveTeamsProjectChat(input: {
         return input.edited || (await sendReply(admission));
       }
 
-      // Graph cannot verify an edited message's files, so the agent is told
-      // The file is missing.
+      // Graph cannot verify an edited message's files; report them missing.
       const files = await agentProjectFiles(
         input.edited ? undefined : input.agent.files,
         activity,
@@ -321,6 +333,10 @@ async function receiveTeamsProjectChat(input: {
     } finally {
       input.active.delete(eventId);
     }
+  }
+
+  if (store.projectChat.finished(scope, eventId)) {
+    return true;
   }
 
   const quote = quotedReplies(activity.text, activity.entities);
