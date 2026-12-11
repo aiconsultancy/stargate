@@ -75,6 +75,10 @@ run = "bun test"
 description = "Measure repeated test failures and durations on one or two trees"
 run = "bun scripts/test-compare.ts"
 
+[tasks.effect-source]
+description = "Clone the Effect source matching the installed version into .local/effect"
+run = "bun scripts/effect-source.ts"
+
 [tasks.architecture-refresh]
 description = "Preview architecture inventory; name closure additions explicitly; add --write to save"
 run = "bun scripts/refresh-architecture-baseline.ts --root ."

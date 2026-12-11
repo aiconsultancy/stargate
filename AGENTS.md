@@ -121,9 +121,19 @@ Follow its links when required. For APIs not covered there, search the installed
 source in `node_modules/effect/src`. Keep the existing SDK-aligned version;
 installing or loading a skill is not permission to upgrade Effect.
 
-Repository choices take precedence over greenfield examples: use Effect Schema,
-Bun SQLite, `bun:test`, and the existing Promise adapter contract. Do not
-rewrite unrelated Promise code or upgrade Effect as part of a schema change.
+Then read `.guides/effect/README.md` and the guide for the work at hand. The
+guides apply Effect 4 to Stargate: services and layers, Promise boundaries,
+errors, resources, configuration, logging and `bun:test`. Run
+`mise run effect-source` for a read-only clone of the Effect repository at the
+installed version in `.local/effect`, with the migration guides, platform
+packages and upstream tests.
+
+Stargate is migrating to services and layers in planned batches; see
+`docs/effect-services-migration.md`. Repository choices take precedence over
+greenfield examples: use Effect Schema, Bun SQLite, `bun:test`, and the
+existing Promise adapter contract. Convert Promise code only in its migration
+batch, not inside an unrelated change, and never upgrade Effect as part of a
+migration.
 
 ## Safety and credentials
 
