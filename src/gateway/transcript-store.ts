@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { ReplyChunk } from "../shared/slack-format";
 import type { JobStatus } from "./job-status";
+import { decodeProjectChat } from "./row-codec";
 
 export class TranscriptRecords {
   public constructor(private readonly db: Database) {}
@@ -51,21 +52,29 @@ export class TranscriptRecords {
           replyParent: string | null;
           user: string;
           deferDelivery: number;
+          project_chat_context: string | null;
         },
         [string, string]
-      >(`SELECT s.session_id AS session, s.cursor, j.channel, j.thread, j.replyParent, j.user,j.deferDelivery
+      >(`SELECT s.session_id AS session, s.cursor, j.channel, j.thread, j.replyParent, j.user,j.deferDelivery,j.project_chat_context
       FROM sessions s JOIN jobs j ON j.conversation=s.conversation
       WHERE j.botKey=? AND s.conversation=? AND (j.gate IS NULL OR j.gate='admitted') AND j.failure IS NOT 'muted'
       ORDER BY j.id DESC LIMIT 1`)
       .get(botKey, conversation);
 
-    return (
-      row && {
-        ...row,
-        cursor: row.cursor ?? undefined,
-        deferDelivery: row.deferDelivery === 1,
-      }
-    );
+    if (!row) {
+      return null;
+    }
+
+    const { project_chat_context, ...target } = row;
+
+    return {
+      ...target,
+      cursor: target.cursor ?? undefined,
+      deferDelivery: target.deferDelivery === 1,
+      ...(project_chat_context && {
+        projectChat: decodeProjectChat(project_chat_context),
+      }),
+    };
   }
 
   /** Bot keys with requests in one Slack thread, for targeted repair. */

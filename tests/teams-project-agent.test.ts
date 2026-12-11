@@ -9,6 +9,7 @@ import { teamsSchema } from "../src/config";
 import { Gateway } from "../src/gateway/gateway";
 import { chatPermissionDenied } from "../src/shared/registration";
 import { RetryTeamsActivity } from "../src/transports/teams/http";
+import { TeamsProjectFiles } from "../src/transports/teams/project-files";
 import {
   activity,
   APP_ID,
@@ -234,13 +235,17 @@ function projectFixture(library = false) {
   };
 }
 
-function gatewayFor(fixture: ReturnType<typeof registrationFixture>) {
+function gatewayFor(
+  fixture: ReturnType<typeof registrationFixture>,
+  adapter: Omit<AgentBackend, "prompt"> = fixture.backend,
+) {
   const prompts: {
     text: string;
     files: Parameters<AgentBackend["prompt"]>[5];
+    context: Parameters<AgentBackend["prompt"]>[6];
   }[] = [];
 
-  const backend = Object.assign(fixture.backend, {
+  const backend = Object.assign(adapter, {
     supportsAttachments: true,
     prompt: async (
       _session: string,
@@ -249,8 +254,9 @@ function gatewayFor(fixture: ReturnType<typeof registrationFixture>) {
       _stream: Parameters<AgentBackend["prompt"]>[3],
       _onInput: Parameters<AgentBackend["prompt"]>[4],
       files: Parameters<AgentBackend["prompt"]>[5],
+      context: Parameters<AgentBackend["prompt"]>[6],
     ) => {
-      prompts.push({ text, files });
+      prompts.push({ text, files, context });
 
       return "Agent reply";
     },
@@ -432,6 +438,109 @@ test("shared agent route queues verified members and carries their facts through
   }
 });
 
+test.each(["pinned", "unpinned"])(
+  "delivers a late %s agent reply to a project Viewer",
+  async (mode) => {
+    const { fixture, close } = projectFixture();
+    const sessionID = fixture.backend.sessionID;
+    const input = "native-input";
+    const signal = new AbortController().signal;
+
+    try {
+      await fixture.reopen();
+
+      if (mode === "pinned") {
+        fixture.store.captainCursor(fixture.registration.key, sessionID);
+      }
+
+      const message = projectMessage("delayed", viewer);
+      const job = await fixture.running(message, input);
+
+      if (mode === "unpinned") {
+        fixture.store.saveSession(job.conversation, sessionID, input);
+      }
+
+      fixture.store.respond(job.id, ["Reply delayed"], "history");
+
+      const { gateway, prompts } = gatewayFor(fixture, {
+        ...(mode === "pinned" && { sessionID }),
+        createSession: async () => sessionID,
+        close: async () => {},
+        transcript: async () => ({
+          cursor: "late",
+          entries: [{ id: "late", text: "Late agent answer", created: 0 }],
+        }),
+      });
+
+      const delayed = fixture.store.jobByEvent(gateway.key, job.eventId);
+
+      if (!delayed) {
+        throw new Error("Missing delay notice");
+      }
+
+      await gateway.process(delayed, signal);
+      expect(fixture.sent[0]?.activity.text).toBe("Reply delayed");
+      gateway.settle(sessionID);
+      await gateway.catchUp(signal);
+
+      const late = fixture.store.jobByEvent(gateway.key, "transcript:late");
+
+      if (!late) {
+        throw new Error("Missing late reply");
+      }
+
+      expect(late.projectChat).toEqual(job.projectChat);
+      fixture.config.access.deniedUsers.push(viewer);
+      expect(fixture.registration.transport.allowed(viewer, chat, late)).toBe(
+        false,
+      );
+      fixture.config.access.deniedUsers.pop();
+      await gateway.process(late, signal);
+      expect(fixture.sent[1]?.activity).toMatchObject({
+        text: "Late agent answer",
+        replyToId: message.id,
+      });
+      expect(fixture.store.jobStatus(gateway.key, late.id)).toBe("done");
+      expect(prompts).toEqual([]);
+    } finally {
+      await close();
+    }
+  },
+);
+
+test("project agent source and prompt use the sender's fleet authority", async () => {
+  const { fixture, close } = projectFixture();
+
+  try {
+    fixture.config.access.users.push(viewer);
+    await fixture.reopen();
+    const { gateway, prompts } = gatewayFor(fixture);
+
+    for (const [actor, authority, admiral] of [
+      [viewer, "context", false],
+      [HUMAN, "human", true],
+    ] as const) {
+      const message = projectMessage(authority, actor);
+      expect(await fixture.registration.accept(message)).toBe(true);
+
+      const job = fixture.store.jobByEvent(
+        gateway.key,
+        `${chat}:${message.id}`,
+      );
+
+      if (!job) {
+        throw new Error("Missing admitted Teams job");
+      }
+
+      await gateway.process(job, new AbortController().signal);
+      expect(prompts.at(-1)?.context?.source.authority).toBe(authority);
+      expect(prompts.at(-1)?.text).toContain(`Admiral: ${admiral}`);
+    }
+  } finally {
+    await close();
+  }
+});
+
 test("agent routes claim gated messages and send one targeted refusal or outage response", async () => {
   const { fixture, operations, close } = projectFixture();
 
@@ -491,6 +600,70 @@ test("agent routes claim gated messages and send one targeted refusal or outage 
       fixture.store.ready(fixture.registration.key, Date.now(), 10),
     ).toEqual([]);
   } finally {
+    await close();
+  }
+});
+
+test("queues a text-only project agent turn without reading library files", async () => {
+  const { fixture, close } = projectFixture(true);
+  const read = spyOn(TeamsProjectFiles.prototype, "read");
+
+  try {
+    await fixture.reopen();
+    const message = projectMessage("text-only", viewer);
+    expect(await fixture.registration.accept(message)).toBe(true);
+    expect(
+      fixture.store.jobByEvent(
+        fixture.registration.key,
+        `${chat}:${message.id}`,
+      ),
+    ).toMatchObject({
+      status: "queued",
+      projectChat: { missingLibraryFile: false },
+    });
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+    await close();
+  }
+});
+
+test("reads library files when Teams marks them only in the message HTML", async () => {
+  const { fixture, close } = projectFixture(true);
+
+  const read = spyOn(TeamsProjectFiles.prototype, "read").mockResolvedValue([
+    { name: "plan.txt", text: "Plan" },
+  ]);
+
+  try {
+    await fixture.reopen();
+
+    const message = {
+      ...projectMessage("html-file", viewer),
+      attachments: [
+        {
+          contentType: "text/html",
+          content: '<p>See this</p><attachment id="file-1"></attachment>',
+        },
+      ],
+    };
+
+    expect(await fixture.registration.accept(message)).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(
+      fixture.store.jobByEvent(
+        fixture.registration.key,
+        `${chat}:${message.id}`,
+      ),
+    ).toMatchObject({
+      status: "queued",
+      projectChat: {
+        documents: [{ name: "plan.txt", text: "Plan" }],
+        missingLibraryFile: false,
+      },
+    });
+  } finally {
+    read.mockRestore();
     await close();
   }
 });

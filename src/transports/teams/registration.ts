@@ -220,21 +220,22 @@ export class TeamsRegistration {
           return resultSource;
         }
 
+        const { channel, thread, user } = job;
+        const { key, sourceRecorder } = this;
+        const message = job.eventId.slice(channel.length + 1);
+
         return {
           transport: "teams",
-          channel: job.channel,
-          thread: job.thread,
-          message: job.eventId.slice(job.channel.length + 1),
-          user: job.user,
-          ...(this.sourceRecorder && {
-            reference: fleetSourceReference(
-              "teams",
-              this.key,
-              job.channel,
-              job.eventId.slice(job.channel.length + 1),
-            ),
+          channel,
+          thread,
+          message,
+          user,
+          ...(sourceRecorder && {
+            reference: fleetSourceReference("teams", key, channel, message),
           }),
-          ...(config.fleetPolicy && { authority: "human" as const }),
+          ...(config.fleetPolicy && {
+            authority: fleetAuthority(config.fleetPolicy, user),
+          }),
         };
       },
       note: () => {},
