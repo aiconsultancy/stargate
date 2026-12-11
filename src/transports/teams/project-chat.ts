@@ -29,6 +29,7 @@ import {
   deniedTeamsUser,
   extractText,
   hasBotMention,
+  hasHumanAuthority,
   listedTeamsUser,
   quotedReplies,
   verifiedTeamsHuman,
@@ -296,7 +297,9 @@ async function receiveTeamsProjectChat(input: {
         ...files,
         actorId,
         displayName: teamsSenderName(activity),
-        admiral: listedTeamsUser(config, actorId),
+        admiral:
+          listedTeamsUser(config, actorId) &&
+          hasHumanAuthority(config, actorId),
       };
     } finally {
       input.active.delete(eventId);
@@ -409,9 +412,18 @@ async function agentProjectFiles(
     "application/vnd.microsoft.teams.file.download.info",
   );
 
-  const referenced = kinds.has("reference");
+  // Teams may describe a shared library file only as an <attachment id> marker
+  // In the message HTML; the reader takes the files from Graph either way.
+  const referenced =
+    kinds.has("reference") ||
+    [
+      activity.text,
+      ...(activity.attachments ?? []).map((file) => file.content),
+    ].some(
+      (part) => typeof part === "string" && part.includes("<attachment id="),
+    );
 
-  if (reader) {
+  if (reader && referenced) {
     try {
       const documents = await reader.read(
         activity,
@@ -421,7 +433,7 @@ async function agentProjectFiles(
 
       return {
         documents,
-        missingLibraryFile: uploaded || (referenced && documents.length === 0),
+        missingLibraryFile: uploaded || documents.length === 0,
       };
     } catch (error) {
       if (signal.aborted) {
