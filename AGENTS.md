@@ -130,6 +130,17 @@ rewrite unrelated Promise code or upgrade Effect as part of a schema change.
 - Never commit `stargate.json`, its `.env` companion, provider credentials, runtime
   databases, copied API responses, or installed machine-specific service files.
 - Never request tokens in chat or accept secret values as CLI arguments.
+- Keep real fleet, officer, person and customer names out of this public
+  repository; use neutral fictional examples. `scripts/check-private-terms.ts`
+  checks every pull request against two private lists of regular expressions,
+  the `PRIVATE_TERMS` and `PRIVATE_TERMS_EXTENDED` secrets, and reports only
+  how many findings there are. Whoever holds a list keeps it in
+  `~/.config/subspace-private-terms` or
+  `~/.config/subspace-private-terms-extended`, the files Subspace's check
+  reads too, where the commit and push hooks find it. Never write a listed
+  term, or the text a finding points at, in a commit, pull request, issue or
+  review; when the check fails, rewrite the branch instead of adding a commit
+  that removes the term.
 - For the operator-approved Slack CLI login flow, a single-use challenge may
   be relayed only to complete `login --ticket --challenge`. Never persist that
   exchange, or confuse it with permission to collect persistent credentials.
