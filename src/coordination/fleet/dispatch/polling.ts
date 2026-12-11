@@ -1,12 +1,12 @@
 import type { Logger } from "pino";
 import {
-  type DecisionOutcome,
   DecisionRelayError,
   type DispatchApi,
   DispatchApiError,
   type DispatchIssue,
   type FleetRoster,
 } from "./api";
+import type { DecisionOutcome } from "./decision-outcome";
 import type { AssignmentWalk, DispatchLedger, TrackedIssue } from "./ledger";
 import type {
   CaptainRef,
@@ -454,11 +454,11 @@ export class DispatchPolling {
         );
 
         if (receipt === "superseded") {
-          // The replacement can be before the continuation cursor.
+          // The feed is newest first, and a re-queued answer is stamped now.
           next = undefined;
         }
 
-        ledger.clearDecisionOutcomeSent(id, version);
+        ledger.clearDecisionOutcomeSent(id);
       } catch (error) {
         signal.throwIfAborted();
         failed = true;

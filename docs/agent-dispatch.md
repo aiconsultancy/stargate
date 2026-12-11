@@ -291,7 +291,8 @@ socket directory belongs to a separate relay user, its immediate parent
 also forbids group and other write access.
 Stargate checks the socket before each request. Configure the relay to allow
 only the identity and fleet lookup, outcome feed and delivery receipt routes
-for this fleet.
+for this fleet. The delivery receipt route carries an optional `version`
+query parameter.
 
 The officer-tools manifest advertises `decisionOutcomeDms: 1` for installers
 that commission the gateway's decision outcome delivery capability.

@@ -153,21 +153,17 @@ export class DispatchLedger {
       CREATE INDEX IF NOT EXISTS dispatch_issues_offer ON dispatch_issues(offerID);
     `);
 
-    this.db
-      .transaction(() => {
-        const columns = this.db
-          .query<{ name: string }, []>(
-            "PRAGMA table_info(dispatch_decision_outcomes)",
-          )
-          .all();
+    const columns = this.db
+      .query<{ name: string }, []>(
+        "PRAGMA table_info(dispatch_decision_outcomes)",
+      )
+      .all();
 
-        if (!columns.some(({ name }) => name === "version")) {
-          this.db.run(
-            "ALTER TABLE dispatch_decision_outcomes ADD COLUMN version INTEGER",
-          );
-        }
-      })
-      .immediate();
+    if (!columns.some(({ name }) => name === "version")) {
+      this.db.run(
+        "ALTER TABLE dispatch_decision_outcomes ADD COLUMN version INTEGER",
+      );
+    }
   }
 
   public close() {
@@ -484,12 +480,8 @@ export class DispatchLedger {
       .run(id, version ?? null);
   }
 
-  public clearDecisionOutcomeSent(id: string, version?: number) {
-    this.db
-      .query(
-        "DELETE FROM dispatch_decision_outcomes WHERE id=? AND version IS ?",
-      )
-      .run(id, version ?? null);
+  public clearDecisionOutcomeSent(id: string) {
+    this.db.query("DELETE FROM dispatch_decision_outcomes WHERE id=?").run(id);
   }
 
   /** An unreadable row is skipped, never fatal to the rest of the ledger. */

@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino, { type Logger } from "pino";
 import {
-  type DecisionOutcome,
   type DispatchApi,
   type DispatchIdentity,
   type DispatchIssue,
@@ -12,6 +11,7 @@ import {
   type ListingPart,
   SubspaceApi,
 } from "../src/coordination/fleet/dispatch/api";
+import type { DecisionOutcome } from "../src/coordination/fleet/dispatch/decision-outcome";
 import {
   AgentDispatcher,
   type AgentDispatcherOptions,
@@ -132,7 +132,7 @@ export class FakeApi implements DispatchApi {
     id: string,
     _signal: AbortSignal,
     version?: number,
-  ): Promise<"superseded" | void> {
+  ): Promise<"delivered" | "superseded"> {
     this.calls.push(`ack outcome ${fleetId}`);
 
     if (id === this.failOutcomeAcknowledgementFor) {
@@ -151,6 +151,8 @@ export class FakeApi implements DispatchApi {
 
     this.pendingOutcomes.delete(id);
     this.acknowledgedOutcomes.push(id);
+
+    return "delivered";
   }
   agents = [
     {

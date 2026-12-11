@@ -215,6 +215,45 @@ test("a superseded decision receipt lets the poll continue and the next poll del
   ]);
 });
 
+test("a failed receipt for version 2 does not suppress delivery of version 3", async () => {
+  const f = await fixture({ decisionOutcomeDms: true, http: true });
+  const id = "00000000-0000-4000-8000-000000000009";
+  const receiptPath = `/api/v1/fleets/${FLEET}/decision-outcomes/${id}/delivered`;
+
+  const outcome = {
+    id,
+    identifier: "D-00042-PRJ",
+    recordedByUserId: CAPTAIN_A,
+    status: "accepted",
+    version: 2,
+  } as const;
+
+  f.api.pendingOutcomes.set(id, outcome);
+  f.http.failures.set("ack-outcome", "5xx");
+  await f.dispatcher.step(signal);
+  expect(f.chat.decisionDms.map(({ status }) => status)).toEqual(["accepted"]);
+  expect(f.ledger.decisionOutcomeSent(id, 2)).toBe(true);
+  expect(f.api.acknowledgedOutcomes).toEqual([]);
+
+  f.api.pendingOutcomes.set(id, { ...outcome, status: "rejected", version: 3 });
+  f.http.failures.delete("ack-outcome");
+  await f.dispatcher.step(signal);
+  expect(f.chat.decisionDms.map(({ status }) => status)).toEqual([
+    "accepted",
+    "rejected",
+  ]);
+  expect(f.api.acknowledgedOutcomes).toEqual([id]);
+  expect(f.ledger.decisionOutcomeSent(id, 3)).toBe(false);
+  expect(f.api.pendingOutcomes.has(id)).toBe(false);
+  expect(
+    f.http.requests
+      .filter(
+        ({ method, path }) => method === "POST" && path.startsWith(receiptPath),
+      )
+      .map(({ path }) => path),
+  ).toEqual([`${receiptPath}?version=2`, `${receiptPath}?version=3`]);
+});
+
 test("decision receipts survive ledger upgrades and only match the delivered version", async () => {
   const path = join(await tempDirectory(), "agent-dispatch.sqlite");
   const id = "00000000-0000-4000-8000-000000000009";
@@ -229,7 +268,6 @@ test("decision receipts survive ledger upgrades and only match the delivered ver
     expect(ledger.decisionOutcomeSent(id)).toBe(true);
     expect(ledger.decisionOutcomeSent(id, 2)).toBe(false);
     ledger.recordDecisionOutcomeSent(id, 2);
-    ledger.clearDecisionOutcomeSent(id);
   } finally {
     ledger.close();
   }

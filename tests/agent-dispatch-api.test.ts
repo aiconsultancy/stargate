@@ -2,10 +2,12 @@ import { afterEach, expect, mock, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Schema } from "effect";
 import {
   DispatchApiError,
   SubspaceApi,
 } from "../src/coordination/fleet/dispatch/api";
+import { decisionOutcomeSchema } from "../src/coordination/fleet/dispatch/decision-outcome";
 import { checkServiceSocket } from "../src/lib/unix-socket";
 import {
   ACCESS,
@@ -41,6 +43,28 @@ function client(
     timeoutMs: 20,
   });
 }
+
+test("decision outcome versions and design revisions share the API's integer bounds", () => {
+  const outcome = {
+    id: "00000000-0000-4000-8000-000000000009",
+    identifier: "D-00042-PRJ",
+    recordedByUserId: CAPTAIN_A,
+    status: "accepted",
+  };
+
+  const isOutcome = Schema.is(decisionOutcomeSchema);
+
+  for (const revision of [1, 2_147_483_647]) {
+    expect(
+      isOutcome({ ...outcome, version: revision, designRevision: revision }),
+    ).toBe(true);
+  }
+
+  for (const revision of [0, 1.5, 2_147_483_648]) {
+    expect(isOutcome({ ...outcome, version: revision })).toBe(false);
+    expect(isOutcome({ ...outcome, designRevision: revision })).toBe(false);
+  }
+});
 
 test("a shared acceptance uses the offer endpoint and never falls back to a normal edit", async () => {
   const offerId = crypto.randomUUID();

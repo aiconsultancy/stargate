@@ -148,34 +148,6 @@ function page(cursor: string | undefined, limit = pageLimit) {
   return query.toString();
 }
 
-export const decisionOutcomeSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
-  identifier: Schema.String.check(
-    Schema.isPattern(/^D-[0-9]{5,19}-[A-Z][A-Z0-9]{1,4}$/u),
-  ),
-  recordedByUserId: Schema.String.check(Schema.isUUID()),
-  status: Schema.Literals(["accepted", "rejected"]),
-  version: Schema.optional(Schema.Int),
-  hasAnswerNotes: Schema.optional(Schema.Boolean),
-  proposalRecordedByUserId: Schema.optional(
-    Schema.NullOr(Schema.String.check(Schema.isUUID())),
-  ),
-  designDocument: Schema.optional(
-    Schema.NullOr(
-      Schema.String.check(
-        Schema.isPattern(/^[A-Z][A-Z0-9]{1,9}-DOC-[1-9][0-9]{0,9}$/u),
-      ),
-    ),
-  ),
-  designRevision: Schema.optional(
-    Schema.NullOr(
-      Schema.Int.check(
-        Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 }),
-      ),
-    ),
-  ),
-});
-
 export type FleetOfferRequest = {
   offerId: string;
   timeoutSeconds: number;

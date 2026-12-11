@@ -1,11 +1,14 @@
 import { Result, Schema } from "effect";
 import { checkServiceSocket } from "../../../lib/unix-socket";
+import {
+  type DecisionOutcome,
+  decisionOutcomeSchema,
+} from "./decision-outcome";
 import { commentIdPattern } from "./protocol";
 import {
   type FleetOfferRequest,
   type FleetOfferResult,
   commentBody,
-  decisionOutcomeSchema,
   dispatchRoutes,
   fleetOfferSchema,
   issueEdit,
@@ -74,8 +77,6 @@ export type EditResult =
   | { conflict: false; version: number | undefined }
   | { conflict: true };
 
-export type DecisionOutcome = typeof decisionOutcomeSchema.Type;
-
 const initiativeActivitySchema = Schema.Struct({
   items: Schema.Array(
     Schema.Struct({
@@ -131,7 +132,7 @@ export interface DispatchApi {
     outcomeId: string,
     signal: AbortSignal,
     version?: number,
-  ): Promise<"superseded" | void>;
+  ): Promise<"delivered" | "superseded">;
   /** Undefined when the issue is gone or no longer readable. */
   issue(
     reference: string,
@@ -904,7 +905,7 @@ export class SubspaceApi implements DispatchApi {
     outcomeId: string,
     signal: AbortSignal,
     version?: number,
-  ): Promise<"superseded" | void> {
+  ): Promise<"delivered" | "superseded"> {
     const { status } = await this.request(
       "POST",
       dispatchRoutes.decisionOutcomeDelivered(fleetId, outcomeId, version),
@@ -921,6 +922,8 @@ export class SubspaceApi implements DispatchApi {
         "The API refused the decision delivery receipt",
       );
     }
+
+    return "delivered";
   }
 
   public async commentReplies(
