@@ -1000,10 +1000,28 @@ describe("Teams waiting phrases", () => {
       activity.entities && activity.text !== undefined ? [activity.text] : [],
     );
 
+  /** Waits for `ready`, failing after a bounded time instead of hanging. */
+  async function until(ready: () => boolean) {
+    const deadline = performance.now() + 2000;
+
+    while (!ready()) {
+      if (performance.now() > deadline) {
+        throw new Error("Presence sent too few updates");
+      }
+
+      await Bun.sleep(5);
+    }
+  }
+
+  /**
+   * Runs one turn for at least `ms` and until `count` informative updates are
+   * sent, so a slow runner waits longer rather than seeing too few.
+   */
   async function run(
     progress: () => Progress | undefined,
     settings: TeamsWaiting | undefined,
     ms: number,
+    count = 1,
   ) {
     const sent: Outgoing[] = [];
     const abort = new AbortController();
@@ -1022,25 +1040,89 @@ describe("Teams waiting phrases", () => {
       settings,
     );
 
-    await Bun.sleep(ms);
-    abort.abort();
-    await work;
+    try {
+      await Bun.sleep(ms);
+      await until(() => informative(sent).length >= count);
+    } finally {
+      abort.abort();
+      await work;
+    }
 
     return sent;
   }
 
+  /**
+   * Starts one turn with `Date.now` held at a time the test sets. Every refresh
+   * reads progress, so `at` can wait for refreshes that saw the new time.
+   */
+  function held(progress: () => Progress | undefined, settings: TeamsWaiting) {
+    let now = 0;
+    let reads = 0;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const sent: Outgoing[] = [];
+    const abort = new AbortController();
+
+    const work = new TeamsPresence(5).working(
+      "conversation",
+      "anchor",
+      abort.signal,
+      () => true,
+      () => {
+        reads++;
+
+        return progress();
+      },
+      async (activity) => {
+        sent.push(activity);
+
+        return { id: "stream-1" };
+      },
+      settings,
+    );
+
+    return {
+      /** Sets the clock, then returns what was sent once two refreshes saw it. */
+      async at(ms: number) {
+        now = ms;
+        const seen = reads;
+        await until(() => reads >= seen + 2);
+
+        return informative(sent);
+      },
+      async end() {
+        abort.abort();
+
+        try {
+          await work;
+        } finally {
+          clock.mockRestore();
+        }
+      },
+    };
+  }
+
   test("generic stages show the bot's rotating phrase on the waiting interval", async () => {
+    const phrases = (count: number) =>
+      Array.from({ length: count }, (_, i) => waitingPhrase("Adama", i));
+
     for (const progress of [
       (): Progress => ({ stage: "reasoning", observedAt: Date.now() }),
       (): Progress => ({ stage: "model", observedAt: Date.now() }),
       () => undefined,
     ]) {
-      const texts = informative(await run(progress, waiting(), 120));
-      expect(texts[0]).toBe(waitingPhrase("Adama", 0));
-      expect(texts[1]).toBe(waitingPhrase("Adama", 1));
-      // One update per interval at most, and none while the phrase is unchanged.
-      expect(texts.length).toBeLessThanOrEqual(7);
-      expect(texts).toEqual(texts.map((_, i) => waitingPhrase("Adama", i)));
+      const turn = held(progress, waiting());
+
+      try {
+        // Each phrase stays for the whole 20 ms interval, and no longer.
+        expect(await turn.at(0)).toEqual(phrases(1));
+
+        for (let shown = 1; shown <= 6; shown++) {
+          expect(await turn.at(shown * 20 - 1)).toEqual(phrases(shown));
+          expect(await turn.at(shown * 20)).toEqual(phrases(shown + 1));
+        }
+      } finally {
+        await turn.end();
+      }
     }
   });
 
@@ -1067,35 +1149,22 @@ describe("Teams waiting phrases", () => {
 
   test("a specific stage pauses the phrase, which resumes afterwards", async () => {
     let progress: Progress = { stage: "reasoning", observedAt: 0 };
-    const sent: Outgoing[] = [];
-    const abort = new AbortController();
+    const turn = held(() => progress, waiting({ intervalMs: 60_000 }));
+    const paused = [waitingPhrase("Adama", 0), "Using a tool"];
+    const resumed = [...paused, waitingPhrase("Adama", 0)];
 
-    const work = new TeamsPresence(5).working(
-      "conversation",
-      "anchor",
-      abort.signal,
-      () => true,
-      () => progress,
-      async (activity) => {
-        sent.push(activity);
-
-        return { id: "stream-1" };
-      },
-      waiting({ intervalMs: 60_000 }),
-    );
-
-    await Bun.sleep(40);
-    progress = { stage: "tool", observedAt: 0 };
-    await Bun.sleep(40);
-    progress = { stage: "reasoning", observedAt: 0 };
-    await Bun.sleep(40);
-    abort.abort();
-    await work;
-    expect(informative(sent)).toEqual([
-      waitingPhrase("Adama", 0),
-      "Using a tool",
-      waitingPhrase("Adama", 0),
-    ]);
+    try {
+      expect(await turn.at(0)).toEqual([waitingPhrase("Adama", 0)]);
+      progress = { stage: "tool", observedAt: 0 };
+      // The tool label holds for as long as the tool runs.
+      expect(await turn.at(40)).toEqual(paused);
+      expect(await turn.at(80)).toEqual(paused);
+      progress = { stage: "reasoning", observedAt: 0 };
+      expect(await turn.at(80)).toEqual(resumed);
+      expect(await turn.at(120)).toEqual(resumed);
+    } finally {
+      await turn.end();
+    }
   });
 
   test("the waiting delay keeps the generic label, and off disables phrases", async () => {
@@ -1107,30 +1176,42 @@ describe("Teams waiting phrases", () => {
       "Working",
     ]);
 
-    const delayed = informative(
-      await run(reasoning, waiting({ delayMs: 30, intervalMs: 60_000 }), 120),
-    );
+    const turn = held(reasoning, waiting({ delayMs: 30, intervalMs: 60_000 }));
+    const shown = ["Thinking", waitingPhrase("Adama", 0)];
 
-    expect(delayed).toEqual(["Thinking", waitingPhrase("Adama", 0)]);
+    try {
+      // After the 30 ms delay the phrase replaces the label. It then stays.
+      expect(await turn.at(29)).toEqual(["Thinking"]);
+      expect(await turn.at(30)).toEqual(shown);
+      expect(await turn.at(120)).toEqual(shown);
+    } finally {
+      await turn.end();
+    }
   });
 
   test("the phrase name is cleaned and bounded, and a blank name keeps the label", async () => {
+    // A long interval keeps the first phrase however slowly the runner goes.
+    const once = { intervalMs: 60_000 };
+
     const texts = informative(
       await run(
         () => undefined,
-        waiting({ name: `Ad\nama${"x".repeat(200)}` }),
+        waiting({ ...once, name: `Ad\nama${"x".repeat(200)}` }),
         10,
       ),
     );
 
     expect(texts).toEqual([waitingPhrase(`Ad ama${"x".repeat(94)}`, 0)]);
     expect(
-      informative(await run(() => undefined, waiting({ name: " \n " }), 10)),
+      informative(
+        await run(() => undefined, waiting({ ...once, name: " \n " }), 10),
+      ),
     ).toEqual(["Working"]);
   });
 
   test("rotation stops when the turn ends", async () => {
-    const sent = await run(() => undefined, waiting(), 30);
+    // Wait for the second phrase, so rotation was running when the turn ended.
+    const sent = await run(() => undefined, waiting(), 0, 2);
     const count = sent.length;
     expect(count).toBeGreaterThan(0);
     await Bun.sleep(50);
@@ -1170,9 +1251,13 @@ describe("Teams waiting phrases", () => {
         () => ({ stage: "reasoning", observedAt: Date.now() }),
       );
 
-      await Bun.sleep(40);
-      abort.abort();
-      await working;
+      try {
+        await until(() => f.sent.some(({ activity }) => activity.entities));
+      } finally {
+        abort.abort();
+        await working;
+      }
+
       expect(
         f.sent.flatMap(({ activity }) =>
           activity.entities ? [activity.text] : [],
