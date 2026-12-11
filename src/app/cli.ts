@@ -142,6 +142,7 @@ Default model: openai-proxy/gpt-6.1-sol. Global authentication is unchanged.`,
 Checks JSON/schema, Slack tokens and IRC password references from the
 environment and <config>.env, IRC caFile, and private IRC client PEM files.
 --schema-only  Check JSON/schema without requiring any credentials
+See docs/configuration.md for Teams project chat route settings.
 Does not contact Slack or IRC, or check provider credentials.`,
   api: `Usage: stargate api token [--config PATH] [--rotate]\n${common}
 Print the Fleet API bearer token to stdout, creating it if missing.

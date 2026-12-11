@@ -15,6 +15,9 @@
 - New setting: Teams project chat routes with `conversationKind: "groupChat"`
   use the project's API permissions for verified @mentions and send replies to
   the requesting member. Existing routes keep their direct-chat behaviour.
+- New setting: Teams project chat routes with `handler: "agent"` let verified
+  Contributors and Viewers use the registration's agent in the group. The
+  setting is off by default.
 - Default changes: none.
 - Enabled by default: none.
 
