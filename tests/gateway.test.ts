@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Effect, Fiber } from "effect";
 import pino from "pino";
 import {
   type AgentBackend,
@@ -870,6 +871,76 @@ test("shutdown lets a running turn record its interruption before resolving", as
   const job = f.store.ready(f.gateway.key, Number.MAX_SAFE_INTEGER, 1)[0];
   expect(job?.status).toBe("responding");
   expect(job?.failure).toBe("interrupted");
+});
+
+test("interrupting supervision ends clarification waits before a running turn stops", async () => {
+  const f = fixture();
+  const started = Promise.withResolvers<void>();
+  const lifetime = f.gateway.slackIntake().lifetime;
+  let lifetimeEndedFirst: boolean | undefined;
+  f.backend.prompt = (_session, _text, signal) =>
+    new Promise((_resolve, reject) => {
+      started.resolve();
+      signal.addEventListener(
+        "abort",
+        () => {
+          lifetimeEndedFirst = lifetime.aborted;
+          setTimeout(() => reject(new Error("stopped")), 20);
+        },
+        { once: true },
+      );
+    });
+  f.gateway.accept(event());
+  const worker = Effect.runFork(f.gateway.supervision());
+  await started.promise;
+  await Effect.runPromise(Fiber.interrupt(worker));
+  expect(lifetimeEndedFirst).toBe(true);
+  const job = f.store.ready(f.gateway.key, Number.MAX_SAFE_INTEGER, 1)[0];
+  expect(job?.status).toBe("responding");
+  expect(job?.failure).toBe("interrupted");
+});
+
+test("shutdown during recovery ends clarification waits before recovery settles", async () => {
+  const f = fixture();
+  f.gateway.accept(event());
+  const job = f.next();
+  f.store.saveSession(job.conversation, "session-1");
+  f.store.running(job.id);
+  const lifetime = f.gateway.slackIntake().lifetime;
+  const recovering = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.backend.interrupt = async () => {
+    recovering.resolve();
+    await release.promise;
+  };
+
+  const ended = new Promise<void>((resolve) => {
+    lifetime.addEventListener(
+      "abort",
+      () => {
+        resolve();
+      },
+      { once: true },
+    );
+  });
+
+  const worker = Effect.runFork(f.gateway.supervision());
+  await recovering.promise;
+  const stopped = Effect.runPromise(Fiber.interrupt(worker));
+  let endedWhileRecovering = false;
+
+  try {
+    // Recovery is still held open here; only the stop request has arrived.
+    endedWhileRecovering = await Promise.race([
+      ended.then(() => true),
+      Bun.sleep(2000).then(() => false),
+    ]);
+  } finally {
+    release.resolve();
+    await stopped;
+  }
+
+  expect(endedWhileRecovering).toBe(true);
 });
 
 test("a job that another writer finished during delivery is left as it is", async () => {

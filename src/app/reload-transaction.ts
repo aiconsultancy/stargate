@@ -39,11 +39,7 @@ type ReloadRuntime = {
     irc: IrcConfig,
   ) => Promise<IrcRuntimeRegistration>;
   /** Parent-bound supervision: a staged worker failure stops the runtime. */
-  supervise: (
-    log: Logger,
-    worker: "gateway",
-    work: (signal: AbortSignal) => Promise<void>,
-  ) => Effect.Effect<void>;
+  superviseGateway: (log: Logger, gateway: Gateway) => Effect.Effect<void>;
   /** The runtime's shared worker fibers. */
   fibers: FiberMap.FiberMap<string, void>;
   admitting: () => boolean;
@@ -84,7 +80,7 @@ export function reloadTransaction(runtime: ReloadRuntime) {
     log,
     publishNotificationView,
     ships,
-    supervise,
+    superviseGateway,
   } = runtime;
 
   return async (candidate: ReloadCandidate) => {
@@ -132,9 +128,7 @@ export function reloadTransaction(runtime: ReloadRuntime) {
                     registration.key,
                     Deferred.await(start).pipe(
                       Effect.andThen(
-                        supervise(registration.log, "gateway", (signal) =>
-                          entry.gateway.work(signal),
-                        ),
+                        superviseGateway(registration.log, entry.gateway),
                       ),
                     ),
                   ),

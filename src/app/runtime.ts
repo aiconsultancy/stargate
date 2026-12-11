@@ -288,6 +288,38 @@ export class RuntimeStopped extends Data.TaggedError("RuntimeStopped")<{
   readonly worker: "gateway" | "cron" | "runtime" | "transport";
 }> {}
 
+/**
+ * Worker supervision for one runtime. A worker that fails or stops after
+ * startup logs a fixed message and fails `stopped`, so the program exits with
+ * code 1. Interruption during shutdown is not a failure.
+ */
+function supervisor(stopped: Deferred.Deferred<void, RuntimeStopped>) {
+  const supervised = (
+    botLog: Logger,
+    worker: "gateway" | "cron" | "transport",
+    work: Effect.Effect<void>,
+  ) =>
+    work.pipe(
+      Effect.catchCause(() => {
+        botLog.error(workerStoppedMessage(worker));
+
+        return Deferred.fail(stopped, new RuntimeStopped({ worker }));
+      }),
+    );
+
+  return {
+    superviseGateway: (
+      botLog: Logger,
+      gateway: { supervision(): Effect.Effect<void> },
+    ) => supervised(botLog, "gateway", gateway.supervision()),
+    supervise: (
+      botLog: Logger,
+      worker: "gateway" | "cron" | "transport",
+      work: (signal: AbortSignal) => Promise<void>,
+    ) => supervised(botLog, worker, abortable(work)),
+  };
+}
+
 /** One registration's Slack surface: intake, Web API delivery and modals. */
 export interface SlackApp extends TransportDelivery, CronDelivery {
   notification?: NotificationSlack["notification"];
@@ -712,18 +744,7 @@ export function serve(
         Effect.promise(notificationShutdown.stop),
       );
 
-      const supervise = (
-        botLog: Logger,
-        worker: "gateway" | "cron" | "transport",
-        work: (signal: AbortSignal) => Promise<void>,
-      ) =>
-        abortable(work).pipe(
-          Effect.catchCause(() => {
-            botLog.error(workerStoppedMessage(worker));
-
-            return Deferred.fail(stopped, new RuntimeStopped({ worker }));
-          }),
-        );
+      const { supervise, superviseGateway } = supervisor(stopped);
 
       const workers: { key: string; work: Effect.Effect<void> }[] = [];
 
@@ -802,9 +823,7 @@ export function serve(
         for (const worker of restricted ? [gateway, restricted] : [gateway]) {
           workers.push({
             key: worker.key,
-            work: supervise(teamLog, "gateway", (signal) =>
-              worker.work(signal),
-            ),
+            work: superviseGateway(teamLog, worker),
           });
         }
 
@@ -939,17 +958,13 @@ export function serve(
         workers.push(
           {
             key: `gateway:${bot.id}`,
-            work: supervise(botLog, "gateway", (signal) =>
-              gateway.work(signal),
-            ),
+            work: superviseGateway(botLog, gateway),
           },
           ...(participant
             ? [
                 {
                   key: `participants:${bot.id}`,
-                  work: supervise(botLog, "gateway", (signal) =>
-                    participant.work(signal),
-                  ),
+                  work: superviseGateway(botLog, participant),
                 },
               ]
             : []),
@@ -1147,9 +1162,7 @@ export function serve(
           ships.push(entry.dashboard);
           workers.push({
             key: registration.key,
-            work: supervise(registration.log, "gateway", (signal) =>
-              entry.gateway.work(signal),
-            ),
+            work: superviseGateway(registration.log, entry.gateway),
           });
         }
 
@@ -1499,7 +1512,7 @@ export function serve(
               );
             },
             ships,
-            supervise,
+            superviseGateway,
           }),
         );
 
