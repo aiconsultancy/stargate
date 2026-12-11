@@ -1,4 +1,3 @@
-// Adapted from CFP Starfleet Teams 0.4.0; transport logic is independent of Claude Code.
 // The Bot Connector bearer token must only ever reach Microsoft's Bot Connector
 // Hosts, which are also the only Teams hosts the fleet VM's egress rule allows.
 const ALLOWED_HOSTS = new Set(["smba.trafficmanager.net"]);

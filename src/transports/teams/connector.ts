@@ -1,5 +1,4 @@
 import { readRemoteError } from "../../lib/http-util";
-// Adapted from CFP Starfleet Teams 0.4.0; transport logic is independent of Claude Code.
 // Outbound side: a Bot Connector token from Azure IMDS for the ship's user-assigned
 // Identity, and posts to {serviceUrl}/v3/conversations/{conversationId}/activities.
 //

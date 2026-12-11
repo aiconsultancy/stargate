@@ -1,4 +1,3 @@
-// Adapted from CFP Starfleet Teams 0.4.0; transport logic is independent of Claude Code.
 // Validates requests that the Bot Connector service sends to the bot, as set out in
 // "Authenticate requests from the Bot Connector service to your bot":
 // https://learn.microsoft.com/azure/bot-service/rest-api/bot-framework-rest-connector-authentication

@@ -1,4 +1,3 @@
-// Adapted from CFP Starfleet Teams 0.4.0; transport logic is independent of Claude Code.
 // Unix socket listeners and trust checks for local services.
 //
 // Each socket lives in a directory that only its ship's user can write

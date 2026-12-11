@@ -5,7 +5,6 @@ import type { Store } from "../../gateway/store";
 import { chatPermissionDenied } from "../../shared/registration";
 import { Result, Schema } from "effect";
 
-// Adapted from CFP Starfleet Teams 0.4.0; transport logic is independent of Claude Code.
 import type { TeamsActivity } from "./activity";
 import type { ConnectorClient } from "./connector";
 

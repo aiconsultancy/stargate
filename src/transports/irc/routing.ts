@@ -738,7 +738,7 @@ export function routeIrcMessage(
   }
 
   // Recovery must see the same recipient as intake, including nested
-  // Addresses such as `captain: vance: ...`; historical rows stay intact.
+  // Addresses such as `captain: atlas: ...`; historical rows stay intact.
   const text =
     visitorTag || (config.fleetControl?.results && (human || fleetPeer))
       ? body

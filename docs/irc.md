@@ -488,7 +488,7 @@ Set the role's `fleetChannels` once to get standard wake behaviour without a
 separate manual wake list:
 
 ```json
-"fleetChannels": { "home": "#discovery", "command": "#fleet-command" }
+"fleetChannels": { "home": "#excelsior", "command": "#fleet-command" }
 ```
 
 For a captain, trusted-human messages and valid replies in `home` wake it;
@@ -584,7 +584,7 @@ separate conversation. Operators can narrow the peer list, lower the cap or
 set it to 0 to disable peer intake.
 
 Outside protected human wake channels, an explicit leading address to a known
-other fleet agent (`vance:`, `vance,` or `@vance:`) prevents a results-mode human or peer message
+other fleet agent (`atlas:`, `atlas,` or `@atlas:`) prevents a results-mode human or peer message
 from waking this connection. A later mention or reply tag does not override
 that recipient. A leading list of explicit `@nick` mentions can intentionally
 address several agents in one atomic notice; mentions later in prose do not
@@ -595,7 +595,7 @@ mapping. Other human messages retain their usual mention and wake rules.
 
 Results-mode human jobs retain their original leading address in queued text
 so the same recipient rule applies after restart. A correctly addressed
-`discovery: vance: ...` therefore remains Discovery's request. An old queued
+`excelsior: atlas: ...` therefore remains Excelsior's request. An old queued
 row whose retained text starts with another fleet recipient outside a protected
 human wake channel fails the normal access check; historical rows and their original source evidence are not
 rewritten or replayed.

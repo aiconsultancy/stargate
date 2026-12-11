@@ -1170,19 +1170,19 @@ test("OpenCode tools assert native permission and bind native caller, never mode
   }
 });
 
-test("authenticated Teams instruction dispatches as Vance, captain verifies original, receipt reply retains Teams origin", async () => {
+test("authenticated Teams instruction dispatches as Atlas, captain verifies original, receipt reply retains Teams origin", async () => {
   const setup = await fixture();
   const teams = registrationFixture({ fleet: true });
 
   try {
     const original = activity({
       id: "original-teams-instruction",
-      text: "<at>Vance</at> Implement the agreed issue.\nKeep the deployment for a human.",
+      text: "<at>Atlas</at> Implement the agreed issue.\nKeep the deployment for a human.",
       timestamp: "2026-11-15T12:00:00.000Z",
     });
 
     const originByNativeAssistant = new Map([
-      ["msg_vance_reply", "native-human-input"],
+      ["msg_atlas_reply", "native-human-input"],
     ]);
 
     let batches = 0;
@@ -1207,7 +1207,7 @@ test("authenticated Teams instruction dispatches as Vance, captain verifies orig
     };
 
     const owner = await setup.open("ses_owner", {
-      account: "vance",
+      account: "atlas",
       send: (destination, text, requestSignal) =>
         sendFleetAssignment(
           irc,
@@ -1292,9 +1292,9 @@ test("authenticated Teams instruction dispatches as Vance, captain verifies orig
 
     const context: ToolContext = {
       sessionID: Session.ID.make("ses_owner"),
-      agent: Agent.ID.make("vance"),
-      messageID: SessionMessage.ID.make("msg_vance_reply"),
-      id: Tool.CallID.make("call_vance_dispatch"),
+      agent: Agent.ID.make("atlas"),
+      messageID: SessionMessage.ID.make("msg_atlas_reply"),
+      id: Tool.CallID.make("call_atlas_dispatch"),
       signal: signal(),
       async progress() {},
     };
@@ -1310,18 +1310,18 @@ test("authenticated Teams instruction dispatches as Vance, captain verifies orig
 
     expect(JSON.parse(String(result.content))).toMatchObject({
       state: "sent",
-      senderAccount: "vance",
+      senderAccount: "atlas",
       humanApproval: false,
     });
     expect(setup.sent[0]).toContain(
-      `from=vance source=${originalReference} authority=human; not human approval`,
+      `from=atlas source=${originalReference} authority=human; not human approval`,
     );
     expect(batches).toBe(1);
     expect(permissions).toMatchObject([
       {
         sessionID: "ses_owner",
-        agent: "vance",
-        source: { messageID: "msg_vance_reply", id: "call_vance_dispatch" },
+        agent: "atlas",
+        source: { messageID: "msg_atlas_reply", id: "call_atlas_dispatch" },
       },
     ]);
 

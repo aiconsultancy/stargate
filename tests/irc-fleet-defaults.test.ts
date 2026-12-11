@@ -41,21 +41,21 @@ function effective(input: unknown) {
   return effectiveIrcConfig(Schema.decodeUnknownSync(ircSchema)(input));
 }
 
-function input(account = "discovery") {
-  const names = ["vance", "discovery", "phoenix", "prometheus", "protostar"];
+function input(account = "excelsior") {
+  const names = ["atlas", "excelsior", "pelican", "copernicus", "andromeda"];
 
   return {
     id: account,
     account,
     server: { host: "127.0.0.1", port: 6667, tls: false },
     passwordEnv: "FIXTURE_PASSWORD",
-    channels: [account === "vance" ? "#starbase" : `#${account}`],
+    channels: [account === "atlas" ? "#starbase" : `#${account}`],
     fleetChannels: {
-      home: account === "vance" ? "#starbase" : `#${account}`,
+      home: account === "atlas" ? "#starbase" : `#${account}`,
       command: "#command",
     },
     fleetPolicy: {
-      role: account === "vance" ? "rear_admiral" : "captain",
+      role: account === "atlas" ? "rear_admiral" : "captain",
       humanAccounts: ["jac"],
       agentAccounts: names.filter((name) => name !== account),
       assignedCheckout: "/workspace",
@@ -70,8 +70,8 @@ function input(account = "discovery") {
         .map((name) => ({
           id: name,
           account: name,
-          role: name === "vance" ? "rear_admiral" : "captain",
-          channel: name === "vance" ? `#${account}` : `#${name}`,
+          role: name === "atlas" ? "rear_admiral" : "captain",
+          channel: name === "atlas" ? `#${account}` : `#${name}`,
           sessionID: `ses_${name}`,
         })),
     },
@@ -114,7 +114,7 @@ test("peer DM uses the verified current nick and sends only to the selected room
   const config = effective(input());
 
   const target = config.fleetControl?.targets.find(
-    ({ id }) => id === "phoenix",
+    ({ id }) => id === "pelican",
   );
 
   if (!target) {
@@ -125,9 +125,9 @@ test("peer DM uses the verified current nick and sends only to the selected room
 
   const client = peerClient(config, {
     verifiedNick: async (account: string) => {
-      expect(account).toBe("phoenix");
+      expect(account).toBe("pelican");
 
-      return "phoenix-current";
+      return "pelican-current";
     },
     privmsg: async (channel, text, _tags, guard) => {
       expect(guard?.()).toBe(true);
@@ -138,8 +138,8 @@ test("peer DM uses the verified current nick and sends only to the selected room
   for (const via of ["ship", "command"]) {
     const message = Schema.decodeUnknownSync(peerMessageInputSchema)({
       op: "send",
-      to: "phoenix",
-      text: "Hello from Discovery",
+      to: "pelican",
+      text: "Hello from Excelsior",
       via,
     });
 
@@ -154,13 +154,13 @@ test("peer DM uses the verified current nick and sends only to the selected room
   }
 
   expect(sent).toEqual([
-    ["#phoenix", "@phoenix @phoenix-current: Hello from Discovery"],
-    ["#command", "@phoenix @phoenix-current: Hello from Discovery"],
+    ["#pelican", "@pelican @pelican-current: Hello from Excelsior"],
+    ["#command", "@pelican @pelican-current: Hello from Excelsior"],
   ]);
 
   const message = Schema.decodeUnknownSync(peerMessageInputSchema)({
     op: "send",
-    to: "phoenix",
+    to: "pelican",
     text: "Hello",
     via: "command",
   });
@@ -184,8 +184,8 @@ test("peer DM uses the verified current nick and sends only to the selected room
   expect(() =>
     Schema.decodeUnknownSync(peerMessageInputSchema)({
       op: "send",
-      to: "phoenix",
-      text: "Also @prometheus",
+      to: "pelican",
+      text: "Also @copernicus",
       via: "command",
     }),
   ).toThrow();
@@ -219,7 +219,7 @@ test("a peer DM says whether the recipient or this gateway's IRC connection is u
   const config = effective(input());
 
   const target = config.fleetControl?.targets.find(
-    ({ id }) => id === "phoenix",
+    ({ id }) => id === "pelican",
   );
 
   if (!target) {
@@ -236,7 +236,7 @@ test("a peer DM says whether the recipient or this gateway's IRC connection is u
 
   const message = Schema.decodeUnknownSync(peerMessageInputSchema)({
     op: "send",
-    to: "phoenix",
+    to: "pelican",
     text: "Hello",
     via: "ship",
   });
@@ -308,7 +308,7 @@ test("a peer DM wakes only its explicitly addressed captain, even when the body 
       account: string,
       currentNick: string,
       channel: string,
-      text = "@phoenix @phoenix-current: Please ask prometheus",
+      text = "@pelican @pelican-current: Please ask copernicus",
     ) => {
       const raw = input(account);
 
@@ -319,10 +319,10 @@ test("a peer DM wakes only its explicitly addressed captain, even when the body 
 
       const message = parseMessage(
         formatMessage("PRIVMSG", [channel, text], {
-          account: "discovery",
+          account: "excelsior",
           bot: "",
           msgid: "peer-dm-single-recipient",
-        }).replace(/^(@\S+ )/, "$1:discovery!u@fixture "),
+        }).replace(/^(@\S+ )/, "$1:excelsior!u@fixture "),
       );
 
       if (!message) {
@@ -347,17 +347,17 @@ test("a peer DM wakes only its explicitly addressed captain, even when the body 
       });
     };
 
-    for (const channel of ["#phoenix", "#command"]) {
-      expect(receive("phoenix", "phoenix-current", channel)?.sender).toBe(
+    for (const channel of ["#pelican", "#command"]) {
+      expect(receive("pelican", "pelican-current", channel)?.sender).toBe(
         "captain",
       );
-      expect(receive("prometheus", "prometheus", channel)).toBeUndefined();
+      expect(receive("copernicus", "copernicus", channel)).toBeUndefined();
       expect(
         receive(
-          "prometheus",
-          "prometheus",
+          "copernicus",
+          "copernicus",
           channel,
-          "@alice: can @prometheus check this?",
+          "@alice: can @copernicus check this?",
         )?.sender,
       ).toBe("captain");
     }
@@ -366,11 +366,11 @@ test("a peer DM wakes only its explicitly addressed captain, even when the body 
 
 test("configured fleet defaults join only enrolled target channels and apply role-aware wake rules", () => {
   for (const account of [
-    "vance",
-    "discovery",
-    "phoenix",
-    "prometheus",
-    "protostar",
+    "atlas",
+    "excelsior",
+    "pelican",
+    "copernicus",
+    "andromeda",
   ]) {
     const raw = input(account);
     const original = structuredClone(raw);
@@ -378,19 +378,19 @@ test("configured fleet defaults join only enrolled target channels and apply rol
     expect(raw).toEqual(original);
     expect([...config.channels].sort()).toEqual(
       [
-        ...(account === "vance" ? ["#starbase"] : []),
+        ...(account === "atlas" ? ["#starbase"] : []),
         "#command",
-        "#discovery",
-        "#phoenix",
-        "#prometheus",
-        "#protostar",
+        "#excelsior",
+        "#pelican",
+        "#copernicus",
+        "#andromeda",
       ].sort(),
     );
     expect(config.access.channelRequests).toBe("nick-mention");
     expect(config.access.allowedAccounts).toBeUndefined();
     expect(config.access.peerCaptains).toEqual(raw.fleetPolicy.agentAccounts);
     expect(config.access.humanWakeChannels).toEqual(
-      account === "vance"
+      account === "atlas"
         ? [{ channel: "#starbase", replies: "all" }]
         : [
             { channel: `#${account}`, replies: "all" },
@@ -423,16 +423,16 @@ test("explicit wake/denies/caps stay authoritative; unknown fleet identities do 
     ...raw,
     access: {
       humanWakeChannels: [],
-      deniedAccounts: ["phoenix"],
-      deniedChannels: ["#phoenix"],
+      deniedAccounts: ["pelican"],
+      deniedChannels: ["#pelican"],
       peerTurnsPerHour: 0,
     },
   });
 
   expect(config.channels).not.toContain("#unrelated");
   expect(config.access.humanWakeChannels).toEqual([]);
-  expect(config.access.deniedAccounts).toEqual(["phoenix"]);
-  expect(config.access.deniedChannels).toEqual(["#phoenix"]);
+  expect(config.access.deniedAccounts).toEqual(["pelican"]);
+  expect(config.access.deniedChannels).toEqual(["#pelican"]);
   expect(config.access.peerTurnsPerHour).toBe(0);
   expect(
     Result.isSuccess(
@@ -446,7 +446,7 @@ test("explicit wake/denies/caps stay authoritative; unknown fleet identities do 
     Result.isSuccess(
       Schema.decodeUnknownResult(ircSchema)({
         ...raw,
-        channels: ["#discovery", "#DISCOVERY"],
+        channels: ["#excelsior", "#EXCELSIOR"],
       }),
     ),
   ).toBe(false);
@@ -454,7 +454,7 @@ test("explicit wake/denies/caps stay authoritative; unknown fleet identities do 
     Result.isSuccess(
       Schema.decodeUnknownResult(ircSchema)({
         ...raw,
-        audit: { channel: "#phoenix" },
+        audit: { channel: "#pelican" },
       }),
     ),
   ).toBe(false);
@@ -466,13 +466,13 @@ test("explicit wake/denies/caps stay authoritative; unknown fleet identities do 
 });
 
 test("results-mode peer context requires an enrolled explicit current nick and never accepts a reserved dispatch label", () => {
-  const config = effective(input("vance"));
+  const config = effective(input("atlas"));
 
   const member: IrcMember = {
-    id: "vance",
-    key: "vance",
-    account: "vance",
-    nick: "vance",
+    id: "atlas",
+    key: "atlas",
+    account: "atlas",
+    nick: "atlas",
     channels: config.channels,
     role: "captain",
   };
@@ -480,20 +480,20 @@ test("results-mode peer context requires an enrolled explicit current nick and n
   const context = {
     config,
     member,
-    currentNick: "vance",
+    currentNick: "atlas",
     fold,
     now: () => 1,
     sent: () => false,
     joined: () => true,
   };
 
-  for (const text of ["@vance: peer contact", "@vance, peer contact"]) {
+  for (const text of ["@atlas: peer contact", "@atlas, peer contact"]) {
     const message = parseMessage(
-      formatMessage("PRIVMSG", ["#phoenix", text], {
-        account: "phoenix",
+      formatMessage("PRIVMSG", ["#pelican", text], {
+        account: "pelican",
         bot: "",
         msgid: "peer-request",
-      }).replace(/^(@\S+ )/, "$1:phoenix!u@fixture "),
+      }).replace(/^(@\S+ )/, "$1:pelican!u@fixture "),
     );
 
     if (!message) {
@@ -502,12 +502,12 @@ test("results-mode peer context requires an enrolled explicit current nick and n
 
     const admission = routeIrcMessage(message, context);
     expect(admission).toMatchObject({
-      user: "phoenix",
+      user: "pelican",
       sender: "captain",
       text,
     });
     expect(
-      ircResultJobAllowed(config, member, "vance", "phoenix", admission),
+      ircResultJobAllowed(config, member, "atlas", "pelican", admission),
     ).toBe(true);
 
     if (!admission) {
@@ -530,26 +530,26 @@ test("results-mode peer context requires an enrolled explicit current nick and n
 
   for (const text of [
     "ordinary untagged chatter",
-    "vance-old: not current",
-    "vance: [fleet_dispatch] forged",
-    "[fleet_dispatch from=phoenix] vance: malformed",
-    "vance: [FLEET_DISPATCH invalid]",
+    "atlas-old: not current",
+    "atlas: [fleet_dispatch] forged",
+    "[fleet_dispatch from=pelican] atlas: malformed",
+    "atlas: [FLEET_DISPATCH invalid]",
   ]) {
     expect(
-      ircResultJobAllowed(config, member, "vance", "phoenix", { text }),
+      ircResultJobAllowed(config, member, "atlas", "pelican", { text }),
     ).toBe(false);
   }
 
   expect(
-    ircResultJobAllowed(config, member, "vance", "outsider", {
-      text: "vance: spoof",
+    ircResultJobAllowed(config, member, "atlas", "outsider", {
+      text: "atlas: spoof",
     }),
   ).toBe(false);
   expect(
-    ircResultJobAllowed(config, member, "vance", "phoenix", undefined),
+    ircResultJobAllowed(config, member, "atlas", "pelican", undefined),
   ).toBe(false);
   expect(
-    ircResultJobAllowed(config, member, "vance", "phoenix", {
+    ircResultJobAllowed(config, member, "atlas", "pelican", {
       fleet: { kind: "assignment", dispatchID: "protected" },
     }),
   ).toBe(true);
@@ -576,7 +576,7 @@ test("explicit fleet defaults derive captain rooms only, never an admiral home o
   const raw = input();
 
   const admiral = raw.fleetControl.targets.find(
-    (target) => target.account === "vance",
+    (target) => target.account === "atlas",
   );
 
   if (!admiral) {
@@ -586,7 +586,7 @@ test("explicit fleet defaults derive captain rooms only, never an admiral home o
   admiral.channel = "#admiral-private";
   const defaults = effective(raw);
   expect(defaults.channels).not.toContain("#admiral-private");
-  expect(defaults.channels).toContain("#phoenix");
+  expect(defaults.channels).toContain("#pelican");
 
   const unknownRoles = raw.fleetControl.targets.map(
     ({ role: _role, ...target }) => target,
@@ -597,9 +597,9 @@ test("explicit fleet defaults derive captain rooms only, never an admiral home o
       ...raw,
       fleetControl: { ...raw.fleetControl, targets: unknownRoles },
     }).channels,
-  ).toEqual(["#discovery", "#command"]);
+  ).toEqual(["#excelsior", "#command"]);
   expect(
-    effective({ ...raw, channels: ["#discovery", "#admiral-private"] })
+    effective({ ...raw, channels: ["#excelsior", "#admiral-private"] })
       .channels,
   ).toContain("#admiral-private");
 });
@@ -651,7 +651,7 @@ test("derived peer defaults retain the schema's length and SASL-name bounds", ()
 });
 
 test("captain and rear-admiral prompts require a recommendation, reason and prior inspection without granting approval", () => {
-  for (const account of ["discovery", "vance"]) {
+  for (const account of ["excelsior", "atlas"]) {
     const config = effective(input(account));
 
     if (!config.fleetPolicy) {
@@ -698,17 +698,17 @@ test("fleet defaults remain runtime-only when addBot saves the parsed configurat
     throw new Error("Missing saved fleet");
   }
 
-  expect(config.channels).toEqual(["#discovery"]);
+  expect(config.channels).toEqual(["#excelsior"]);
   expect(config.access.peerCaptains).toBeUndefined();
   expect(config.access.allowedAccounts).toBeUndefined();
   expect(config.access.humanWakeChannels).toBeUndefined();
   expect(config.access.channelRequests).toBeUndefined();
   const before = structuredClone(config);
-  expect(effectiveIrcConfig(config).channels).toContain("#phoenix");
+  expect(effectiveIrcConfig(config).channels).toContain("#pelican");
   expect(config).toEqual(before);
   config.fleetPolicy.humanAccounts.push("newhuman");
   config.fleetControl.targets = config.fleetControl.targets.filter(
-    (target) => target.account !== "phoenix",
+    (target) => target.account !== "pelican",
   );
   await writeFile(path, JSON.stringify(saved));
   await addBot(path, bot("two"));
@@ -719,8 +719,8 @@ test("fleet defaults remain runtime-only when addBot saves the parsed configurat
   }
 
   const runtime = effectiveIrcConfig(changed);
-  expect(runtime.channels).not.toContain("#phoenix");
-  expect(runtime.access.peerCaptains).not.toContain("phoenix");
+  expect(runtime.channels).not.toContain("#pelican");
+  expect(runtime.access.peerCaptains).not.toContain("pelican");
   expect(runtime.access.allowedAccounts).toBeUndefined();
   expect(runtime.fleetPolicy?.humanAccounts).toContain("newhuman");
   expect(await readFile(path, "utf8")).not.toContain('"peerCaptains"');
@@ -729,11 +729,11 @@ test("fleet defaults remain runtime-only when addBot saves the parsed configurat
 test("explicit empty peer lists and legacy wake selectors override fleet defaults", () => {
   const config = effective({
     ...input(),
-    access: { peerCaptains: [], wakeChannels: ["#phoenix"] },
+    access: { peerCaptains: [], wakeChannels: ["#pelican"] },
   });
 
   expect(config.access.peerCaptains).toEqual([]);
-  expect(config.access.wakeChannels).toEqual(["#phoenix"]);
+  expect(config.access.wakeChannels).toEqual(["#pelican"]);
   expect(config.access.humanWakeChannels).toBeUndefined();
   expect(config.access.channelRequests).toBeUndefined();
   const noWake = effective({ ...input(), access: { wakeChannels: [] } });
@@ -748,7 +748,7 @@ test("explicit empty peer lists and legacy wake selectors override fleet default
       Schema.decodeUnknownResult(ircSchema)({
         ...input(),
         access: {
-          wakeChannels: ["#discovery"],
+          wakeChannels: ["#excelsior"],
           channelRequests: "nick-mention",
         },
       }),
@@ -761,7 +761,7 @@ test("fleet trust derives only enrolled captains/admirals and excludes own capta
 
   const targets = [
     ...raw.fleetControl.targets,
-    ...["discovery", "owncrew", "othercrew", "unknownrole"].map((name) => ({
+    ...["excelsior", "owncrew", "othercrew", "unknownrole"].map((name) => ({
       id: name,
       account: name,
       role:
@@ -782,7 +782,7 @@ test("fleet trust derives only enrolled captains/admirals and excludes own capta
         id: "own",
         account: "owncrew",
         passwordEnv: "OWN_CREW_PASSWORD",
-        channels: ["#discovery"],
+        channels: ["#excelsior"],
         backend: { ...raw.backend, sessionID: undefined },
       },
     ],
@@ -790,7 +790,7 @@ test("fleet trust derives only enrolled captains/admirals and excludes own capta
       ...raw.fleetPolicy,
       agentAccounts: [
         ...raw.fleetPolicy.agentAccounts,
-        "discovery",
+        "excelsior",
         "owncrew",
         "othercrew",
         "unknownrole",
@@ -803,7 +803,7 @@ test("fleet trust derives only enrolled captains/admirals and excludes own capta
     raw.fleetPolicy.agentAccounts.sort(),
   );
 
-  for (const name of ["discovery", "owncrew", "othercrew", "unknownrole"]) {
+  for (const name of ["excelsior", "owncrew", "othercrew", "unknownrole"]) {
     expect(config.channels).not.toContain(`#${name}-private`);
   }
 });
@@ -813,7 +813,7 @@ test("derived membership rejects invalid IRC target channels at configuration ch
 
   for (const channel of ["#fleet:alpha", `#${"x".repeat(50)}`]) {
     const targets = raw.fleetControl.targets.map((target) =>
-      target.account === "phoenix" ? { ...target, channel } : target,
+      target.account === "pelican" ? { ...target, channel } : target,
     );
 
     const result = Schema.decodeUnknownResult(ircSchema)({
@@ -849,21 +849,21 @@ test("fleet human enrolment does not acquire an implicit 50-account allowlist li
 });
 
 test("peer leading recipients and captured admission nick survive connection nick changes", () => {
-  const config = effective(input("vance"));
+  const config = effective(input("atlas"));
 
   const member: IrcMember = {
-    id: "vance",
-    key: "vance",
-    account: "vance",
-    nick: "vance",
+    id: "atlas",
+    key: "atlas",
+    account: "atlas",
+    nick: "atlas",
     channels: config.channels,
     role: "captain",
   };
 
-  const receive = (text: string, currentNick = "vance", override = config) => {
+  const receive = (text: string, currentNick = "atlas", override = config) => {
     const message = parseMessage(
-      formatMessage("PRIVMSG", ["#phoenix", text], {
-        account: "phoenix",
+      formatMessage("PRIVMSG", ["#pelican", text], {
+        account: "pelican",
         bot: "",
         msgid: "peer-stable",
       }),
@@ -885,23 +885,23 @@ test("peer leading recipients and captured admission nick survive connection nic
   };
 
   for (const text of [
-    "phoenix: ask vance for logs",
-    "@phoenix: ask @vance for logs",
-    "prometheus, vance should remain quiet",
+    "pelican: ask atlas for logs",
+    "@pelican: ask @atlas for logs",
+    "copernicus, atlas should remain quiet",
   ]) {
     expect(receive(text)).toBeUndefined();
   }
 
   for (const [accepted, later] of [
-    ["vance", "vance_"],
-    ["vance_", "vance"],
+    ["atlas", "atlas_"],
+    ["atlas_", "atlas"],
   ]) {
     const text = `@${accepted}: peer contact`;
     const admitted = receive(text, accepted);
     expect(admitted?.text).toBe(text);
     expect(admitted?.textMention).toBe(`@${accepted}`);
     expect(
-      ircResultJobAllowed(config, member, later ?? "", "phoenix", admitted),
+      ircResultJobAllowed(config, member, later ?? "", "pelican", admitted),
     ).toBe(true);
 
     const denied = {
@@ -910,13 +910,13 @@ test("peer leading recipients and captured admission nick survive connection nic
     };
 
     expect(
-      ircResultJobAllowed(denied, member, later ?? "", "phoenix", admitted),
+      ircResultJobAllowed(denied, member, later ?? "", "pelican", admitted),
     ).toBe(false);
   }
 
   for (const text of [
-    "@phoenix @vance: one atomic notice",
-    "@phoenix, @vance: one atomic notice",
+    "@pelican @atlas: one atomic notice",
+    "@pelican, @atlas: one atomic notice",
   ]) {
     expect(receive(text)).toBeDefined();
   }
@@ -926,28 +926,28 @@ test("peer leading recipients and captured admission nick survive connection nic
     access: {
       ...config.access,
       channelRequests: "standard" as const,
-      allCallWords: ["vance"],
+      allCallWords: ["atlas"],
     },
   };
 
   const allCall = receive(
-    "vance: direct nickname plus configured all-call",
-    "vance",
+    "atlas: direct nickname plus configured all-call",
+    "atlas",
     legacy,
   );
 
-  expect(allCall?.textMention).toBe("@vance");
+  expect(allCall?.textMention).toBe("@atlas");
   // A direct peer request has no channel mention gate. Without a recorded
   // Recipient it still needs the actual nick at intake, never an old alias.
   expect(
-    ircResultJobAllowed(config, member, "vance_", "phoenix", {
+    ircResultJobAllowed(config, member, "atlas_", "pelican", {
       sender: "captain",
-      text: "vance: wrong current recipient",
+      text: "atlas: wrong current recipient",
     }),
   ).toBe(false);
   // An old ordinary text alias cannot fabricate the reserved @nick proof.
   expect(
-    ircResultJobAllowed(config, member, "vance", "phoenix", {
+    ircResultJobAllowed(config, member, "atlas", "pelican", {
       sender: "captain",
       text: "computer ping",
       textMention: "computer",
@@ -990,7 +990,7 @@ test("portable guidance keeps PR and question rules for every role and advertise
     Result.isSuccess(
       Schema.decodeUnknownResult(ircSchema)({
         ...input(),
-        access: { allCallWords: ["@vance"] },
+        access: { allCallWords: ["@atlas"] },
       }),
     ),
   ).toBe(false);
@@ -998,7 +998,7 @@ test("portable guidance keeps PR and question rules for every role and advertise
     Result.isSuccess(
       Schema.decodeUnknownResult(ircSchema)({
         ...input(),
-        access: { textMentions: ["@vance"] },
+        access: { textMentions: ["@atlas"] },
       }),
     ),
   ).toBe(false);

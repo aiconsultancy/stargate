@@ -1,4 +1,3 @@
-// Adapted from CFP Starfleet Teams 0.4.0; transport logic is independent of Claude Code.
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 
 export class BodyTooLargeError extends Error {}
