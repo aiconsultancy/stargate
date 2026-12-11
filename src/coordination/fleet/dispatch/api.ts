@@ -6,6 +6,7 @@ import {
 } from "./decision-outcome";
 import { commentIdPattern } from "./protocol";
 import {
+  type AssignmentIssueFilter,
   type FleetOfferRequest,
   type FleetOfferResult,
   commentBody,
@@ -13,6 +14,7 @@ import {
   fleetOfferSchema,
   issueEdit,
 } from "./routes";
+import { hasHumanDecision } from "./waiting";
 
 /** A PATCH body built by `issueEdit`. */
 type IssueEdit = ReturnType<(typeof issueEdit)[keyof typeof issueEdit]>;
@@ -51,6 +53,8 @@ export type DispatchIssue = {
   /** Undefined when the API predates the field. */
   readyForAgents: boolean | undefined;
   stateType: string;
+  stateId?: string;
+  blocked?: boolean;
   archived: boolean;
   type?: string;
 };
@@ -101,6 +105,7 @@ export type InitiativeUpdateActivity =
 
 /** The API surface the dispatcher needs; tests supply a fake. */
 export interface DispatchApi {
+  hasHumanDecision(issue: string, signal: AbortSignal): Promise<boolean>;
   me(signal: AbortSignal): Promise<DispatchIdentity>;
   fleet(reference: string, signal: AbortSignal): Promise<FleetRoster>;
   /** Projects whose effective fleet assignments include this fleet. */
@@ -115,7 +120,7 @@ export interface DispatchApi {
     updatedSince: string | undefined,
     cursor: string | undefined,
     signal: AbortSignal,
-    filter?: { waitingOnly?: boolean },
+    filter?: AssignmentIssueFilter,
   ): Promise<ListingPart<DispatchIssue>>;
   readyIssues(
     cursor: string | undefined,
@@ -214,7 +219,11 @@ const issueSchema = Schema.Struct({
     }),
   ),
   readyForAgents: Schema.optional(Schema.Boolean),
-  state: Schema.Struct({ type: Schema.String }),
+  state: Schema.Struct({
+    type: Schema.String,
+    id: Schema.optional(Schema.String),
+  }),
+  blocked: Schema.optional(Schema.Boolean),
   archivedAt: nullableString,
 });
 
@@ -313,6 +322,8 @@ export function toDispatchIssue(value: unknown): DispatchIssue {
       : null,
     readyForAgents: issue.readyForAgents,
     stateType: issue.state.type,
+    ...(issue.state.id !== undefined && { stateId: issue.state.id }),
+    ...(issue.blocked !== undefined && { blocked: issue.blocked }),
     ...(issue.type && { type: issue.type }),
     archived: issue.archivedAt !== undefined && issue.archivedAt !== null,
   };
@@ -331,6 +342,7 @@ function json(status: number, text: string): unknown {
  * the next poll from the returned cursor, so its size never blocks a poll.
  */
 const issuePageBudget = 50;
+const assignmentPageBudgets = { open: 5, closed: 1 };
 
 /**
  * Initiatives and projects are needed whole for fleet membership. Bound the
@@ -640,8 +652,9 @@ export class SubspaceApi implements DispatchApi {
     route: (cursor?: string) => string,
     from: string | undefined,
     signal: AbortSignal,
+    budget = issuePageBudget,
   ): Promise<ListingPart<DispatchIssue>> {
-    const part = await this.walk(route, from, issuePageBudget, signal);
+    const part = await this.walk(route, from, budget, signal);
 
     return { items: part.items.map(toDispatchIssue), next: part.next };
   }
@@ -857,7 +870,7 @@ export class SubspaceApi implements DispatchApi {
     updatedSince: string | undefined,
     cursor: string | undefined,
     signal: AbortSignal,
-    filter?: { waitingOnly?: boolean },
+    filter?: AssignmentIssueFilter,
   ) {
     if (assignees.length === 0) {
       return { items: [], next: undefined };
@@ -865,19 +878,19 @@ export class SubspaceApi implements DispatchApi {
 
     return this.issueListing(
       (page) =>
-        dispatchRoutes.assignedIssues(
-          assignees,
-          updatedSince,
-          page,
-          filter?.waitingOnly,
-        ),
+        dispatchRoutes.assignedIssues(assignees, updatedSince, page, filter),
       cursor,
       signal,
+      filter ? assignmentPageBudgets[filter] : issuePageBudget,
     );
   }
 
   public readyIssues(cursor: string | undefined, signal: AbortSignal) {
     return this.issueListing(dispatchRoutes.readyIssues, cursor, signal);
+  }
+
+  public hasHumanDecision(issue: string, signal: AbortSignal) {
+    return hasHumanDecision(issue, (route) => this.get(route, signal));
   }
 
   public async decisionOutcomes(

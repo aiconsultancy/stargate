@@ -4,13 +4,42 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pino } from "pino";
 import type { DispatchIssue } from "../src/coordination/fleet/dispatch/api";
-import { IrcDispatchMessenger } from "../src/coordination/fleet/dispatch/irc";
+import {
+  dispatchRequestTurn,
+  IrcDispatchMessenger,
+} from "../src/coordination/fleet/dispatch/irc";
+import { dispatchTag } from "../src/coordination/fleet/dispatch/protocol";
+import { issueNoticeGuidance } from "../src/shared/issue-notice";
+import { parseMessage } from "../src/transports/irc/protocol";
 import { ReplyDispatch } from "../src/coordination/fleet/dispatch/reply-dispatch";
 import {
   IrcDeliveryUnconfirmed,
   IrcRecipientChanged,
   IrcSendExpired,
 } from "../src/transports/irc/client";
+
+test("the issue reply wake asks for a response on the issue and carries no notice instructions", () => {
+  const comment = "00000000-0000-4000-8000-000000000001";
+  const text = "@captain: Human issue reply";
+
+  const message = parseMessage(
+    `@${dispatchTag}=comment-reply,EX-1,${comment} :admiral PRIVMSG #captain :${text}`,
+  );
+
+  if (!message) {
+    throw new Error("Missing IRC message");
+  }
+
+  const turn = dispatchRequestTurn(message, text);
+  expect(turn).toContain(
+    `Read comment ${comment} with subspace_get_comment_location`,
+  );
+  expect(turn).toContain(
+    "Respond to the reply on the issue if it asks a question or changes the work.",
+  );
+  expect(turn).not.toContain(issueNoticeGuidance);
+  expect(turn).not.toContain("Blocked");
+});
 
 test.each([
   ["an offline captain", undefined, true],

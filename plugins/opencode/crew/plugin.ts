@@ -10,6 +10,7 @@ import {
 import { Effect } from "effect";
 import { OpenCodeQuestions } from "../../../src/backends/opencode/questions";
 import { postInputSchema } from "../../../src/coordination/captain/captain-post";
+import { issueNoticeGuidance } from "../../../src/shared/issue-notice";
 import { abortable, resourceScope } from "../../../src/lib/effect";
 import {
   MaintenanceRPC,
@@ -461,6 +462,17 @@ const plugin = Plugin.define({
         ),
       );
       await ctx.session.hook("context", async (event) => {
+        if (
+          captainSessionID &&
+          event.sessionID === captainSessionID &&
+          event.agent === (team.captain.agent ?? team.captain.id)
+        ) {
+          event.system.push({
+            type: "text",
+            text: issueNoticeGuidance,
+          });
+        }
+
         for (const selected of projects.contexts.values()) {
           selected.updateNoticeContext(
             event.sessionID,

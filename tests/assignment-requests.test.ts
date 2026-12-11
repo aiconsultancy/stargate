@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import pino from "pino";
 import { AssignedWork } from "../src/coordination/fleet/dispatch/assigned-work";
@@ -67,8 +68,14 @@ test("assigned work waits for crew and reminds a captain only while the issue is
       async comment() {},
       async assignedIssues(accounts, since, _cursor, _signal, filter) {
         expect(accounts).toEqual([CAPTAIN_A]);
+
+        if (filter === "closed") {
+          expect(since).toBeDefined();
+
+          return { items: [], next: undefined };
+        }
+
         expect(since).toBeUndefined();
-        expect(filter?.waitingOnly).toBe(true);
 
         return { items: [archived, issue], next: undefined };
       },
@@ -129,6 +136,7 @@ test("assigned work waits for crew and reminds a captain only while the issue is
 test("an issue reassigned during the capacity probe is not sent to its former captain", async () => {
   const ledger = new DispatchLedger(":memory:");
   const issue = pending();
+  let probed = false;
   let asked = false;
 
   const work = new AssignedWork({
@@ -140,6 +148,8 @@ test("an issue reassigned during the capacity probe is not sent to its former ca
         return { items: [issue], next: undefined };
       },
       async issue() {
+        expect(probed).toBe(true);
+
         return {
           ...issue,
           assignee: {
@@ -153,6 +163,8 @@ test("an issue reassigned during the capacity probe is not sent to its former ca
     },
     requests: {
       async hasCapacity() {
+        probed = true;
+
         return true;
       },
       async ask() {
@@ -257,7 +269,11 @@ test("a new assignment comes before reminders on an earlier page", async () => {
     offersEnabled: true,
     api: {
       async comment() {},
-      async assignedIssues(_accounts, _since, cursor) {
+      async assignedIssues(_accounts, _since, cursor, _signal, filter) {
+        if (filter === "closed") {
+          return { items: [], next: undefined };
+        }
+
         return cursor
           ? { items: [fresh], next: undefined }
           : { items: [old, unreadable, oversized], next: "next" };
@@ -308,7 +324,7 @@ test("a new assignment comes before reminders on an earlier page", async () => {
   }
 });
 
-test("three requests survive a restart and lead to one escalation after the final response window", async () => {
+test("the three-request handoff survives restart, reassignment, and agent Resume until the issue changes", async () => {
   const clock = new Clock();
   const directory = await tempDirectory();
   const path = join(directory, "dispatch.sqlite");
@@ -363,7 +379,7 @@ test("three requests survive a restart and lead to one escalation after the fina
     expect(asks).toBe(2);
     ledger.close();
     ledger = new DispatchLedger(path);
-    const restarted = open();
+    let restarted = open();
     clock.advance(24 * HOUR);
     await restarted.poll([captain], signal);
     expect(asks).toBe(3);
@@ -378,12 +394,18 @@ test("three requests survive a restart and lead to one escalation after the fina
         "No pickup after three requests. Blocker unknown.",
       ),
     ]);
+    expect(comments[0]).toContain(
+      "when the issue's workflow state changes, a linked blocker or proposal clears, or a fleet operator sends `Resume EX-1` in fleet command.",
+    );
     expect(escalations).toEqual([ticket.identifier]);
     clock.advance(24 * HOUR);
     await restarted.poll([captain], signal);
     expect(asks).toBe(3);
     expect(escalations).toHaveLength(1);
     expect(comments).toHaveLength(1);
+    ledger.close();
+    ledger = new DispatchLedger(path);
+    restarted = open();
 
     ticket = {
       ...ticket,
@@ -412,6 +434,22 @@ test("three requests survive a restart and lead to one escalation after the fina
       ...ticket,
       assignee: ticket.assignee && { ...ticket.assignee, userId: CAPTAIN_A },
     };
+    restarted.control({
+      issue: ticket.identifier,
+      blocker: null,
+      cycle: oldCycle,
+    });
+    restarted.control({
+      issue: ticket.identifier,
+      account: captain.account,
+      blocker: null,
+    });
+    ticket = { ...ticket, version: 2, title: "Edited title" };
+    await restarted.poll([captain, successor], signal);
+    expect(asks).toBe(3);
+    expect(ledger.assignmentRequest(ticket.id, CAPTAIN_A)?.attempts).toBe(3);
+
+    ticket = { ...ticket, stateId: "different-backlog-state" };
     await restarted.poll([captain, successor], signal);
     expect(asks).toBe(4);
     expect(ledger.assignmentRequest(ticket.id, CAPTAIN_A)?.attempts).toBe(1);
@@ -420,7 +458,7 @@ test("three requests survive a restart and lead to one escalation after the fina
   }
 });
 
-test("only the assignee can report a blocker, and resume enables a fresh request", async () => {
+test("only the assignee can report a blocker, and a human can resume it", async () => {
   const clock = new Clock();
   const ledger = new DispatchLedger(":memory:");
   const ticket = pending();
@@ -514,12 +552,22 @@ test("only the assignee can report a blocker, and resume enables a fresh request
     work.control({
       issue: ticket.identifier,
       blocker: null,
-      ...(cycle && { cycle }),
+      account: captain.account,
     });
     work.control({
       issue: ticket.identifier,
       blocker: null,
+      human: true,
       cycle: "old-cycle",
+    });
+    await work.poll([captain], signal);
+    expect(asks).toBe(1);
+
+    work.control({
+      issue: ticket.identifier,
+      blocker: null,
+      human: true,
+      ...(cycle && { cycle }),
     });
     await work.poll([captain], signal);
     expect(asks).toBe(2);
@@ -530,3 +578,382 @@ test("only the assignee can report a blocker, and resume enables a fresh request
     ledger.close();
   }
 });
+
+test.each(["blocked relation", "proposed decision"])(
+  "assigned work stays quiet during a %s and resumes when it clears",
+  async (reason) => {
+    const f = await fixture();
+    const id = "issue-1";
+    f.api.add({
+      id,
+      identifier: "EX-1",
+      assigneeId: CAPTAIN_A,
+      blocked: reason === "blocked relation",
+    });
+
+    if (reason === "proposed decision") {
+      f.api.proposedDecisions.set(id, [
+        { status: "proposed", hasChoices: true },
+      ]);
+    }
+
+    let probes = 0;
+    let asks = 0;
+
+    const work = new AssignedWork({
+      api: f.api,
+      ledger: f.ledger,
+      requests: {
+        async hasCapacity() {
+          probes++;
+
+          return true;
+        },
+        async ask() {
+          asks++;
+
+          return true;
+        },
+      },
+      log: pino({ level: "silent" }),
+      now: f.clock.now,
+      escalate: () => true,
+      reminderMs: 24 * HOUR,
+      captainIntervalMs: 5 * MINUTE,
+      offersEnabled: false,
+    });
+
+    try {
+      await work.poll([captain], signal);
+      f.clock.advance(4 * HOUR);
+      await work.poll([captain], signal);
+      expect(probes).toBe(reason === "blocked relation" ? 0 : 1);
+      expect(asks).toBe(0);
+
+      // Neither a linked decision answer nor a blocker's completion has to edit this issue.
+      const stored = f.api.issues.get(id);
+
+      if (stored) {
+        stored.blocked = false;
+      }
+
+      f.api.proposedDecisions.delete(id);
+      await work.poll([captain], signal);
+      expect(asks).toBe(1);
+      work.control({
+        issue: "EX-1",
+        account: captain.account,
+        blocker: "Waiting for approval.",
+      });
+      f.api.proposedDecisions.set(id, [
+        { status: "proposed", hasChoices: true },
+      ]);
+      await work.poll([captain], signal);
+
+      if (reason === "blocked relation") {
+        work.control({ issue: "EX-1", blocker: null, human: true });
+      }
+
+      f.clock.advance(5 * MINUTE);
+      await work.poll([captain], signal);
+      expect(asks).toBe(1);
+      f.api.proposedDecisions.delete(id);
+      await work.poll([captain], signal);
+      expect(asks).toBe(2);
+    } finally {
+      f.ledger.close();
+    }
+  },
+);
+
+test("opening an old assignment ledger preserves the request ladder and old Resume controls have no human authority", async () => {
+  const path = join(await tempDirectory(), "dispatch.sqlite");
+  const clock = new Clock();
+  const old = new Database(path);
+  old.run(`
+    CREATE TABLE dispatch_assignment_requests (
+      issue TEXT PRIMARY KEY, assignee TEXT NOT NULL, cycle TEXT NOT NULL,
+      attempts INTEGER NOT NULL, lastAt INTEGER, blocker TEXT,
+      commented INTEGER NOT NULL, escalated INTEGER NOT NULL
+    );
+    CREATE TABLE dispatch_assignment_controls (
+      issue TEXT NOT NULL, account TEXT NOT NULL, blocker TEXT,
+      receipt TEXT PRIMARY KEY, cycle TEXT
+    );
+  `);
+  old.run("INSERT INTO dispatch_assignment_requests VALUES (?,?,?,?,?,?,?,?)", [
+    "issue-1",
+    CAPTAIN_A,
+    "old-cycle",
+    3,
+    clock.now(),
+    "Waiting for approval.",
+    1,
+    1,
+  ]);
+  old.run("INSERT INTO dispatch_assignment_controls VALUES (?,?,?,?,?)", [
+    "EX-1",
+    "",
+    null,
+    "old-receipt",
+    "old-cycle",
+  ]);
+  old.close();
+
+  const ledger = new DispatchLedger(path);
+  const ticket = pending();
+  const unexpected: string[] = [];
+
+  const work = new AssignedWork({
+    api: {
+      async assignedIssues() {
+        return { items: [ticket], next: undefined };
+      },
+      async issue() {
+        return ticket;
+      },
+      async comment() {
+        unexpected.push("comment");
+      },
+    },
+    requests: {
+      async hasCapacity() {
+        return true;
+      },
+      async ask() {
+        unexpected.push("request");
+
+        return true;
+      },
+    },
+    ledger,
+    reminderMs: 4 * HOUR,
+    captainIntervalMs: 5 * MINUTE,
+    escalate: () => true,
+    offersEnabled: false,
+    log: pino({ level: "silent" }),
+    now: clock.now,
+  });
+
+  try {
+    clock.advance(24 * HOUR);
+    await work.poll([captain], signal);
+    expect(unexpected).toEqual([]);
+    expect(ledger.assignmentControls()).toEqual([]);
+    expect(ledger.assignmentRequest(ticket.id, CAPTAIN_A)).toMatchObject({
+      cycle: "old-cycle",
+      attempts: 3,
+      blocker: "Waiting for approval.",
+      commented: 1,
+      escalated: 1,
+    });
+  } finally {
+    ledger.close();
+  }
+});
+
+function requestFixture(
+  f: Awaited<ReturnType<typeof fixture>>,
+  asks: string[],
+) {
+  return new AssignedWork({
+    api: f.api,
+    ledger: f.ledger,
+    requests: {
+      async hasCapacity() {
+        return true;
+      },
+      async ask(_captain, issue) {
+        asks.push(issue.id);
+
+        return true;
+      },
+    },
+    reminderMs: 24 * HOUR,
+    captainIntervalMs: 5 * MINUTE,
+    offersEnabled: false,
+    escalate: () => true,
+    log: pino({ level: "silent" }),
+    now: f.clock.now,
+  });
+}
+
+test("assigned scans reset a ladder on closure and skip per-issue reads for work that is not due", async () => {
+  const f = await fixture();
+  const asks: string[] = [];
+  const work = requestFixture(f, asks);
+  f.api.add({ id: "due", identifier: "EX-1", assigneeId: CAPTAIN_A });
+
+  try {
+    await work.poll([captain], signal);
+    expect(asks).toEqual(["due"]);
+    f.clock.advance(6 * MINUTE);
+    f.api.calls.length = 0;
+    await work.poll([captain], signal);
+    expect(
+      f.api.calls.filter((call) => /^(?:issue|decisions) /u.test(call)),
+    ).toEqual([]);
+    f.api.change("due", { stateType: "completed" });
+    await work.poll([captain], signal);
+    expect(f.ledger.assignmentRequest("due", CAPTAIN_A)?.attempts).toBe(0);
+    f.api.change("due", { stateType: "unstarted" });
+    await work.poll([captain], signal);
+    expect(asks).toEqual(["due", "due"]);
+  } finally {
+    f.ledger.close();
+  }
+});
+
+test("assigned wait rechecks rotate within a shared budget even with a failing control", async () => {
+  const f = await fixture();
+  const asks: string[] = [];
+  const work = requestFixture(f, asks);
+
+  const waiterIds = Array.from(
+    { length: 25 },
+    (_, index) => `wait-${String(index).padStart(2, "0")}`,
+  );
+
+  try {
+    for (const [index, id] of waiterIds.entries()) {
+      f.api.add({
+        id,
+        identifier: `EX-${index + 10}`,
+        assigneeId: CAPTAIN_A,
+        blocked: true,
+      });
+    }
+
+    await work.poll([captain], signal);
+
+    for (const id of waiterIds) {
+      f.api.change(id, { blocked: false });
+      f.api.proposedDecisions.set(id, [{ status: "proposed" }]);
+    }
+
+    f.api.add({ id: "control", identifier: "EX-1", assigneeId: CAPTAIN_A });
+    f.api.add({
+      id: "other-control",
+      identifier: "EX-2",
+      assigneeId: CAPTAIN_A,
+    });
+    f.api.add({ id: "fresh", identifier: "EX-3", assigneeId: CAPTAIN_B });
+    f.api.decisionFailures.add("control");
+    work.control({
+      issue: "EX-1",
+      account: captain.account,
+      blocker: "First blocker.",
+    });
+    work.control({
+      issue: "EX-2",
+      account: captain.account,
+      blocker: "Second blocker.",
+    });
+
+    const roster = [
+      captain,
+      { userId: CAPTAIN_B, account: "captain-b", name: "captain-b" },
+    ];
+
+    f.api.calls.length = 0;
+    await work.poll(roster, signal);
+    const first = f.api.calls.filter((call) => call.startsWith("decisions "));
+    expect(first.filter((call) => call !== "decisions fresh")).toHaveLength(20);
+    expect(first).toContain("decisions control");
+    expect(f.api.comments.map(({ issue }) => issue)).toEqual(["other-control"]);
+    expect(f.ledger.assignmentControls().map(({ issue }) => issue)).toEqual([
+      "EX-1",
+    ]);
+    expect(asks).toEqual(["fresh"]);
+    expect(f.api.calls.some((call) => call.startsWith("issue wait-"))).toBe(
+      false,
+    );
+    f.api.calls.length = 0;
+    f.api.decisionFailures.clear();
+    await work.poll(roster, signal);
+    const second = f.api.calls.filter((call) => call.startsWith("decisions "));
+    expect(new Set([...first, ...second])).toEqual(
+      new Set([
+        ...waiterIds.map((id) => `decisions ${id}`),
+        "decisions control",
+        "decisions other-control",
+        "decisions fresh",
+      ]),
+    );
+    expect(f.ledger.assignmentControls()).toEqual([]);
+    expect(f.api.comments.map(({ issue }) => issue)).toEqual([
+      "other-control",
+      "control",
+    ]);
+  } finally {
+    f.ledger.close();
+  }
+});
+
+test.each(["assignee", "cycle"] as const)(
+  "an accepted bare Resume is scoped to the current %s across a retry",
+  async (changed) => {
+    const f = await fixture();
+    const asks: string[] = [];
+    const work = requestFixture(f, asks);
+
+    const successor = {
+      userId: CAPTAIN_B,
+      name: "captain-b",
+      account: "captain-b",
+    };
+
+    const roster = [captain, successor];
+    f.api.add({ id: "work", identifier: "EX-1", assigneeId: CAPTAIN_A });
+
+    try {
+      work.control({
+        issue: "EX-1",
+        account: captain.account,
+        blocker: "First blocker.",
+      });
+      await work.poll(roster, signal);
+      const pause = f.ledger.assignmentRequest("work", CAPTAIN_A);
+
+      if (!pause) {
+        throw new Error("Missing initial pause");
+      }
+
+      work.control({ issue: "EX-1", blocker: null, human: true });
+      expect(f.ledger.assignmentControls()[0]).toMatchObject({
+        issue: "work",
+        assignee: CAPTAIN_A,
+        cycle: pause.cycle,
+      });
+      f.api.decisionFailures.add("work");
+      await work.poll(roster, signal);
+      expect(f.ledger.assignmentControls()).toHaveLength(1);
+      f.api.decisionFailures.clear();
+      const assignee = changed === "assignee" ? CAPTAIN_B : CAPTAIN_A;
+      const cycle = changed === "cycle" ? "next-cycle" : pause.cycle;
+      const readDecision = f.api.hasHumanDecision.bind(f.api);
+      f.api.hasHumanDecision = async (issue) => {
+        f.api.hasHumanDecision = readDecision;
+        f.api.change("work", { assigneeId: assignee });
+        f.ledger.saveAssignmentRequest({
+          ...pause,
+          assignee,
+          cycle,
+          blocker: "Later blocker.",
+        });
+
+        return readDecision(issue);
+      };
+
+      await work.poll(roster, signal);
+      expect(f.ledger.assignmentControls()).toEqual([]);
+      expect(asks).toEqual([]);
+      expect(f.ledger.assignmentRequest("work", assignee)).toMatchObject({
+        cycle,
+        blocker: "Later blocker.",
+      });
+    } finally {
+      f.ledger.close();
+    }
+  },
+);

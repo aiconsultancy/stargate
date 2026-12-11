@@ -18,11 +18,13 @@ const trackedSchema = Schema.Struct({
    * `asking`: one captain holds an open offer. `waiting`: a round ended and
    * the next starts at `nextRoundAt`. `accepting`: the asked captain accepted
    * and the versioned assignment is pending. `clearing`: the last round ended
-   * and the give-up comment or flag clear is pending. `done`: finished.
+   * and the give-up comment or flag clear is pending. `paused`: waiting on a
+   * person and rechecked by polling. `done`: finished.
    */
   state: Schema.Literals([
     "asking",
     "waiting",
+    "paused",
     "accepting",
     "clearing",
     "done",
@@ -81,16 +83,19 @@ const walkSchema = Schema.Struct({
   hold: Schema.optional(Schema.String),
 });
 
-type QueuedAssignmentControl = {
+export type QueuedAssignmentControl = {
   issue: string;
+  assignee: string | null;
   account: string;
   blocker: string | null;
   receipt: string;
   cycle: string | null;
+  human: number;
 };
 
 export type AssignmentRequestState = {
   issue: string;
+  identifier: string | null;
   assignee: string;
   cycle: string;
   attempts: number;
@@ -98,7 +103,18 @@ export type AssignmentRequestState = {
   blocker: string | null;
   commented: number;
   escalated: number;
+  issueState: string | null;
+  apiWaiting: number | null;
+  active: number;
 };
+
+const assignmentRequestsTable = `CREATE TABLE IF NOT EXISTS dispatch_assignment_requests (
+  issue TEXT NOT NULL, assignee TEXT NOT NULL, cycle TEXT NOT NULL, identifier TEXT,
+  attempts INTEGER NOT NULL, lastAt INTEGER, blocker TEXT,
+  commented INTEGER NOT NULL, escalated INTEGER NOT NULL,
+  issueState TEXT, apiWaiting INTEGER, active INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY(issue, assignee)
+)`;
 
 export type AssignmentWalk = typeof walkSchema.Type;
 
@@ -136,13 +152,9 @@ export class DispatchLedger {
       CREATE INDEX IF NOT EXISTS dispatch_notified_captain ON dispatch_notified(assignee, sent, at);
       CREATE TABLE IF NOT EXISTS dispatch_assignment_controls (
         issue TEXT NOT NULL, account TEXT NOT NULL, blocker TEXT,
-        receipt TEXT PRIMARY KEY, cycle TEXT
+        receipt TEXT PRIMARY KEY, cycle TEXT, assignee TEXT, human INTEGER NOT NULL DEFAULT 0
       );
-      CREATE TABLE IF NOT EXISTS dispatch_assignment_requests (
-        issue TEXT PRIMARY KEY, assignee TEXT NOT NULL, cycle TEXT NOT NULL,
-        attempts INTEGER NOT NULL, lastAt INTEGER, blocker TEXT,
-        commented INTEGER NOT NULL, escalated INTEGER NOT NULL
-      );
+      ${assignmentRequestsTable};
       CREATE TABLE IF NOT EXISTS dispatch_decision_outcomes (
         id TEXT PRIMARY KEY, version INTEGER
       );
@@ -164,6 +176,51 @@ export class DispatchLedger {
         "ALTER TABLE dispatch_decision_outcomes ADD COLUMN version INTEGER",
       );
     }
+
+    this.migrateAssignments();
+  }
+
+  private migrateAssignments() {
+    this.db
+      .transaction(() => {
+        const tableColumns = (table: string) =>
+          this.db
+            .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+            .all();
+
+        const controls = tableColumns("dispatch_assignment_controls");
+
+        if (!controls.some(({ name }) => name === "human")) {
+          this.db.run(
+            "ALTER TABLE dispatch_assignment_controls ADD COLUMN human INTEGER NOT NULL DEFAULT 0",
+          );
+        }
+
+        if (!controls.some(({ name }) => name === "assignee")) {
+          this.db.run(
+            "ALTER TABLE dispatch_assignment_controls ADD COLUMN assignee TEXT",
+          );
+        }
+
+        const requests = tableColumns("dispatch_assignment_requests");
+
+        if (!requests.some(({ name }) => name === "issueState")) {
+          this.db.run(`
+          ALTER TABLE dispatch_assignment_requests RENAME TO dispatch_assignment_requests_old;
+          ${assignmentRequestsTable};
+          INSERT INTO dispatch_assignment_requests
+            (issue, assignee, cycle, attempts, lastAt, blocker, commented, escalated)
+          SELECT issue, assignee, cycle, attempts, lastAt, blocker, commented, escalated
+          FROM dispatch_assignment_requests_old;
+          DROP TABLE dispatch_assignment_requests_old;
+        `);
+        } else if (!requests.some(({ name }) => name === "identifier")) {
+          this.db.run(
+            "ALTER TABLE dispatch_assignment_requests ADD COLUMN identifier TEXT",
+          );
+        }
+      })
+      .immediate();
   }
 
   public close() {
@@ -195,6 +252,14 @@ export class DispatchLedger {
 
   public markInitialised() {
     this.setMeta("initialised", "1");
+  }
+
+  public get assignedScanStarted() {
+    return this.meta("assignedScanStarted");
+  }
+
+  public markAssignedScanStarted(value: string) {
+    this.setMeta("assignedScanStarted", value);
   }
 
   /** Server `updatedAt` of the newest assigned issue seen (behaviour 1). */
@@ -283,9 +348,38 @@ export class DispatchLedger {
   ) {
     this.db
       .query(
-        "INSERT OR IGNORE INTO dispatch_notified(issue, assignee, identifier, at, sent) VALUES(?,?,?,?,?)",
+        `INSERT INTO dispatch_notified(issue, assignee, identifier, at, sent) VALUES(?,?,?,?,?)
+         ON CONFLICT(issue, assignee) DO UPDATE SET at=excluded.at, sent=excluded.sent
+         WHERE dispatch_notified.sent=-1`,
       )
       .run(issue, assignee, identifier, Math.floor(at), sent ? 1 : 0);
+  }
+
+  public holdAssignmentNotice(
+    issue: string,
+    assignee: string,
+    identifier: string,
+    at: number,
+  ) {
+    this.db.run(
+      "INSERT OR IGNORE INTO dispatch_notified(issue, assignee, identifier, at, sent) VALUES(?,?,?,?,-1)",
+      [issue, assignee, identifier, Math.floor(at)],
+    );
+  }
+
+  public heldAssignmentNotices() {
+    return this.db
+      .query<{ issue: string; assignee: string; identifier: string }, []>(
+        "SELECT issue, assignee, identifier FROM dispatch_notified WHERE sent=-1",
+      )
+      .all();
+  }
+
+  public clearHeldAssignmentNotice(issue: string, assignee: string) {
+    this.db.run(
+      "DELETE FROM dispatch_notified WHERE issue=? AND assignee=? AND sent=-1",
+      [issue, assignee],
+    );
   }
 
   public lastAssignmentRequest(
@@ -324,21 +418,23 @@ export class DispatchLedger {
 
   public queueAssignmentControl(control: QueuedAssignmentControl) {
     this.db.run(
-      "INSERT INTO dispatch_assignment_controls (issue,account,blocker,receipt,cycle) VALUES (?,?,?,?,?)",
+      "INSERT INTO dispatch_assignment_controls (issue,assignee,account,blocker,receipt,cycle,human) VALUES (?,?,?,?,?,?,?)",
       [
         control.issue,
+        control.assignee,
         control.account,
         control.blocker,
         control.receipt,
         control.cycle,
+        control.human,
       ],
     );
   }
 
   public assignmentControls() {
     return this.db
-      .query<QueuedAssignmentControl, []>(
-        "SELECT * FROM dispatch_assignment_controls ORDER BY rowid",
+      .query<QueuedAssignmentControl & { sequence: number }, []>(
+        "SELECT *, rowid AS sequence FROM dispatch_assignment_controls ORDER BY rowid",
       )
       .all();
   }
@@ -367,44 +463,52 @@ export class DispatchLedger {
       .get(issue, assignee);
   }
 
-  public saveAssignmentRequest(state: AssignmentRequestState) {
-    this.db.transaction(() => {
-      const previous = this.db
-        .query<{ assignee: string }, [string]>(
-          "SELECT assignee FROM dispatch_assignment_requests WHERE issue=?",
-        )
-        .get(state.issue);
+  public currentAssignmentPause(identifier: string) {
+    const rows = this.db
+      .query<AssignmentRequestState, [string]>(
+        `SELECT * FROM dispatch_assignment_requests
+         WHERE identifier = ? COLLATE NOCASE AND active=1 AND blocker IS NOT NULL LIMIT 2`,
+      )
+      .all(identifier);
 
-      if (previous && previous.assignee !== state.assignee) {
-        this.retireAssignmentNotice(state.issue, previous.assignee);
-      }
-
-      this.db.run(
-        `INSERT INTO dispatch_assignment_requests
-        (issue, assignee, cycle, attempts, lastAt, blocker, commented, escalated)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(issue) DO UPDATE SET assignee=excluded.assignee,
-         cycle=excluded.cycle, attempts=excluded.attempts, lastAt=excluded.lastAt,
-         blocker=excluded.blocker, commented=excluded.commented, escalated=excluded.escalated`,
-        [
-          state.issue,
-          state.assignee,
-          state.cycle,
-          state.attempts,
-          state.lastAt,
-          state.blocker,
-          state.commented,
-          state.escalated,
-        ],
-      );
-    })();
+    return rows.length === 1 ? rows[0] : undefined;
   }
 
-  private retireAssignmentNotice(issue: string, assignee: string) {
-    // Keep the captain cooldown without treating a finished assignment as a prior request.
+  public confirmingAssignmentOffer(
+    enabled: boolean,
+    issue: string,
+    assignee: string,
+  ) {
+    const tracked = enabled ? this.tracked(issue) : undefined;
+
+    return (
+      tracked?.state === "accepting" && tracked.offer?.captain === assignee
+    );
+  }
+
+  public saveAssignmentRequest(state: AssignmentRequestState) {
     this.db.run(
-      "UPDATE dispatch_notified SET sent=2 WHERE issue=? AND assignee=? AND sent=1",
-      [issue, assignee],
+      `INSERT INTO dispatch_assignment_requests
+        (issue, assignee, cycle, identifier, attempts, lastAt, blocker, commented, escalated, issueState, apiWaiting, active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(issue, assignee) DO UPDATE SET
+         cycle=excluded.cycle, identifier=excluded.identifier, attempts=excluded.attempts, lastAt=excluded.lastAt,
+         blocker=excluded.blocker, commented=excluded.commented, escalated=excluded.escalated,
+         issueState=excluded.issueState, apiWaiting=excluded.apiWaiting, active=excluded.active`,
+      [
+        state.issue,
+        state.assignee,
+        state.cycle,
+        state.identifier,
+        state.attempts,
+        state.lastAt,
+        state.blocker,
+        state.commented,
+        state.escalated,
+        state.issueState,
+        state.apiWaiting,
+        state.active,
+      ],
     );
   }
 
@@ -412,7 +516,7 @@ export class DispatchLedger {
     return (
       this.db
         .query(
-          "SELECT 1 FROM dispatch_assignment_requests WHERE cycle=? AND blocker IS NOT NULL",
+          "SELECT 1 FROM dispatch_assignment_requests WHERE cycle=? AND blocker IS NOT NULL AND active=1",
         )
         .get(cycle) !== null
     );
@@ -433,18 +537,18 @@ export class DispatchLedger {
     })();
   }
 
-  public forgetFinishedAssignments(
+  public updateAssignmentPresence(
     scanned: ReadonlyMap<string, unknown>,
     waiting: ReadonlyMap<string, string>,
   ) {
     const rows = this.db
       .query<{ issue: string; assignee: string }, []>(
-        "SELECT issue, assignee FROM dispatch_assignment_requests",
+        "SELECT issue, assignee FROM dispatch_assignment_requests WHERE active=1",
       )
       .all();
 
-    const remove = this.db.query(
-      "DELETE FROM dispatch_assignment_requests WHERE issue=?",
+    const deactivate = this.db.query(
+      "UPDATE dispatch_assignment_requests SET active=0 WHERE issue=? AND assignee=?",
     );
 
     this.db.transaction(() => {
@@ -455,8 +559,7 @@ export class DispatchLedger {
           current !== assignee &&
           (current !== undefined || scanned.has(assignee))
         ) {
-          remove.run(issue);
-          this.retireAssignmentNotice(issue, assignee);
+          deactivate.run(issue, assignee);
         }
       }
     })();

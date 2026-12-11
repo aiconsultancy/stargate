@@ -1,4 +1,4 @@
 {
-  "baselineSha256": "daa62e1ac653b6a20ac2e69aed8679b813c983a4ab2d06d92b09b11aa77cc146",
-  "closureAdditions": ["src/config/slack-settings.ts"]
+  "baselineSha256": "f5f209304ca9e780456a9b7150085d972233cbf0a6080978b26754f4eaa2bd23",
+  "closureAdditions": ["src/shared/issue-notice.ts"]
 }

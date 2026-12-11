@@ -9,6 +9,22 @@ const segment = (value: string) => encodeURIComponent(value);
 
 export const pageLimit = 100;
 
+export const openAssignmentStates = [
+  "triage",
+  "backlog",
+  "unstarted",
+  "started",
+];
+
+export const closedAssignmentStates = ["completed", "canceled", "duplicate"];
+
+export type AssignmentIssueFilter = "open" | "closed";
+
+const assignmentStates = {
+  open: openAssignmentStates,
+  closed: closedAssignmentStates,
+};
+
 export const dispatchRoutes = {
   /** The authenticated identity: the rear admiral agent. */
   me: () => `${prefix}/me`,
@@ -45,12 +61,19 @@ export const dispatchRoutes = {
     return `${prefix}/audit?${query}`;
   },
   decisions: (cursor?: string) => `${prefix}/decisions?${page(cursor)}`,
+  proposedDecisions: (issue: string, cursor?: string) => {
+    const query = new URLSearchParams(page(cursor));
+    query.set("issue", issue);
+    query.set("status", "proposed");
+
+    return `${prefix}/decisions?${query}`;
+  },
   /** Behaviour 1: issues assigned to these agents, changed since a time. */
   assignedIssues: (
     assignees: readonly string[],
     updatedSince: string | undefined,
     cursor?: string,
-    waitingOnly = false,
+    filter?: AssignmentIssueFilter,
   ) => {
     const query = new URLSearchParams();
 
@@ -58,9 +81,8 @@ export const dispatchRoutes = {
       query.append("assignee", id);
     }
 
-    if (waitingOnly) {
-      query.append("stateType", "backlog");
-      query.append("stateType", "unstarted");
+    for (const state of filter ? assignmentStates[filter] : []) {
+      query.append("stateType", state);
     }
 
     if (updatedSince !== undefined) {

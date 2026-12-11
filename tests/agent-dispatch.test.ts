@@ -360,6 +360,97 @@ test("reassignment to a different captain notifies that captain", async () => {
   ]);
 });
 
+test("a legacy notice waits across restart for a human decision even when the issue version stays the same", async () => {
+  const f = await fixture();
+  await f.dispatcher.step(signal);
+  f.clock.advance(MINUTE);
+  f.api.add({ id: "i1", identifier: "EX-1", assigneeId: CAPTAIN_A });
+  f.api.proposedDecisions.set("i1", [{ status: "proposed", hasChoices: true }]);
+  await f.dispatcher.step(signal);
+  expect(f.chat.transcript()).toEqual([]);
+  f.ledger.close();
+  const ledger = new DispatchLedger(f.path);
+  const restarted = f.open(ledger);
+
+  try {
+    f.clock.advance(48 * HOUR);
+    await restarted.step(signal);
+    expect(f.chat.transcript()).toEqual([]);
+    f.api.proposedDecisions.delete("i1");
+    await restarted.step(signal);
+    await restarted.step(signal);
+    expect(f.chat.transcript()).toEqual(["assigned EX-1 -> example-captain-a"]);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("a Ready issue stays paused across restart until its blocking relation closes", async () => {
+  const f = await fixture();
+  f.api.add({
+    id: "i1",
+    identifier: "EX-1",
+    readyForAgents: true,
+    blocked: true,
+  });
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers()).toHaveLength(0);
+  expect(f.ledger.tracked("i1")?.state).toBe("paused");
+  f.ledger.close();
+  const ledger = new DispatchLedger(f.path);
+  const restarted = f.open(ledger);
+
+  try {
+    f.clock.advance(24 * HOUR);
+    await restarted.step(signal);
+    expect(f.chat.offers()).toHaveLength(0);
+    expect(f.api.comments).toEqual([]);
+    const stored = f.api.issues.get("i1");
+
+    if (stored) {
+      stored.blocked = false;
+    }
+
+    await restarted.step(signal);
+    expect(f.chat.offers()).toHaveLength(1);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("an open offer is withdrawn if a human decision becomes pending before acceptance", async () => {
+  const f = await fixture();
+  f.api.add({ id: "i1", identifier: "EX-1", readyForAgents: true });
+  await f.dispatcher.step(signal);
+  f.api.proposedDecisions.set("i1", [
+    { status: "proposed", assigneeId: HUMAN },
+  ]);
+  await answer(f, "accept");
+  expect(f.api.edits).toEqual([]);
+  expect(f.chat.statuses()).toEqual(["withdrawn"]);
+  expect(f.ledger.tracked("i1")?.state).toBe("paused");
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers()).toHaveLength(1);
+  f.api.proposedDecisions.delete("i1");
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers()).toHaveLength(2);
+  f.ledger.close();
+});
+
+test("a failed decision read holds one Ready issue while other Ready issues proceed", async () => {
+  const f = await fixture();
+  f.api.add({ id: "i1", identifier: "EX-1", readyForAgents: true });
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers().map((offer) => offer.issue)).toEqual(["EX-1"]);
+  f.api.decisionFailures.add("i1");
+  f.api.add({ id: "i2", identifier: "EX-2", readyForAgents: true });
+  f.clock.advance(MINUTE);
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers().map((offer) => offer.issue)).toEqual(["EX-1", "EX-2"]);
+  expect(f.ledger.tracked("i1")?.state).not.toBe("paused");
+  f.ledger.close();
+});
+
 test("assignments to the rear admiral, crew or people send nothing", async () => {
   const f = await fixture();
   await f.dispatcher.step(signal);
@@ -811,6 +902,7 @@ test("a pending acceptance remains in the legacy scan when Ready offers turn off
       deadline: now + MINUTE,
     },
   });
+  const readIssue = f.api.issue.bind(f.api);
   f.api.issue = async () => {
     throw new DispatchApiError(503, "fixture detail unavailable");
   };
@@ -820,6 +912,7 @@ test("a pending acceptance remains in the legacy scan when Ready offers turn off
   await f.dispatcher.step(signal);
   expect(f.ledger.cursor).toBe(firstUpdate);
   expect(f.ledger.tracked("i1")?.state).toBe("accepting");
+  f.api.issue = readIssue;
   f.ledger.close();
   const ledger = new DispatchLedger(f.path);
 
@@ -1499,4 +1592,70 @@ test("a first start too long for one poll records existing assignments over seve
     f.chat.transcript().filter((line) => line.startsWith("assigned")),
   ).toEqual(["assigned PRJ-6 -> example-captain-b"]);
   ledger.close();
+});
+
+test("legacy waits are rechecked fairly and a read failure or departed captain does not delay a new notice", async () => {
+  const f = await fixture();
+  const dispatcher = f.open(f.ledger, false);
+
+  const heldIds = Array.from(
+    { length: 25 },
+    (_, index) => `held-${String(index).padStart(2, "0")}`,
+  );
+
+  try {
+    await dispatcher.step(signal);
+    f.clock.advance(MINUTE);
+
+    for (const [index, id] of heldIds.entries()) {
+      f.api.add({
+        id,
+        identifier: `EX-${index + 10}`,
+        assigneeId: CAPTAIN_A,
+        blocked: true,
+      });
+    }
+
+    f.api.add({
+      id: "departed",
+      identifier: "EX-2",
+      assigneeId: CAPTAIN_B,
+      blocked: true,
+    });
+    await dispatcher.step(signal);
+    expect(f.ledger.heldAssignmentNotices()).toHaveLength(26);
+    f.api.agents = f.api.agents.filter(({ userId }) => userId !== CAPTAIN_B);
+
+    for (const id of ["held-00", "held-01", "held-24"]) {
+      f.api.change(id, { blocked: false });
+    }
+
+    f.api.decisionFailures.add("held-00");
+    f.api.add({ id: "new", identifier: "EX-3", assigneeId: CAPTAIN_A });
+    f.api.calls.length = 0;
+    await dispatcher.step(signal);
+    expect(
+      f.ledger
+        .heldAssignmentNotices()
+        .some(({ issue }) => issue === "departed"),
+    ).toBe(false);
+    expect(f.api.calls).not.toContain("issue departed");
+    expect(
+      f.api.calls.filter((call) => call.startsWith("issue held-")),
+    ).toHaveLength(20);
+    expect(f.chat.transcript()).toEqual([
+      "assigned EX-11 -> example-captain-a",
+      "assigned EX-3 -> example-captain-a",
+    ]);
+    f.api.decisionFailures.clear();
+    await dispatcher.step(signal);
+    expect(f.chat.transcript()).toContain(
+      "assigned EX-34 -> example-captain-a",
+    );
+    expect(f.chat.transcript()).toContain(
+      "assigned EX-10 -> example-captain-a",
+    );
+  } finally {
+    f.ledger.close();
+  }
 });

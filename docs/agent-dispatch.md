@@ -20,7 +20,7 @@ under `src/coordination/fleet/dispatch/`.
    ship channel. The captain's gateway first checks for an idle crew member
    with no queued work and no usage cooldown. The request asks the captain
    to reply in its thread and move the issue to In Progress when work starts.
-   A still-waiting issue is eligible for up to two reminders, each at least
+   An actionable issue is eligible for up to two reminders, each at least
    24 hours after the last request by default. This includes assigned trackers
    in Backlog or Todo. The rear admiral leaves at least five minutes between
    requests to the same captain. Assignments to crew, the rear admiral or
@@ -30,10 +30,20 @@ under `src/coordination/fleet/dispatch/`.
    channel. Stargate records the reason on the issue, pauses requests and
    queues a review for the rear admiral. An assignment still waiting one
    reminder interval after the third request gets the same handoff, with an
-   unknown blocker. The captain can reply `Resume EX-1` in the ship channel
-   after the blocker clears. The rear admiral or a configured fleet operator
-   can also use `Resume EX-1` in fleet command. Reassigning an issue lets the
-   new captain receive their own requests.
+   unknown blocker. The pause and attempt count are saved for the issue and
+   captain. Requests can start again when Stargate observes a workflow state
+   change or an API wait ends. A new assignee has their own ladder. Returning
+   the unchanged issue to an earlier captain restores that captain's ladder
+   and pause. Title edits, comments and issue version changes alone preserve
+   the pause. Repeating `Blocked` during the same pause leaves it in place.
+
+   A person authenticated as a configured `fleetPolicy.humanAccounts`
+   operator can send `Resume EX-1` in fleet command to clear a local pause.
+   The command applies only to the assignee and pause cycle recorded when
+   Stargate accepted it.
+   Captains' and rear admirals' `Resume` messages have no effect. An API wait
+   still holds delivery after a person resumes. The five-minute captain
+   cooldown still applies when a request becomes eligible again.
 
 2. **Ready for agents.** When an unassigned issue in this fleet is flagged
    _Ready for agents_, the rear admiral offers it to the captains one at a
@@ -55,6 +65,37 @@ no agent turn. Upgrade the captains with the rear admiral so the crew plugin
 can answer. A request with an uncertain server receipt waits until its next
 reminder window before it can repeat.
 
+## Waiting on a person
+
+Assignment requests, reminders, legacy assignment notices and Ready offers
+wait while Subspace reports `blocked: true` or a linked proposal requiring
+a person's answer. The API computes `blocked` from inbound blocking relations
+whose source issue is unarchived and outside the completed, canceled and
+duplicate states. Stargate uses that flag from the issue payload.
+
+For decisions, the rear admiral reads
+`GET /api/v1/decisions?issue=<issue-id>&status=proposed`. Every linked
+proposal returned by that query holds dispatch unless its assignee or
+required approver is explicitly an agent. A proposal with omitted or
+redacted routing fields still counts as a wait. The query checks up to five
+pages. An incomplete or failed read holds the affected issue for retry while
+other issues can proceed. A private API relay must allow the issue-scoped
+decisions query.
+
+Assignment modes use the same rotating limit of 20 rechecks per poll.
+These rechecks can see a decision answer or related issue closure that
+leaves the target issue's version unchanged. A held
+legacy notice becomes eligible for delivery once the wait ends. A Ready
+offer is withdrawn if the wait begins during an open offer. The next
+eligible poll starts a fresh round after the wait ends.
+
+If a request or notice changes nothing, captains and the rear admiral leave
+the issue without a comment. Reply in the original thread if useful, or
+stay silent. Comment only when a person needs to read or act on a question,
+blocker, decision request or final result. For a new blocker on a
+capacity-aware assignment request, reply in that request's thread with
+`Blocked EX-1: reason`.
+
 ## Wake captains on issue replies
 
 Enable `agentDispatch.assignmentRequests.commentReplyWake` on a rear admiral
@@ -63,9 +104,12 @@ records `issueCommentAdded` events in its audit feed. New human replies queue
 a request for the issue's currently assigned captain in that
 captain's configured ship channel. Root comments, imported comments and
 agent replies are excluded. People can reply without mentioning the captain.
+This wake delivers a new human reply, including on an issue waiting on a
+person. It leaves the assignment ladder and Ready offers alone.
 
 The request carries the issue key and reply ID. The captain reads the reply
-in Subspace. After the IRC server confirms the request, Stargate queues an
+in Subspace and answers on the issue if the reply asks a question or changes
+the work. After the IRC server confirms the request, Stargate queues an
 audit entry with the captain and a link to the request. The receipt confirms
 IRC acceptance. The captain's response follows separately.
 
@@ -297,22 +341,27 @@ query parameter.
 The officer-tools manifest advertises `decisionOutcomeDms: 1` for installers
 that commission the gateway's decision outcome delivery capability.
 
-| Key                        | Default                                     | Meaning                                                                                                                                                                                                           |
-| -------------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                  | `false`                                     | Enables issue dispatch. With both `enabled` and `decisionOutcomeDms` off, the gateway opens no ledger, registers no listener and makes no API requests.                                                           |
-| `fleet`                    | Required                                    | The fleet's slug or UUID in the Subspace API.                                                                                                                                                                     |
-| `api.baseUrl`              | Required for a direct `api`                 | API origin, optionally ending in `/api`. HTTPS, or HTTP on loopback, with no credentials, query or fragment. Routes are under `/api/v1`.                                                                          |
-| `api.tokenEnv`             | Required for a direct `api`                 | Name of the environment variable that holds the rear admiral's bearer token. Never the token itself.                                                                                                              |
-| `api.socketPath`           | Required for a Unix socket `api`            | Absolute path to the signing socket.                                                                                                                                                                              |
-| `api.headersEnv`           | `{}`                                        | Extra request headers for a private access layer: header name → environment variable name. `Authorization`, `Accept`, `Content-Type`, `Content-Length`, `Host`, `Connection` and `Transfer-Encoding` are refused. |
-| `decisionRelay.socketPath` | Omitted                                     | Absolute path to a separate relay for decision outcomes.                                                                                                                                                          |
-| `messaging.type`           | `"irc"`                                     | The messaging system. Only `irc` is accepted.                                                                                                                                                                     |
-| `messaging.registration`   | Required                                    | ID of the rear admiral's IRC registration (`fleetPolicy.role: "rear_admiral"`).                                                                                                                                   |
-| `messaging.channel`        | That registration's `fleetChannels.command` | The command channel. It must be one of the registration's channels.                                                                                                                                               |
-| `captainAccounts`          | `{}`                                        | Subspace agent name → IRC account, for a captain whose chat account differs from its agent name. An unlisted name is its own account.                                                                             |
-| `pollIntervalSeconds`      | `120`                                       | Seconds between polls, 30–3600.                                                                                                                                                                                   |
-| `answerTimeoutSeconds`     | `300`                                       | Seconds each captain has to answer an offer, 60–3600.                                                                                                                                                             |
-| `retryLadderSeconds`       | `[3600, 10800, 21600, 43200]`               | Waits between rounds, each 60–604800, at most 10 entries. There is one more round than entries; `[]` means a single round.                                                                                        |
+| Key                                   | Default                                     | Meaning                                                                                                                                                                                                           |
+| ------------------------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                             | `false`                                     | Enables issue dispatch. With both `enabled` and `decisionOutcomeDms` off, the gateway opens no ledger, registers no listener and makes no API requests.                                                           |
+| `fleet`                               | Required                                    | The fleet's slug or UUID in the Subspace API.                                                                                                                                                                     |
+| `api.baseUrl`                         | Required for a direct `api`                 | API origin, optionally ending in `/api`. HTTPS, or HTTP on loopback, with no credentials, query or fragment. Routes are under `/api/v1`.                                                                          |
+| `api.tokenEnv`                        | Required for a direct `api`                 | Name of the environment variable that holds the rear admiral's bearer token. Never the token itself.                                                                                                              |
+| `api.socketPath`                      | Required for a Unix socket `api`            | Absolute path to the signing socket.                                                                                                                                                                              |
+| `api.headersEnv`                      | `{}`                                        | Extra request headers for a private access layer: header name → environment variable name. `Authorization`, `Accept`, `Content-Type`, `Content-Length`, `Host`, `Connection` and `Transfer-Encoding` are refused. |
+| `decisionRelay.socketPath`            | Omitted                                     | Absolute path to a separate relay for decision outcomes.                                                                                                                                                          |
+| `messaging.type`                      | `"irc"`                                     | The messaging system. Only `irc` is accepted.                                                                                                                                                                     |
+| `messaging.registration`              | Required                                    | ID of the rear admiral's IRC registration (`fleetPolicy.role: "rear_admiral"`).                                                                                                                                   |
+| `messaging.channel`                   | That registration's `fleetChannels.command` | The command channel. It must be one of the registration's channels.                                                                                                                                               |
+| `captainAccounts`                     | `{}`                                        | Subspace agent name → IRC account, for a captain whose chat account differs from its agent name. An unlisted name is its own account.                                                                             |
+| `assignmentRequests`                  | Omitted                                     | Capacity-aware ship requests when configured. Omission uses one-time command-channel notices. `null` disables assigned requests and notices. Both modes respect API waits.                                        |
+| `assignmentRequests.shipChannels`     | Required with `assignmentRequests`          | Captain IRC account → joined ship channel for requests and `Blocked` replies.                                                                                                                                     |
+| `assignmentRequests.reminderSeconds`  | `86400`                                     | Minimum seconds between attempts and the final handoff, 3600–604800. Three attempts per issue and captain before a durable pause.                                                                                 |
+| `assignmentRequests.commentReplyWake` | `false`                                     | Deliver new human issue replies to the assigned captain when Fleet Audit is configured.                                                                                                                           |
+| `readyOffers`                         | `true`                                      | Offers unassigned Ready issues while they are actionable.                                                                                                                                                         |
+| `pollIntervalSeconds`                 | `120`                                       | Seconds between polls, 30–3600.                                                                                                                                                                                   |
+| `answerTimeoutSeconds`                | `300`                                       | Seconds each captain has to answer an offer, 60–3600.                                                                                                                                                             |
+| `retryLadderSeconds`                  | `[3600, 10800, 21600, 43200]`               | Waits between rounds, each 60–604800, at most 10 entries. There is one more round than entries; `[]` means a single round.                                                                                        |
 
 A captain is addressed only when its IRC account is in the rear admiral
 registration's `fleetPolicy.agentAccounts`; Stargate logs once and skips a
@@ -361,16 +410,20 @@ Every `pollIntervalSeconds`, after the first poll at start:
 - the fleet roster (`GET /api/v1/fleets/{fleet}`): captains and whether the
   API marks each available;
 - issues assigned to those captains. Legacy notices scan recent changes,
-  overlapping the last scan by five minutes. Capacity-aware requests scan
-  assigned Backlog and Todo issues, including trackers, so they can send reminders;
+  overlapping the last scan by five minutes, and discard held notices when
+  their assignee leaves the captain roster. Capacity-aware requests scan
+  Triage, Backlog, Todo and In Progress, then read completed, canceled and
+  duplicate issues updated since the previous scan began. The closure read
+  continues across polls when needed. Requests go only to Backlog and Todo
+  issues, including trackers, after a fresh check of the issue and its waits;
 - unassigned issues flagged for agents (`readyForAgents=true&assignee=none`),
   kept when this fleet is assigned to their project's initiative. The nearest
   ancestor supplies the assignment when the initiative inherits its fleets.
   With an older Subspace API, only the primary fleet offers unassigned issues;
 - initiatives and projects, for that fleet membership, read again whenever
   the last read is older than one poll interval;
-- any issue under an open offer that the ready list no longer shows, read on
-  its own.
+- any issue under an open or paused offer that the Ready list no longer
+  shows, read on its own.
 
 Each poll reads at most 50 pages (of 100 issues) of an issue list. A longer
 list goes on from the API's cursor at the next poll, so no list is too long
@@ -396,9 +449,10 @@ The first captain asked moves on by one for each new flagged issue, so the
 same captain is not always first. Captains are asked in a fixed order from
 there. A captain is skipped when the API marks it unavailable, its chat
 account is not enrolled, or it is not online under its account. Before each
-offer the issue is read again; an issue that has been assigned, unflagged,
-closed, archived or moved out of the fleet ends the offers. If that happens
-while an offer is open, the offer is withdrawn in the channel. Fleet
+offer the issue is read again. An issue that has been assigned, unflagged,
+closed, archived or moved out of the fleet ends the offers. An API wait
+pauses the round. If either happens while an offer is open, the offer is
+withdrawn in the channel. Fleet
 membership must be known and no older than one poll interval before an
 offer is sent and before the acceptance write; it is read again when it is
 not. When it cannot be read, the step waits for a later poll: unknown
@@ -527,18 +581,19 @@ admiral's account in the captain's `fleetPolicy.agentAccounts` and as a
 The ledger is `<dataDirectory>/agent-dispatch.sqlite`, private to the rear
 admiral's gateway.
 
-- **First start.** The first read of the captains' assignments records them
-  without sending anything. A list longer than one poll reads is recorded
-  over several polls, and assignment notices start when it ends. Issues
-  already flagged for agents are offered meanwhile.
+- **First start.** Legacy notices record the first read of existing
+  assignments without sending. A list longer than one poll reads is recorded
+  over several polls, and notices start when it ends. Capacity-aware
+  requests and Ready offers can start on the first scan.
 - **Restart.** Notified (issue, assignee) pairs, the assignment cursor, the
   place in an unfinished assignment list and each offer's round, captain,
-  deadline and next round time survive a restart. The API identity, the
-  fleet roster and fleet membership do not: each is read again before the
-  next write. Each step is recorded before the message it leads to, so a restart
-  never asks twice; a stop between the record and the send leaves an offer
-  that times out. A deadline that passed while Stargate was down is handled
-  at the first poll.
+  deadline and next round time survive a restart, along with assignment
+  attempt counts and waits. Stargate reads the API identity, fleet roster and
+  fleet membership again before the next write. It records assignment attempts
+  before handing them to the IRC connection and records offers before sending
+  them. A stop at that point can leave an attempt counted or an offer that
+  times out. A deadline that passed while Stargate was down is handled at the
+  first poll.
 - **Answers while the rear admiral is offline** count only if the server
   replays them with their original time, within the deadline; otherwise the
   offer times out.

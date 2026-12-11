@@ -4,6 +4,7 @@ import { join } from "node:path";
 import pino, { type Logger } from "pino";
 import {
   type DispatchApi,
+  DispatchApiError,
   type DispatchIdentity,
   type DispatchIssue,
   type EditResult,
@@ -11,6 +12,11 @@ import {
   type ListingPart,
   SubspaceApi,
 } from "../src/coordination/fleet/dispatch/api";
+import {
+  type AssignmentIssueFilter,
+  closedAssignmentStates,
+  openAssignmentStates,
+} from "../src/coordination/fleet/dispatch/routes";
 import type { DecisionOutcome } from "../src/coordination/fleet/dispatch/decision-outcome";
 import {
   AgentDispatcher,
@@ -108,6 +114,7 @@ export type StoredIssue = {
   readyForAgents: boolean;
   stateType: string;
   archived: boolean;
+  blocked?: boolean;
   type?: "issue" | "tracker";
 };
 
@@ -119,7 +126,19 @@ export class FakeApi implements DispatchApi {
   calls: string[] = [];
   pendingOutcomes = new Map<string, DecisionOutcome>();
   acknowledgedOutcomes: string[] = [];
+  proposedDecisions = new Map<string, object[]>();
+  decisionFailures = new Set<string>();
   failOutcomeAcknowledgementFor?: string;
+
+  async hasHumanDecision(issue: string) {
+    this.calls.push(`decisions ${issue}`);
+
+    if (this.decisionFailures.has(issue)) {
+      throw new DispatchApiError(503, "Fixture decision read unavailable");
+    }
+
+    return this.proposedDecisions.has(issue);
+  }
 
   async decisionOutcomes(fleetId: string) {
     this.calls.push(`decision outcomes ${fleetId}`);
@@ -280,6 +299,7 @@ export class FakeApi implements DispatchApi {
       readyForAgents: this.legacy ? undefined : issue.readyForAgents,
       stateType: issue.stateType,
       archived: issue.archived,
+      ...(issue.blocked !== undefined && { blocked: issue.blocked }),
     };
   }
 
@@ -314,6 +334,7 @@ export class FakeApi implements DispatchApi {
         : null,
       ...(this.legacy ? {} : { readyForAgents: issue.readyForAgents }),
       archivedAt: issue.archived ? issue.updatedAt : null,
+      blocked: issue.blocked ?? false,
       updatedAt: issue.updatedAt,
       version: issue.version,
     };
@@ -344,12 +365,17 @@ export class FakeApi implements DispatchApi {
 
     return new Set(fleetId === FLEET ? this.fleetProjectIDs : []);
   }
-  assignedRaw(assignees: readonly string[], since: string | undefined) {
+  assignedRaw(
+    assignees: readonly string[],
+    since: string | undefined,
+    states: readonly string[] = [],
+  ) {
     return [...this.issues.values()].filter(
       (issue) =>
         issue.assigneeId !== null &&
         assignees.includes(issue.assigneeId) &&
         !issue.archived &&
+        (!states.length || states.includes(issue.stateType)) &&
         (since === undefined || issue.updatedAt >= since),
     );
   }
@@ -357,12 +383,21 @@ export class FakeApi implements DispatchApi {
     assignees: readonly string[],
     since: string | undefined,
     cursor: string | undefined,
+    _signal?: AbortSignal,
+    filter?: AssignmentIssueFilter,
   ) {
+    const states =
+      filter === "open"
+        ? openAssignmentStates
+        : filter === "closed"
+          ? closedAssignmentStates
+          : [];
+
     this.calls.push(
       `assigned since=${since ?? "-"}${cursor === undefined ? "" : ` from=${cursor}`}`,
     );
 
-    return this.part(this.assignedRaw(assignees, since), cursor);
+    return this.part(this.assignedRaw(assignees, since, states), cursor);
   }
   readyRaw() {
     return [...this.issues.values()].filter(
@@ -379,7 +414,10 @@ export class FakeApi implements DispatchApi {
   }
   async issue(reference: string) {
     this.calls.push(`issue ${reference}`);
-    const issue = this.issues.get(reference);
+
+    const issue =
+      this.issues.get(reference) ??
+      [...this.issues.values()].find((item) => item.identifier === reference);
 
     return issue ? this.view(issue) : undefined;
   }
@@ -565,6 +603,7 @@ export class FakeChat implements DispatchMessenger {
 }
 
 export type RouteKind =
+  | "proposed-decisions"
   | "me"
   | "fleet"
   | "initiatives"
@@ -717,6 +756,13 @@ export class FakeSubspaceHttp {
       return url.searchParams.has("readyForAgents") ? "ready" : "assigned";
     }
 
+    if (
+      path === "/api/v1/decisions" &&
+      url.searchParams.get("status") === "proposed"
+    ) {
+      return "proposed-decisions";
+    }
+
     if (path === "/api/v1/issues/idempotent" && method === "POST") {
       return "create-idempotent";
     }
@@ -777,6 +823,10 @@ export class FakeSubspaceHttp {
         });
       case "decision-outcomes":
         return page((await api.decisionOutcomes(FLEET)).items);
+      case "proposed-decisions":
+        return page(
+          api.proposedDecisions.get(url.searchParams.get("issue") ?? "") ?? [],
+        );
       case "ack-outcome": {
         const id = url.pathname.split("/").at(-2) ?? "";
         const version = url.searchParams.get("version");
@@ -809,6 +859,7 @@ export class FakeSubspaceHttp {
             .assignedRaw(
               url.searchParams.getAll("assignee"),
               url.searchParams.get("updatedSince") ?? undefined,
+              url.searchParams.getAll("stateType"),
             )
             .map((issue) => api.wire(issue)),
         );

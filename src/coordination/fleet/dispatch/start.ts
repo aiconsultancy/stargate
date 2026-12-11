@@ -229,15 +229,28 @@ export function startAgentDispatch(
             caseFold(name) === account && caseFold(home) === channel,
         );
 
-        const operator =
-          [
-            primary.account,
-            ...(target.registration.fleetPolicy?.humanAccounts ?? []),
-          ].some((name) => caseFold(name) === account) &&
-          channel === caseFold(target.channel);
+        const command = channel === caseFold(target.channel);
 
-        if (captain || (operator && input.blocker === null)) {
-          work.control(captain ? { ...input, account } : input);
+        const operator =
+          command &&
+          account !== caseFold(primary.account) &&
+          !enrolled.some((name) => caseFold(name) === account) &&
+          target.registration.fleetPolicy?.humanAccounts.some(
+            (name) => caseFold(name) === account,
+          );
+
+        const admiral = command && account === caseFold(primary.account);
+
+        if (input.blocker === null && (operator || admiral || captain)) {
+          if (operator) {
+            work.control({ ...input, human: true });
+          }
+
+          return true;
+        }
+
+        if (input.blocker !== null && captain) {
+          work.control({ ...input, account });
 
           return true;
         }

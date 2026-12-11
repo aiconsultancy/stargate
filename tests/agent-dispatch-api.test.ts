@@ -19,6 +19,7 @@ import {
   type FetchFailure,
   FLEET,
   fixture,
+  HUMAN,
   MINUTE,
   PROJECT,
   REAR_ADMIRAL,
@@ -43,6 +44,85 @@ function client(
     timeoutMs: 20,
   });
 }
+
+test("Subspace's blocked flag and issue-scoped proposed decision fields identify a human wait", async () => {
+  const f = await fixture();
+  const api = client(f);
+  f.api.add({ id: "EX-1", identifier: "EX-1", blocked: true });
+  expect(await api.issue("EX-1", signal)).toMatchObject({
+    blocked: true,
+    stateType: "unstarted",
+    stateId: "unstarted-state",
+  });
+  f.http.pageSize = 1;
+  f.api.proposedDecisions.set("EX-1", [
+    { status: "accepted", hasChoices: true },
+    { status: "proposed", assignee: { kind: "agent" } },
+    { status: "proposed", assignee: { kind: "human" } },
+  ]);
+  expect(await api.hasHumanDecision("EX-1", signal)).toBe(true);
+
+  const requests = f.http.requests.filter(({ path }) =>
+    path.startsWith("/api/v1/decisions"),
+  );
+
+  expect(
+    requests.map(({ path }) => {
+      const query = new URLSearchParams(path.split("?")[1]);
+
+      return [query.get("issue"), query.get("status"), query.get("cursor")];
+    }),
+  ).toEqual([
+    ["EX-1", "proposed", null],
+    ["EX-1", "proposed", "1"],
+    ["EX-1", "proposed", "2"],
+  ]);
+
+  for (const fields of [
+    { assigneeId: HUMAN },
+    { primaryIssueId: "EX-1" },
+    { requiredApprover: { kind: "human" } },
+    { hasChoices: true },
+  ]) {
+    f.api.proposedDecisions.set("EX-1", [{ ...fields, status: "proposed" }]);
+    expect(await api.hasHumanDecision("EX-1", signal)).toBe(true);
+    f.api.proposedDecisions.set("EX-1", [{ ...fields, status: "rejected" }]);
+    expect(await api.hasHumanDecision("EX-1", signal)).toBe(false);
+  }
+
+  f.api.proposedDecisions.set("EX-1", [{ status: "proposed" }]);
+  expect(await api.hasHumanDecision("EX-1", signal)).toBe(true);
+  f.api.proposedDecisions.set("EX-1", [
+    { status: "proposed", assignee: { kind: "agent" }, primaryIssueId: "EX-1" },
+    {
+      status: "proposed",
+      requiredApprover: { kind: "agent" },
+      hasChoices: true,
+    },
+  ]);
+  expect(await api.hasHumanDecision("EX-1", signal)).toBe(false);
+  f.api.proposedDecisions.set("EX-1", [{ status: "proposed", assignee: {} }]);
+  expect(await api.hasHumanDecision("EX-1", signal)).toBe(true);
+  f.api.proposedDecisions.set("EX-1", [{ assignee: { kind: null } }]);
+  expect(await api.hasHumanDecision("EX-1", signal)).toBe(true);
+  f.api.proposedDecisions.set(
+    "EX-1",
+    Array.from({ length: 10 }, () => ({
+      status: "proposed",
+      assignee: { kind: "agent" },
+    })),
+  );
+  const before = f.http.requests.length;
+  await expect(api.hasHumanDecision("EX-1", signal)).rejects.toThrow(
+    "page bound",
+  );
+  expect(f.http.requests.length - before).toBe(5);
+  f.http.failures.set("proposed-decisions", "5xx");
+  await expect(api.hasHumanDecision("EX-1", signal)).rejects.toMatchObject({
+    status: 503,
+  });
+  f.ledger.close();
+});
 
 test("decision outcome versions and design revisions share the API's integer bounds", () => {
   const outcome = {
@@ -943,4 +1023,98 @@ test("comment dispatch reads only the audit page of human replies", async () => 
     to: occurredAt,
     cursor: "page-two",
   });
+});
+
+test("capacity-aware listing filters open states and bounds recent closure pages", async () => {
+  const f = await fixture();
+  const api = client(f);
+  f.http.pageSize = 1;
+  const since = new Date(f.clock.now()).toISOString();
+
+  try {
+    for (const [index, stateType] of [
+      "triage",
+      "backlog",
+      "unstarted",
+      "started",
+      "completed",
+      "canceled",
+      "duplicate",
+    ].entries()) {
+      f.api.add({
+        id: `i${index}`,
+        identifier: `EX-${index + 1}`,
+        assigneeId: CAPTAIN_A,
+        stateType,
+        blocked: index === 1,
+      });
+    }
+
+    const open = await api.assignedIssues(
+      [CAPTAIN_A],
+      undefined,
+      undefined,
+      signal,
+      "open",
+    );
+
+    expect(open.items.map(({ stateType }) => stateType)).toEqual([
+      "triage",
+      "backlog",
+      "unstarted",
+      "started",
+    ]);
+    expect(open.items[1]).toMatchObject({
+      stateId: "backlog-state",
+      blocked: true,
+      archived: false,
+    });
+    expect(open.next).toBeUndefined();
+
+    const closed = await api.assignedIssues(
+      [CAPTAIN_A],
+      since,
+      undefined,
+      signal,
+      "closed",
+    );
+
+    expect(closed.items.map(({ stateType }) => stateType)).toEqual([
+      "completed",
+    ]);
+    expect(closed.next).toBeDefined();
+
+    const continuation = await api.assignedIssues(
+      [CAPTAIN_A],
+      since,
+      closed.next,
+      signal,
+      "closed",
+    );
+
+    expect(continuation.items.map(({ stateType }) => stateType)).toEqual([
+      "canceled",
+    ]);
+
+    const urls = f.http.requests.map(
+      ({ path }) => new URLSearchParams(path.split("?")[1]),
+    );
+
+    expect(urls[0]?.getAll("stateType")).toEqual([
+      "triage",
+      "backlog",
+      "unstarted",
+      "started",
+    ]);
+    expect(urls[0]?.has("updatedSince")).toBe(false);
+    expect(urls.at(-1)?.getAll("stateType")).toEqual([
+      "completed",
+      "canceled",
+      "duplicate",
+    ]);
+    expect(urls.at(-1)?.get("updatedSince")).toBe(since);
+    expect(urls.at(-1)?.get("cursor")).toBe(closed.next ?? null);
+  } finally {
+    f.ledger.close();
+  }
 });

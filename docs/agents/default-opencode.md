@@ -38,6 +38,15 @@ may use Linear read/write tools for their assigned tasks, including ticket
 updates and comments. This is not permission for unrelated changes or
 workspace administration. Follow the target project's delivery rules.
 
+## Dispatch notices
+
+Captains and rear admirals leave no issue comment when a request or notice
+changes nothing. Reply in the original thread if useful, or stay silent.
+Comment only when a person needs to read or act on a question, blocker,
+decision request or final result. Where a capacity-aware assignment request
+offers `Blocked`, report a new blocker in that request's thread with
+`Blocked EX-1: reason` using the issue's own key.
+
 ## Pull request scope
 
 A new ship's default `WAYS_OF_WORKING.md` gives captains and crew a shared
