@@ -749,7 +749,7 @@ test("denies unknown members before generation and checks current access before 
   expect(reads).toBe(3);
 });
 
-test("an admitted conversation write without its saved plan is not regenerated", async () => {
+test("an admitted conversation write without its saved plan is not regenerated or dropped", async () => {
   const operations: string[] = [];
 
   const client = await fixture((operation) => {
@@ -783,16 +783,20 @@ test("an admitted conversation write without its saved plan is not regenerated",
       },
     };
 
-    expect(
-      await client.respond(
-        chat,
-        AbortSignal.timeout(1000),
-        receipts.recovery("test", chat.eventId),
-        conversation,
-      ),
-    ).toBe(
-      "I could not confirm whether your project request was recorded. Check the existing project record before sending a new request.",
-    );
+    // Also when the route no longer enables conversation.
+    for (const enabled of [conversation, undefined]) {
+      expect(
+        await client.respond(
+          chat,
+          AbortSignal.timeout(1000),
+          receipts.recovery("test", chat.eventId),
+          enabled,
+        ),
+      ).toBe(
+        "I could not confirm whether your project request was recorded. Check the existing project record before sending a new request.",
+      );
+    }
+
     expect(calls).toBe(0);
     expect(operations).toEqual([]);
   } finally {

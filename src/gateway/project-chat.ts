@@ -315,8 +315,11 @@ export class ProjectChatAccess {
     let writeNeedsConfirmation = mutates && checkpoint !== undefined;
     let applied = checkpoint?.state === "applied";
 
-    if (checkpoint?.state === "denied") {
-      return chatPermissionDenied;
+    // A redelivered write replays only its recorded command or saved plan.
+    if (checkpoint && (checkpoint.state === "denied" || !mutates)) {
+      return checkpoint.state === "denied"
+        ? chatPermissionDenied
+        : uncertainWrite;
     }
 
     const activeKey = JSON.stringify([message.conversationId, message.eventId]);
@@ -351,20 +354,14 @@ export class ProjectChatAccess {
         });
 
       if (command.action === "conversation" && conversation) {
-        // An admitted write cannot be replayed without its saved plan.
-        const plan = checkpoint
-          ? uncertainWrite
-          : await prepareProjectConversation({
-              conversation,
-              message: message.text,
-              signal,
-              read: () =>
-                perform("conversation", {
-                  action: "conversation",
-                  input: null,
-                }),
-              savePlan: recovery?.savePlan,
-            });
+        const plan = await prepareProjectConversation({
+          conversation,
+          message: message.text,
+          signal,
+          read: () =>
+            perform("conversation", { action: "conversation", input: null }),
+          savePlan: recovery?.savePlan,
+        });
 
         if (plan === undefined || typeof plan === "string") {
           return plan;
