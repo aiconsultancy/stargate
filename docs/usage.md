@@ -115,7 +115,7 @@ the same provider-specific notice and apply it only where relevant. By
 default, the guard finds captain registrations on the sender's IRC server
 and uses `fleetChannels.home` or the first channel. If another gateway owns
 some captain connections, set `captains` on the sender's guard to a list such
-as `[{"account":"orion","channel":"#orion"}]`. The rear admiral must join those
+as `[{"account":"cetus","channel":"#cetus"}]`. The rear admiral must join those
 ship channels, and the captains' IRC access must admit the rear admiral as a
 peer for the notices to wake them.
 

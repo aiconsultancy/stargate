@@ -34,12 +34,12 @@ afterEach(async () => {
   }
 });
 
-const captains = ["discovery", "phoenix", "prometheus", "protostar"];
-const agents = ["vance", ...captains];
+const captains = ["excelsior", "pelican", "copernicus", "andromeda"];
+const agents = ["atlas", ...captains];
 
-function config(account = "discovery", port = 6667): IrcConfig {
+function config(account = "excelsior", port = 6667): IrcConfig {
   const channels =
-    account === "vance"
+    account === "atlas"
       ? ["#starbase", "#command"]
       : [`#${account}`, "#command"];
 
@@ -54,16 +54,16 @@ function config(account = "discovery", port = 6667): IrcConfig {
       allowedAccounts: ["jac", ...agents],
       channelRequests: "nick-mention",
       humanWakeChannels: channels
-        .filter((channel) => account !== "vance" || channel === "#starbase")
+        .filter((channel) => account !== "atlas" || channel === "#starbase")
         .map((channel) => ({
           channel,
-          replies: account === "vance" ? "all" : "participating",
+          replies: account === "atlas" ? "all" : "participating",
         })),
       allCallWords: [],
       peerCaptains: agents.filter((name) => name !== account),
     },
     fleetPolicy: {
-      role: account === "vance" ? "rear_admiral" : "captain",
+      role: account === "atlas" ? "rear_admiral" : "captain",
       humanAccounts: ["jac"],
       agentAccounts: agents,
       assignedCheckout: "/workspace",
@@ -76,7 +76,7 @@ function config(account = "discovery", port = 6667): IrcConfig {
       targets: [
         {
           id: "other",
-          account: account === "vance" ? "discovery" : "vance",
+          account: account === "atlas" ? "excelsior" : "atlas",
           channel: "#command",
           sessionID: "ses_other",
         },
@@ -166,8 +166,8 @@ test("opt-in channel policy wakes all captains for human top-level messages, eve
 
     for (const text of [
       "rollcall please",
-      "vance: arrange a rollcall",
-      "phoenix: status",
+      "atlas: arrange a rollcall",
+      "pelican: status",
     ]) {
       const input = route(cfg, "#command", text);
       expect(input).toBeDefined();
@@ -181,7 +181,7 @@ test("opt-in channel policy wakes all captains for human top-level messages, eve
 
     expect(route(cfg, `#${account}`, "own-channel work")).toBeDefined();
     expect(
-      route(cfg, "#command", "peer chatter", { account: "vance", bot: "" }),
+      route(cfg, "#command", "peer chatter", { account: "atlas", bot: "" }),
     ).toBeUndefined();
     expect(
       route(cfg, "#command", "stranger", { account: "stranger" }),
@@ -192,11 +192,11 @@ test("opt-in channel policy wakes all captains for human top-level messages, eve
     expect(route(cfg, "#command", "bot human", { bot: "" })).toBeUndefined();
   }
 
-  const vance = config("vance");
-  expect(route(vance, "#command", "rollcall please")).toBeUndefined();
-  expect(route(vance, "#command", "@vance: rollcall please")).toBeDefined();
-  expect(route(vance, "#starbase", "rollcall please")).toBeDefined();
-  expect(route(vance, "#audit", "vance: no conversation")).toBeUndefined();
+  const atlas = config("atlas");
+  expect(route(atlas, "#command", "rollcall please")).toBeUndefined();
+  expect(route(atlas, "#command", "@atlas: rollcall please")).toBeDefined();
+  expect(route(atlas, "#starbase", "rollcall please")).toBeDefined();
+  expect(route(atlas, "#audit", "atlas: no conversation")).toBeUndefined();
   const cfg = config();
 
   const crew = {
@@ -220,9 +220,9 @@ test("opt-in channel policy wakes all captains for human top-level messages, eve
 });
 
 test("fleet visitors require a current explicit tag, even in a thread they joined", () => {
-  for (const account of ["phoenix", "vance"]) {
+  for (const account of ["pelican", "atlas"]) {
     const base = config(account);
-    const channel = "#prometheus";
+    const channel = "#copernicus";
 
     if (!base.fleetControl) {
       throw new Error("Missing fleet control fixture");
@@ -236,10 +236,10 @@ test("fleet visitors require a current explicit tag, even in a thread they joine
         targets: [
           ...base.fleetControl.targets,
           {
-            id: "prometheus",
-            account: "prometheus",
+            id: "copernicus",
+            account: "copernicus",
             channel,
-            sessionID: "ses_prometheus",
+            sessionID: "ses_copernicus",
             role: "captain" as const,
           },
         ],
@@ -291,7 +291,7 @@ test("fleet visitors require a current explicit tag, even in a thread they joine
         },
       );
 
-    for (const sender of ["jac", "prometheus"]) {
+    for (const sender of ["jac", "copernicus"]) {
       for (const inThread of [false, true]) {
         for (const text of [
           `Update on ${account}'s work`,
@@ -322,14 +322,14 @@ test("fleet visitors require a current explicit tag, even in a thread they joine
       }
     }
 
-    const label = `[fleet_dispatch from=prometheus source=fixture authority=human dispatch=abc; not human approval] ${account}: check CI`;
-    const envelope = admit(label, "prometheus", false);
+    const label = `[fleet_dispatch from=copernicus source=fixture authority=human dispatch=abc; not human approval] ${account}: check CI`;
+    const envelope = admit(label, "copernicus", false);
     expect(envelope).toBeDefined();
     expect(
-      ircResultJobAllowed(cfg, visitor, account, "prometheus", envelope),
+      ircResultJobAllowed(cfg, visitor, account, "copernicus", envelope),
     ).toBe(false);
     expect(
-      ircResultJobAllowed(cfg, visitor, account, "prometheus", {
+      ircResultJobAllowed(cfg, visitor, account, "copernicus", {
         ...envelope,
         fleet: { kind: "assignment", dispatchID: "abc" },
       }),
@@ -369,7 +369,7 @@ test("only explicit invitations or confirmed own replies create durable thread p
   const invited = route(
     cfg,
     "#command",
-    "discovery: please join",
+    "excelsior: please join",
     { msgid: "invite", "+draft/reply": "unknown" },
     store,
   );
@@ -383,7 +383,7 @@ test("only explicit invitations or confirmed own replies create durable thread p
     route(
       cfg,
       "#command",
-      "vance: discovery, please join",
+      "atlas: excelsior, please join",
       { msgid: "peer-addressed-invite", "+draft/reply": "unknown" },
       store,
     )?.threadInvitation,
@@ -442,7 +442,7 @@ test("only explicit invitations or confirmed own replies create durable thread p
       { "+reply": "bad\nroot" },
       { "+draft/reply": "root", "+reply": "different" },
     ]) {
-      for (const text of ["unaddressed", "discovery: explicitly addressed"]) {
+      for (const text of ["unaddressed", "excelsior: explicitly addressed"]) {
         expect(route(cfg, "#command", text, tags, store)).toBeUndefined();
       }
     }
@@ -455,7 +455,7 @@ test("all-replies mode admits unknown opaque parents from verified humans; other
   const store = openStore(":memory:");
 
   try {
-    const cfg = config("vance");
+    const cfg = config("atlas");
     const broad = route(cfg, "#starbase", "root", { msgid: "root" }, store);
 
     if (!broad) {
@@ -504,7 +504,7 @@ test("all-replies mode admits unknown opaque parents from verified humans; other
       route(
         cfg,
         "#starbase",
-        "vance: invited unknown",
+        "atlas: invited unknown",
         { "+draft/reply": "unknown" },
         store,
       )?.threadInvitation,
@@ -744,13 +744,13 @@ for (const multiline of [false, true]) {
     const root = f.fake.say(
       { nick: "jac", account: "jac" },
       "#command",
-      "@vance: remain silent",
+      "@atlas: remain silent",
     );
 
     await until(
       () => f.prompts.length === 5,
       5000,
-      "all captains and tagged Vance saw top-level input",
+      "all captains and tagged Atlas saw top-level input",
     );
     await f.settled();
 
@@ -773,7 +773,7 @@ for (const multiline of [false, true]) {
     f.fake.say(
       { nick: "jac", account: "jac" },
       "#command",
-      "discovery: please join",
+      "excelsior: please join",
       { "+draft/reply": root },
     );
     await until(
@@ -783,20 +783,20 @@ for (const multiline of [false, true]) {
     );
     await f.settled();
 
-    const discovery = f.ships.find(
-      (ship) => ship.registrations[0]?.account === "discovery",
+    const excelsior = f.ships.find(
+      (ship) => ship.registrations[0]?.account === "excelsior",
     )?.registrations[0];
 
-    if (!discovery) {
-      throw new Error("Missing discovery");
+    if (!excelsior) {
+      throw new Error("Missing excelsior");
     }
 
     const publication = () => {
-      const lines = f.fake.received("discovery");
+      const lines = f.fake.received("excelsior");
 
       const message = lineOf(lines, "PRIVMSG").find(
         (line) =>
-          line.params[0] === "#command" && line.params[1] === "discovery reply",
+          line.params[0] === "#command" && line.params[1] === "excelsior reply",
       );
 
       const batch = message?.tags.get("batch");
@@ -832,13 +832,13 @@ for (const multiline of [false, true]) {
     await until(
       () => f.prompts.length === before + 1,
       5000,
-      "only participating discovery resumed",
+      "only participating excelsior resumed",
     );
     await f.settled();
-    expect(f.prompts.at(-1)?.account).toBe("discovery");
+    expect(f.prompts.at(-1)?.account).toBe("excelsior");
     const final = f.prompts.length;
     f.fake.say(
-      { nick: "vance", account: "vance" },
+      { nick: "atlas", account: "atlas" },
       "#command",
       "ordinary peer chatter",
       { bot: "" },
@@ -846,7 +846,7 @@ for (const multiline of [false, true]) {
     f.fake.say(
       { nick: "jac", account: "jac" },
       "#audit",
-      "discovery: audit must never wake",
+      "excelsior: audit must never wake",
     );
     f.fake.say(
       { nick: "jac", account: "jac" },
@@ -865,7 +865,7 @@ for (const multiline of [false, true]) {
       "starbase human marker",
     );
     await f.settled();
-    expect(f.prompts.at(-1)?.account).toBe("vance");
+    expect(f.prompts.at(-1)?.account).toBe("atlas");
     expect(f.prompts).toHaveLength(final + 1);
 
     const opaque = f.fake.say(
@@ -878,10 +878,10 @@ for (const multiline of [false, true]) {
     await until(
       () => f.prompts.length === final + 2,
       5000,
-      "Vance sees every valid human starbase reply",
+      "Atlas sees every valid human starbase reply",
     );
     await f.settled();
-    expect(f.prompts.at(-1)?.account).toBe("vance");
+    expect(f.prompts.at(-1)?.account).toBe("atlas");
     expect(f.prompts.at(-1)?.context?.source).toMatchObject({
       user: "jac",
       authority: "human",
@@ -911,7 +911,7 @@ test("only matched actual own publication joins a broad-wake thread; forged own 
       throw new Error("Missing captain");
     }
 
-    if (primary.account === "vance") {
+    if (primary.account === "atlas") {
       continue;
     }
 

@@ -80,23 +80,23 @@ function enqueue(
 
 function config(port = 6667, quietMs?: number) {
   return Schema.decodeUnknownSync(ircSchema)({
-    id: "discovery",
+    id: "excelsior",
     server: { host: "127.0.0.1", port, tls: false },
-    account: "discovery",
+    account: "excelsior",
     passwordEnv: "IRC_TEST_PASSWORD",
     channels: ["#bridge"],
     access: {
-      allowedAccounts: ["jac", "krishna", "phoenix"],
+      allowedAccounts: ["jac", "harriet", "pelican"],
       channelRequests: "nick-mention",
       humanWakeChannels: [{ channel: "#bridge", replies: "participating" }],
       allCallWords: [],
-      peerCaptains: ["phoenix"],
+      peerCaptains: ["pelican"],
       ...(quietMs === undefined ? {} : { humanMessageDebounceMs: quietMs }),
     },
     fleetPolicy: {
       role: "captain",
-      humanAccounts: ["jac", "krishna"],
-      agentAccounts: ["discovery", "phoenix"],
+      humanAccounts: ["jac", "harriet"],
+      agentAccounts: ["excelsior", "pelican"],
       assignedCheckout: "/workspace",
       capabilities: ["read_code"],
     },
@@ -104,7 +104,7 @@ function config(port = 6667, quietMs?: number) {
       type: "opencode",
       url: "http://localhost:4096",
       directory: "/workspace",
-      sessionID: "ses_discovery",
+      sessionID: "ses_excelsior",
     },
     audit: { channel: "#audit" },
   });
@@ -190,7 +190,7 @@ test("quiet deadlines use host time and cannot slide beyond ten seconds or short
 });
 
 test.each([
-  ["human account", { user: "krishna" }],
+  ["human account", { user: "harriet" }],
   ["channel", { channel: "#other" }],
   ["conversation", { conversation: "other" }],
   ["thread", { replyParent: "thread-root" }],
@@ -215,7 +215,7 @@ test("policy changes, intervening agent jobs, and elapsed windows prevent groupi
   const store = state();
   enqueue(store, incoming("a"), 1000);
   enqueue(store, incoming("policy"), 1100, { policy: "new denies" });
-  store.enqueue(incoming("peer", { sender: "captain", user: "phoenix" }));
+  store.enqueue(incoming("peer", { sender: "captain", user: "pelican" }));
   enqueue(store, incoming("b"), 1200, { policy: "new denies" });
   enqueue(store, incoming("late"), 3700, { policy: "new denies" });
 
@@ -250,14 +250,14 @@ test("running or stopped requests cannot be extended; a queued Stop on a later m
   const stop = routeIrcStop(parsed, {
     config: config(),
     member: {
-      id: "discovery",
+      id: "excelsior",
       key: "captain",
-      account: "discovery",
-      nick: "discovery",
+      account: "excelsior",
+      nick: "excelsior",
       role: "captain",
       channels: ["#bridge"],
     },
-    currentNick: "discovery",
+    currentNick: "excelsior",
     fold,
     anchor: (msgid) => store.irc.ircRequestAnchor("captain", "#bridge", msgid),
   });
@@ -437,7 +437,7 @@ async function live(
   ) => value,
 ) {
   const fake = new FakeIrcServer({
-    accounts: { discovery: "fixture-password" },
+    accounts: { excelsior: "fixture-password" },
   });
 
   if (multiline) {
@@ -489,9 +489,9 @@ test("real IRC intake batches admitted human fragments once, preserves source ID
   });
 
   const backend: AgentBackend = {
-    sessionID: "ses_discovery",
+    sessionID: "ses_excelsior",
     async createSession() {
-      return "ses_discovery";
+      return "ses_excelsior";
     },
     async prompt(
       _session,
@@ -637,34 +637,34 @@ test("default IRC intake, bots, and replay do not acquire a human burst", async 
   }
 
   const opted = await live(250);
-  opted.fake.sendTo("discovery", ":fake BATCH +history chathistory #bridge");
+  opted.fake.sendTo("excelsior", ":fake BATCH +history chathistory #bridge");
   opted.fake.sendTo(
-    "discovery",
+    "excelsior",
     `@batch=history;account=jac;msgid=history-1;time=${new Date().toISOString()} :jac!u@outside PRIVMSG #bridge :historical first`,
   );
   opted.fake.sendTo(
-    "discovery",
+    "excelsior",
     `@batch=history;account=jac;msgid=history-2;time=${new Date().toISOString()} :jac!u@outside PRIVMSG #bridge :historical second`,
   );
-  opted.fake.sendTo("discovery", ":fake BATCH -history");
+  opted.fake.sendTo("excelsior", ":fake BATCH -history");
 
   const control = opted.fake.say(
     { nick: "jac", account: "jac" },
     "#bridge",
-    `discovery: answer ${"a".repeat(32)} 1`,
+    `excelsior: answer ${"a".repeat(32)} 1`,
   );
 
   const bot = opted.fake.say(
     { nick: "jac", account: "jac" },
     "#bridge",
-    "discovery: bot-tagged request",
+    "excelsior: bot-tagged request",
     { bot: "" },
   );
 
   const peer = opted.fake.say(
-    { nick: "phoenix", account: "phoenix" },
+    { nick: "pelican", account: "pelican" },
     "#bridge",
-    "discovery: peer request",
+    "excelsior: peer request",
     { bot: "" },
   );
 
@@ -709,7 +709,7 @@ test("a reload rechecks the original addressing inside a pending burst instead o
   const first = f.fake.say(
     { nick: "jac", account: "jac" },
     "#bridge",
-    "\u0002phoenix\u0002: please take this work",
+    "\u0002pelican\u0002: please take this work",
   );
 
   const second = f.fake.say(
@@ -730,10 +730,10 @@ test("a reload rechecks the original addressing inside a pending burst instead o
   }
 
   expect(f.store.irc.ircBurstMessages(job.id)[0]?.originalText).toContain(
-    "\u0002phoenix\u0002",
+    "\u0002pelican\u0002",
   );
   expect(f.store.irc.ircBurstMessages(job.id)[0]?.text).toBe(
-    "phoenix: please take this work",
+    "pelican: please take this work",
   );
   expect(f.registration.transport.allowed(job.user, job.channel, job)).toBe(
     true,
@@ -748,10 +748,10 @@ test("a reload rechecks the original addressing inside a pending burst instead o
       results: true,
       targets: [
         {
-          id: "phoenix",
-          account: "phoenix",
+          id: "pelican",
+          account: "pelican",
           channel: "#bridge",
-          sessionID: "ses_phoenix",
+          sessionID: "ses_pelican",
         },
       ],
     },
@@ -780,18 +780,18 @@ test("a raw-wire long single paragraph multiline batch preserves concat spaces a
   const original = pieces.join("");
   expect(Buffer.byteLength(original)).toBeGreaterThan(510);
   f.fake.sendTo(
-    "discovery",
+    "excelsior",
     `@account=jac;msgid=long-paragraph;time=${new Date().toISOString()} :jac!u@outside BATCH +paragraph draft/multiline #bridge`,
   );
 
   for (const [index, piece] of pieces.entries()) {
     f.fake.sendTo(
-      "discovery",
+      "excelsior",
       `@batch=paragraph${index ? ";draft/multiline-concat" : ""} :jac!u@outside PRIVMSG #bridge :${piece}`,
     );
   }
 
-  f.fake.sendTo("discovery", ":jac!u@outside BATCH -paragraph");
+  f.fake.sendTo("excelsior", ":jac!u@outside BATCH -paragraph");
   await until(
     () =>
       f.store.jobByEvent(f.registration.key, "#bridge:long-paragraph") !== null,
@@ -873,9 +873,9 @@ test("internal transcript delivery and fleet-result continuations do not split c
         completion: {
           dispatchID: "dispatch-one",
           sourceReference: "source-one",
-          actor: "phoenix",
-          sessionID: "ses_phoenix",
-          inputID: "input-phoenix",
+          actor: "pelican",
+          sessionID: "ses_pelican",
+          inputID: "input-pelican",
           channel: "#elsewhere",
           outcome: "completed",
           text: "Done",
@@ -912,13 +912,13 @@ for (const keepPolicy of [false, true]) {
     const first = f.fake.say(
       { nick: "jac", account: "jac" },
       "#bridge",
-      "discovery: first part",
+      "excelsior: first part",
     );
 
     const second = f.fake.say(
       { nick: "jac", account: "jac" },
       "#bridge",
-      "discovery: second part",
+      "excelsior: second part",
     );
 
     await until(
@@ -948,7 +948,7 @@ for (const keepPolicy of [false, true]) {
       f.store.cancelTurn(f.registration.key, conversation, thread) !==
       undefined;
     f.fake.sendTo(
-      "discovery",
+      "excelsior",
       `@account=jac;+draft/react=✋;+draft/reply=${second} :jac!u@outside TAGMSG #bridge`,
     );
     await until(
@@ -1045,9 +1045,9 @@ test("a queued worker cannot claim a stale burst snapshot after a backward clock
   const prompts: string[] = [];
 
   const backend: AgentBackend = {
-    sessionID: "ses_discovery",
+    sessionID: "ses_excelsior",
     async createSession() {
-      return "ses_discovery";
+      return "ses_excelsior";
     },
     async prompt(_session, text) {
       prompts.push(text);

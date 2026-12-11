@@ -1,4 +1,4 @@
-// Image framing and bounds adapted from Starfleet Teams. File access remains
+// Image framing and bounds. File access remains
 // In Stargate's existing prepared-attachment boundary; this module never reads
 // Paths or fetches URLs. Oversize static images are decoded within a pixel limit.
 import { crc32 } from "node:zlib";

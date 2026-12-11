@@ -76,7 +76,7 @@ function recording(
 }
 
 const signal = new AbortController().signal;
-const route = { ship: "altair", member: "worker", file: false };
+const route = { ship: "castor", member: "worker", file: false };
 const fileRoute = { ...route, file: true };
 const query = (text: string) => new URLSearchParams(text);
 
@@ -156,7 +156,7 @@ test("a list maps to the v1 shape; null project is omitted and returned as null"
 
   expect(calls).toEqual([
     {
-      ship: "altair",
+      ship: "castor",
       input: {
         member: "worker",
         project: null,
@@ -166,7 +166,7 @@ test("a list maps to the v1 shape; null project is omitted and returned as null"
     },
   ]);
   expect(body).toMatchObject({
-    ship: "altair",
+    ship: "castor",
     member: "worker",
     project: null,
     mode: "branch",
@@ -570,12 +570,12 @@ test("the operator listener serves both routes; without the API they are 404", a
         headers: { Authorization: `Bearer ${token}` },
       });
 
-    const base = "/api/v1/ships/altair/crew/worker/diff";
+    const base = "/api/v1/ships/castor/crew/worker/diff";
     const listed = await get(base);
     expect(listed.status).toBe(200);
     expect(listed.headers.get("Cache-Control")).toBe("no-store");
     expect(await listed.json()).toMatchObject({
-      ship: "altair",
+      ship: "castor",
       member: "worker",
       project: null,
       files: [{ path: "a" }],
@@ -591,9 +591,9 @@ test("the operator listener serves both routes; without the API they are 404", a
     for (const [path, status] of [
       [`${base}?mode=x`, 400],
       [`${base}/file`, 400],
-      ["/api/v1/ships/altair/crew/gone/diff", 404],
-      ["/api/v1/ships/altair/crew/broken/diff", 500],
-      ["/api/v1/ships/altair/crew/%2F/diff", 404],
+      ["/api/v1/ships/castor/crew/gone/diff", 404],
+      ["/api/v1/ships/castor/crew/broken/diff", 500],
+      ["/api/v1/ships/castor/crew/%2F/diff", 404],
       [`${base}/other`, 404],
     ] as const) {
       const response = await get(path);

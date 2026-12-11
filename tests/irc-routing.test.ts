@@ -1494,14 +1494,14 @@ test("strict fleet peer context requires BOTH enrolled agent and explicit peer; 
   const fleet = {
     role: "rear_admiral",
     humanAccounts: ["jack"],
-    agentAccounts: ["defiant", "phoenix"],
+    agentAccounts: ["defiant", "pelican"],
     assignedCheckout: "/workspace",
     capabilities: ["read_code", "dispatch"],
   };
 
   const access = {
     channelRequests: "nick-mention",
-    allowedAccounts: ["jack", "defiant", "phoenix", "stranger"],
+    allowedAccounts: ["jack", "defiant", "pelican", "stranger"],
     peerCaptains: ["defiant", "stranger"],
     peerTurnsPerHour: 1,
   };
@@ -1544,7 +1544,7 @@ test("strict fleet peer context requires BOTH enrolled agent and explicit peer; 
   for (const candidate of [
     message("#galactica", "galactica: spoof", { account: "stranger", bot: "" }),
     message("#galactica", "galactica: not an explicit peer", {
-      account: "phoenix",
+      account: "pelican",
       bot: "",
     }),
     message("#galactica", "galactica: nick is not identity", {
@@ -1646,7 +1646,7 @@ test("results mode: an explicit other fleet recipient overrides later mentions, 
     fleetPolicy: {
       role: "captain",
       humanAccounts: ["jack"],
-      agentAccounts: ["vance", "defiant"],
+      agentAccounts: ["atlas", "defiant"],
       assignedCheckout: "/workspace",
       capabilities: ["read_code", "dispatch"],
     },
@@ -1657,15 +1657,15 @@ test("results mode: an explicit other fleet recipient overrides later mentions, 
       targets: [
         {
           id: "admiral",
-          account: "vance",
+          account: "atlas",
           channel: "#command",
-          sessionID: "ses_vance",
+          sessionID: "ses_atlas",
         },
       ],
     },
     access: {
-      allowedAccounts: ["jack", "vance", "defiant"],
-      peerCaptains: ["vance", "defiant"],
+      allowedAccounts: ["jack", "atlas", "defiant"],
+      peerCaptains: ["atlas", "defiant"],
       wakeChannels: ["#galactica"],
     },
   });
@@ -1681,12 +1681,12 @@ test("results mode: an explicit other fleet recipient overrides later mentions, 
   };
 
   for (const text of [
-    "vance: ask galactica to report",
-    " VANCE, ask galactica to report ",
-    "vance:galactica status",
+    "atlas: ask galactica to report",
+    " ATLAS, ask galactica to report ",
+    "atlas:galactica status",
     "admiral: ask galactica to report",
     "defiant: ask galactica to report",
-    "vance: only you should wake",
+    "atlas: only you should wake",
   ]) {
     expect(
       routeIrcMessage(
@@ -1700,12 +1700,12 @@ test("results mode: an explicit other fleet recipient overrides later mentions, 
   }
 
   for (const text of [
-    "galactica_: ask vance to report",
-    "galactica: ask vance to report",
-    "vance-extra: galactica status",
-    "Please ask vance: galactica status",
+    "galactica_: ask atlas to report",
+    "galactica: ask atlas to report",
+    "atlas-extra: galactica status",
+    "Please ask atlas: galactica status",
     "Ordinary human own-channel instruction",
-    "galactica: vance: this is still addressed to galactica",
+    "galactica: atlas: this is still addressed to galactica",
   ]) {
     expect(
       routeIrcMessage(
@@ -1728,7 +1728,7 @@ test("results mode: an explicit other fleet recipient overrides later mentions, 
 
   expect(
     routeIrcMessage(
-      message("#galactica", "vance: ask galactica to report", {
+      message("#galactica", "atlas: ask galactica to report", {
         account: "jack",
       }),
       { ...context, config: legacy },
@@ -1746,7 +1746,7 @@ test("results mode: an explicit other fleet recipient overrides later mentions, 
 
   expect(
     routeIrcMessage(
-      message("#galactica", "vance: ask galactica_ to report", {
+      message("#galactica", "atlas: ask galactica_ to report", {
         account: "jack",
       }),
       { ...context, config: strict },
@@ -1762,15 +1762,15 @@ test("results mode: an explicit other fleet recipient overrides later mentions, 
     ),
   ).toBeUndefined();
   expect(
-    ircResultJobAllowed(restricted, captain, "galactica_", "vance", undefined),
+    ircResultJobAllowed(restricted, captain, "galactica_", "atlas", undefined),
   ).toBe(false);
   expect(
     ircResultJobAllowed(restricted, captain, "galactica_", "jack", undefined),
   ).toBe(true);
   expect(
-    ircResultJobAllowed(legacy, captain, "galactica_", "vance", undefined),
+    ircResultJobAllowed(legacy, captain, "galactica_", "atlas", undefined),
   ).toBe(true);
-  const nested = "galactica_: vance: this is addressed to galactica";
+  const nested = "galactica_: atlas: this is addressed to galactica";
 
   const admitted = routeIrcMessage(
     message("#galactica", nested, { account: "jack" }),
@@ -1786,7 +1786,7 @@ test("results mode: an explicit other fleet recipient overrides later mentions, 
       ...context,
       config: legacy,
     })?.text,
-  ).toBe("vance: this is addressed to galactica");
+  ).toBe("atlas: this is addressed to galactica");
 });
 
 test("irc dispatch answers pass the same account and channel rules as messages, in a joined channel", () => {

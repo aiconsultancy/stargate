@@ -1,4 +1,3 @@
-// Adapted from CFP Starfleet Teams 0.4.0; transport logic is independent of Claude Code.
 // The Bot Framework messaging endpoint, served on the ship's Unix socket. The
 // The ingress connector forwards https://<bot-hostname>/api/messages
 // To it. Cloudflare only limits the hostname to POST /api/messages and does not

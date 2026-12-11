@@ -210,7 +210,7 @@ ordinary peer text never acquires human approval. Captains return correlated
 outcomes through the durable outbox below.
 
 A human or ordinary peer message explicitly addressed at its start to another known fleet
-account or target ID (`vance:` or `vance,`) does not separately wake this
+account or target ID (`atlas:` or `atlas,`) does not separately wake this
 captain because its name occurs later, except where protected human wake rules
 explicitly deliver a home/command request. A reply tag alone does not override
 the recipient. Other human requests retain their ordinary access rules.

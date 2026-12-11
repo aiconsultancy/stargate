@@ -41,6 +41,25 @@ language = "system"
 pass_filenames = false
 always_run = true
 
+# Private terms are checked on every commit and push by whoever holds either
+# list (scripts/check-private-terms.ts); without one they pass.
+[[repos.hooks]]
+id = "private-terms-commit"
+name = "Private terms in the staged change"
+entry = "mise exec -- bun scripts/check-private-terms.ts --staged"
+language = "system"
+pass_filenames = false
+always_run = true
+
+[[repos.hooks]]
+id = "private-terms-push"
+name = "Private terms in the pushed commits"
+entry = "mise exec -- bun scripts/check-private-terms.ts --push"
+language = "system"
+stages = ["pre-push"]
+pass_filenames = false
+always_run = true
+
 [[repos.hooks]]
 id = "workflow-lint"
 name = "GitHub Actions validation"

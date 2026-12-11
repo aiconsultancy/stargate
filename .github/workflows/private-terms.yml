@@ -1,0 +1,78 @@
+# Fails when a pull request holds a private term: in a line or a path a
+# commit adds, a commit message, an author's or committer's name or address,
+# or the pull request's title, description or branch name. See
+# scripts/check-private-terms.ts.
+#
+# The terms are two secrets, `PRIVATE_TERMS` and `PRIVATE_TERMS_EXTENDED`,
+# one regular expression per line. Different people keep them, so each goes
+# to the script in its own variable and is numbered apart; a secret that is
+# not set is an empty list, and the check fails only when both are empty.
+# The log says how many findings there are and never where, because anyone
+# can read it.
+#
+# `pull_request_target` gives a pull request from a fork the secrets. So the
+# job runs only the base branch's copy of the script and tools and never
+# checks out, builds or runs anything from the pull request: it fetches the
+# commits and reads them with Git. The title, description and branch name
+# come from the event file, not from `env`, whose values the log prints.
+#
+# A pull request is on GitHub before this runs, so a finding means the term
+# is already published. The commit and push hooks in prek.toml run the same
+# script earlier, for whoever holds either list.
+name: Private terms
+
+on:
+  # Reads secrets. Never check out or execute PR code.
+  # jactionlint ignore=dangerous-triggers
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+concurrency:
+  group: private-terms-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  private-terms:
+    name: Private terms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pinned tools
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+      - name: Fetch the pull request's commits without checking them out
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            fetch --quiet --no-tags origin "$HEAD_SHA"
+      - name: Check the commits
+        shell: bash
+        env:
+          STARGATE_PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
+          STARGATE_PRIVATE_TERMS_EXTENDED: ${{ secrets.PRIVATE_TERMS_EXTENDED }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: mise exec -- bun scripts/check-private-terms.ts --require-terms --no-places --range "$BASE_SHA" "$HEAD_SHA"
+      - name: Check the title, description and branch name
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          STARGATE_PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
+          STARGATE_PRIVATE_TERMS_EXTENDED: ${{ secrets.PRIVATE_TERMS_EXTENDED }}
+        run: |
+          set -euo pipefail
+          jq --raw-output '.pull_request | .head.ref, .title, .body // ""' "$GITHUB_EVENT_PATH" |
+            mise exec -- bun scripts/check-private-terms.ts --require-terms --no-places --text "the pull request"
