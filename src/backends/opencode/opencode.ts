@@ -637,6 +637,15 @@ export class OpenCodeBackend implements AgentBackend {
     }
   }
 
+  public async projectChatGenerate(prompt: string, signal: AbortSignal) {
+    const result = await this.client.experimental.generate.text(
+      { prompt, model: this.config.model },
+      { signal },
+    );
+
+    return redactCredentials(result.text, 80_000);
+  }
+
   public async cronEvaluate(
     input: Parameters<NonNullable<AgentBackend["cronEvaluate"]>>[0],
     signal: AbortSignal,

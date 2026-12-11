@@ -2,9 +2,17 @@ import type { Database } from "bun:sqlite";
 import { createHash, createPrivateKey, sign } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Result, Schema } from "effect";
+import {
+  type ProjectConversation,
+  type ProjectConversationWrite,
+  prepareProjectConversation,
+  projectConversationWrite,
+} from "./project-chat-conversation";
 import type { BotConfig } from "../config";
 import { ManagedIdentityTokenProvider } from "../lib/http-util";
 import { chatPermissionDenied } from "../shared/registration";
+
+export type { ProjectConversation } from "./project-chat-conversation";
 
 type Settings = NonNullable<BotConfig["projectChatAccess"]>;
 
@@ -35,6 +43,8 @@ export type VerifiedProjectQuestionMessage = {
 };
 
 type Command =
+  | ProjectConversationWrite
+  | { action: "conversation"; input: null }
   | { action: "check"; input: null }
   | { action: "status"; input: null }
   | {
@@ -68,6 +78,8 @@ type ApplyCheckpoint = {
 
 type ProjectChatRecovery = {
   checkpoint?: ApplyCheckpoint;
+  plan?: ProjectConversationWrite;
+  savePlan: (plan: ProjectConversationWrite) => boolean;
   begin: (id: string) => boolean;
   settle: (id: string, state: "applied" | "denied") => void;
 };
@@ -88,6 +100,7 @@ export const isExplicitProjectCommand = (text: string) =>
 
 const operationResult = Schema.Struct({
   outcome: Schema.String,
+  canWrite: Schema.optional(Schema.NullOr(Schema.Boolean)),
   admissionId: Schema.optional(Schema.NullOr(Schema.String)),
   issuedId: Schema.optional(Schema.NullOr(Schema.String)),
   reference: Schema.optional(Schema.NullOr(Schema.String)),
@@ -178,6 +191,39 @@ function parseCommand(message: ProjectChatMessage): Command | undefined {
   return;
 }
 
+function projectCommand(
+  message: ProjectChatMessage,
+  recovery: ProjectChatRecovery | undefined,
+  conversation: ProjectConversation | undefined,
+): Command | undefined {
+  const known = parseCommand(message) ?? recovery?.plan;
+
+  if (known) {
+    return known;
+  }
+
+  if (conversation && !isExplicitProjectCommand(message.text)) {
+    return { action: "conversation", input: null };
+  }
+
+  if (message.conversationKind === "groupChat") {
+    return { action: "check", input: null };
+  }
+
+  return;
+}
+
+function isWrite(command: Command) {
+  const { action } = command;
+
+  return (
+    action === "draft-document" ||
+    action === "issue-request" ||
+    action === "reply" ||
+    action === "advice"
+  );
+}
+
 function responseText(result: OperationResult) {
   if (result.outcome === "status" && result.status) {
     const { project, issues, update } = result.status;
@@ -198,6 +244,14 @@ function responseText(result: OperationResult) {
     return result.reference
       ? `Created ${result.reference}.`
       : "Your issue request is recorded.";
+  }
+
+  if (result.reference && result.outcome === "draft-submitted") {
+    return `Created draft ${result.reference} and requested approval from the configured approver.`;
+  }
+
+  if (result.reference && result.outcome === "draft-recorded") {
+    return `Created draft ${result.reference}.`;
   }
 
   if (result.outcome === "answer-recorded") {
@@ -241,14 +295,11 @@ export class ProjectChatAccess {
     message: ProjectChatMessage,
     signal: AbortSignal,
     recovery?: ProjectChatRecovery,
+    conversation?: ProjectConversation,
   ): Promise<string | undefined> {
     const route = this.routes.get(message.conversationId);
 
-    const command: Command | undefined =
-      parseCommand(message) ??
-      (message.conversationKind === "groupChat"
-        ? { action: "check", input: null }
-        : undefined);
+    let command = projectCommand(message, recovery, conversation);
 
     if (!route) {
       return chatPermissionDenied;
@@ -258,10 +309,7 @@ export class ProjectChatAccess {
       return help;
     }
 
-    const mutates =
-      command.action === "issue-request" ||
-      command.action === "reply" ||
-      command.action === "advice";
+    let mutates = isWrite(command);
 
     const checkpoint = recovery?.checkpoint;
     let writeNeedsConfirmation = mutates && checkpoint !== undefined;
@@ -286,26 +334,48 @@ export class ProjectChatAccess {
 
       const headers = await this.headers(signal);
 
-      const perform = (purpose: string, admissionId?: string) =>
+      const perform = (
+        purpose: string,
+        action: Command,
+        admissionId?: string,
+      ) =>
         this.call({
           route,
           purpose,
           message,
-          command,
+          command: action,
           ...(admissionId && { admissionId }),
           key,
           headers,
           signal,
         });
 
+      if (command.action === "conversation" && conversation) {
+        const plan = await prepareProjectConversation({
+          conversation,
+          message: message.text,
+          signal,
+          read: () =>
+            perform("conversation", { action: "conversation", input: null }),
+          savePlan: recovery?.savePlan,
+        });
+
+        if (plan === undefined || typeof plan === "string") {
+          return plan;
+        }
+
+        command = plan;
+        mutates = true;
+      }
+
       if (command.action === "check") {
-        return (await perform("check")).outcome === "available"
+        return (await perform("check", command)).outcome === "available"
           ? help
           : unavailable;
       }
 
       if (command.action === "pair") {
-        const paired = await perform("pair");
+        const paired = await perform("pair", command);
 
         return paired.outcome === "linked"
           ? "Your Slack and project accounts are linked."
@@ -315,7 +385,7 @@ export class ProjectChatAccess {
       let admissionId = checkpoint?.admissionId;
 
       if (!admissionId) {
-        const admitted = await perform("admit");
+        const admitted = await perform("admit", command);
 
         if (admitted.outcome !== "admitted" || !admitted.admissionId) {
           throw new ProjectChatError(false);
@@ -330,7 +400,7 @@ export class ProjectChatAccess {
         writeNeedsConfirmation = mutates;
 
         try {
-          await perform("apply", admissionId);
+          await perform("apply", command, admissionId);
         } catch (error) {
           if (error instanceof ProjectChatError && error.accessDenied) {
             recovery?.settle(admissionId, "denied");
@@ -343,7 +413,10 @@ export class ProjectChatAccess {
           }
 
           // A lost response can conceal a committed write. Only read its receipt.
-          const restored = responseText(await perform("deliver", admissionId));
+          const restored = responseText(
+            await perform("deliver", command, admissionId),
+          );
+
           recovery?.settle(admissionId, "applied");
 
           return restored;
@@ -353,7 +426,7 @@ export class ProjectChatAccess {
         recovery?.settle(admissionId, "applied");
       }
 
-      const permitted = await perform("deliver", admissionId);
+      const permitted = await perform("deliver", command, admissionId);
 
       return responseText(permitted);
     } catch (error) {
@@ -717,6 +790,9 @@ export class ProjectChatReceipts {
         scope TEXT NOT NULL, eventId TEXT NOT NULL, received INTEGER NOT NULL, finished INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (scope, eventId));
       CREATE INDEX IF NOT EXISTS project_chat_replies_age ON project_chat_replies(received);
+      CREATE TABLE IF NOT EXISTS project_chat_plans (
+        scope TEXT NOT NULL, eventId TEXT NOT NULL, plan TEXT NOT NULL, received INTEGER NOT NULL,
+        PRIMARY KEY (scope, eventId));
       CREATE TABLE IF NOT EXISTS project_chat_question_posts (
         scope TEXT NOT NULL, questionId TEXT NOT NULL, messageId TEXT, PRIMARY KEY (scope, questionId));`);
   }
@@ -728,6 +804,9 @@ export class ProjectChatReceipts {
 
     return this.db.transaction(() => {
       const now = Date.now();
+      this.db
+        .query("DELETE FROM project_chat_plans WHERE received < ?")
+        .run(now - replyRetentionMs);
       this.db
         .query(
           "DELETE FROM project_chat_pending WHERE admissionId IS NULL AND received < ?",
@@ -766,8 +845,27 @@ export class ProjectChatReceipts {
       )
       .get(scope, eventId);
 
+    const stored = this.db
+      .query<{ plan: string }, [string, string]>(
+        "SELECT plan FROM project_chat_plans WHERE scope=? AND eventId=?",
+      )
+      .get(scope, eventId);
+
+    const decoded =
+      stored &&
+      Schema.decodeUnknownResult(projectConversationWrite)(
+        JSON.parse(stored.plan),
+      );
+
     return {
       ...(row && { checkpoint: row }),
+      ...(decoded && Result.isSuccess(decoded) && { plan: decoded.success }),
+      savePlan: (plan) =>
+        this.db
+          .query(
+            "INSERT OR IGNORE INTO project_chat_plans (scope,eventId,plan,received) VALUES (?,?,?,?)",
+          )
+          .run(scope, eventId, JSON.stringify(plan), Date.now()).changes === 1,
       begin: (id) =>
         this.db
           .query(
@@ -793,6 +891,9 @@ export class ProjectChatReceipts {
         .run(scope, eventId, Date.now());
       this.db
         .query("DELETE FROM project_chat_pending WHERE scope=? AND eventId=?")
+        .run(scope, eventId);
+      this.db
+        .query("DELETE FROM project_chat_plans WHERE scope=? AND eventId=?")
         .run(scope, eventId);
     })();
   }

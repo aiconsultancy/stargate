@@ -126,6 +126,7 @@ export class TeamsRegistration {
       store,
       () => this.connector,
       log,
+      backend.projectChatGenerate?.bind(backend),
     );
     this.documents = io.documents ?? new TeamsDocuments(config);
     this.key = JSON.stringify([

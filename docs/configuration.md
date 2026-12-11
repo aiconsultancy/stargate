@@ -336,6 +336,34 @@ participant and approval routes. Requests for protected project operations stay
 in enrolled chats. Verified @mentions in unbound installed conversations
 receive the fixed refusal if installed conversations are enabled.
 
+#### Natural-language requests in shared Teams chats
+
+Set `conversational: true` on an enrolled Teams `groupChat` route when its
+backend supports tool-free generation, such as OpenCode. A verified member
+can ask questions in plain language. The model uses the current project status
+snapshot and the files shared with that request. A Contributor can also ask to
+file an issue, save a document draft, or submit the draft for approval. The API
+chooses the configured approver and rechecks the sender's role at each step.
+The gateway keeps the signed write input for safe redelivery.
+
+To read files, set `teamsFiles` on the same route with `graphClientId` (a managed
+identity), `driveId` (the approved library's drive ID), and `libraryUrl` (that
+library's full HTTPS URL). Grant `ChatMessage.Read.Chat` to the app for the
+specific Teams chat and grant its Graph identity read access to that library.
+Use a library whose contents can be shared with the authorised project members.
+Select an existing file from that library when attaching it to the @mention.
+The attachment must identify a file path in that library. Opaque sharing links
+and uploads stored in a user's personal OneDrive require a separate integration.
+Supported inputs are text-based PDFs and UTF-8 text, Markdown, CSV, and JSON,
+up to three files of 4 MiB each and 24,000 characters of combined extracted text.
+Install Poppler's `pdftotext` on the gateway for PDF extraction. PDF extraction
+uses the first 32 pages. The gateway reads the exact original Graph message and
+rejects edits and files outside the configured library.
+
+See [Teams resource-specific consent](https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/rsc/resource-specific-consent)
+and [Graph drive item downloads](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0)
+for the platform configuration and permissions.
+
 Send `project status` to request the API's summary. Include a verified @mention
 of the bot in a shared Teams chat.
 In Teams, you can prefix project chat messages with `/project` to reserve them
