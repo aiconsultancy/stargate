@@ -95,8 +95,15 @@ export const dispatchRoutes = {
     `${prefix}/initiatives/${segment(initiativeId)}/daily-updates/${segment(reportDate)}`,
   decisionOutcomes: (fleetId: string, cursor?: string) =>
     `${prefix}/fleets/${segment(fleetId)}/decision-outcomes?${page(cursor, 10)}`,
-  decisionOutcomeDelivered: (fleetId: string, eventId: string) =>
-    `${prefix}/fleets/${segment(fleetId)}/decision-outcomes/${segment(eventId)}/delivered`,
+  decisionOutcomeDelivered: (
+    fleetId: string,
+    eventId: string,
+    version?: number,
+  ) => {
+    const path = `${prefix}/fleets/${segment(fleetId)}/decision-outcomes/${segment(eventId)}/delivered`;
+
+    return version === undefined ? path : `${path}?version=${version}`;
+  },
   createIdempotentIssue: () => `${prefix}/issues/idempotent`,
   /** One issue by UUID or identifier; PATCH it with `version` to edit. */
   issue: (reference: string) => `${prefix}/issues/${segment(reference)}`,

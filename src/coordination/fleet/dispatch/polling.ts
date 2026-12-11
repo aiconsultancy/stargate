@@ -1,12 +1,12 @@
 import type { Logger } from "pino";
 import {
-  type DecisionOutcome,
   DecisionRelayError,
   type DispatchApi,
   DispatchApiError,
   type DispatchIssue,
   type FleetRoster,
 } from "./api";
+import type { DecisionOutcome } from "./decision-outcome";
 import type { AssignmentWalk, DispatchLedger, TrackedIssue } from "./ledger";
 import type {
   CaptainRef,
@@ -419,10 +419,13 @@ export class DispatchPolling {
     );
 
     let failed = false;
+    let next = page.next;
 
     for (const outcome of page.items) {
+      const { id, version } = outcome;
+
       try {
-        if (!ledger.decisionOutcomeSent(outcome.id)) {
+        if (!ledger.decisionOutcomeSent(id, version)) {
           const captain = this.roster?.captains.get(outcome.recordedByUserId);
 
           if (
@@ -434,7 +437,7 @@ export class DispatchPolling {
             continue;
           }
 
-          ledger.recordDecisionOutcomeSent(outcome.id);
+          ledger.recordDecisionOutcomeSent(id, version);
         }
 
         if (!(await this.identityConfirmed(signal))) {
@@ -442,8 +445,20 @@ export class DispatchPolling {
         }
 
         await this.checkDecisionRelay(fleetId, signal);
-        await api.acknowledgeDecisionOutcome(fleetId, outcome.id, signal);
-        ledger.clearDecisionOutcomeSent(outcome.id);
+
+        const receipt = await api.acknowledgeDecisionOutcome(
+          fleetId,
+          id,
+          signal,
+          version,
+        );
+
+        if (receipt === "superseded") {
+          // The feed is newest first, and a re-queued answer is stamped now.
+          next = undefined;
+        }
+
+        ledger.clearDecisionOutcomeSent(id);
       } catch (error) {
         signal.throwIfAborted();
         failed = true;
@@ -459,7 +474,7 @@ export class DispatchPolling {
       this.cleared("decision-outcome-send");
     }
 
-    this.decisionOutcomeCursor = page.next;
+    this.decisionOutcomeCursor = next;
   }
 
   private async checkDecisionRelay(fleetId: string, signal: AbortSignal) {

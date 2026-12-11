@@ -14,8 +14,9 @@ import {
   fold,
   validMsgid,
 } from "../../../transports/irc/protocol";
-import type { DecisionOutcome, DispatchIssue } from "./api";
+import type { DispatchIssue } from "./api";
 import type { AssignmentRequests } from "./assigned-work";
+import type { DecisionOutcome } from "./decision-outcome";
 import {
   type CaptainRef,
   type DispatchAnswerInput,

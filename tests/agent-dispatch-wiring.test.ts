@@ -1896,7 +1896,7 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
       async () =>
         Response.json({
           items: [
-            { ...outcome, hasAnswerNotes: true },
+            { ...outcome, version: 3, hasAnswerNotes: true },
             { ...outcome, answerNotes: "Keep the comment private." },
             { ...outcome, hasAnswerNotes: false },
           ],
@@ -1913,6 +1913,8 @@ test("IRC decision outcome goes only to the captain's verified current nick", as
   }
 
   expect(annotated.hasAnswerNotes).toBe(true);
+  expect(annotated.version).toBe(3);
+  expect(legacy).not.toHaveProperty("version");
   expect(await messenger.decisionOutcome(captain, annotated, signal)).toBe(
     true,
   );

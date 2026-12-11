@@ -1,5 +1,9 @@
 import { Result, Schema } from "effect";
 import { checkServiceSocket } from "../../../lib/unix-socket";
+import {
+  type DecisionOutcome,
+  decisionOutcomeSchema,
+} from "./decision-outcome";
 import { commentIdPattern } from "./protocol";
 import {
   type FleetOfferRequest,
@@ -73,35 +77,6 @@ export type EditResult =
   | { conflict: false; version: number | undefined }
   | { conflict: true };
 
-const decisionOutcomeSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
-  identifier: Schema.String.check(
-    Schema.isPattern(/^D-[0-9]{5,19}-[A-Z][A-Z0-9]{1,4}$/u),
-  ),
-  recordedByUserId: Schema.String.check(Schema.isUUID()),
-  status: Schema.Literals(["accepted", "rejected"]),
-  hasAnswerNotes: Schema.optional(Schema.Boolean),
-  proposalRecordedByUserId: Schema.optional(
-    Schema.NullOr(Schema.String.check(Schema.isUUID())),
-  ),
-  designDocument: Schema.optional(
-    Schema.NullOr(
-      Schema.String.check(
-        Schema.isPattern(/^[A-Z][A-Z0-9]{1,9}-DOC-[1-9][0-9]{0,9}$/u),
-      ),
-    ),
-  ),
-  designRevision: Schema.optional(
-    Schema.NullOr(
-      Schema.Int.check(
-        Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 }),
-      ),
-    ),
-  ),
-});
-
-export type DecisionOutcome = typeof decisionOutcomeSchema.Type;
-
 const initiativeActivitySchema = Schema.Struct({
   items: Schema.Array(
     Schema.Struct({
@@ -151,11 +126,13 @@ export interface DispatchApi {
     cursor: string | undefined,
     signal: AbortSignal,
   ): Promise<ListingPart<DecisionOutcome>>;
+  /** Superseded receipts leave the newer outcome pending in the feed. */
   acknowledgeDecisionOutcome?(
     fleetId: string,
     outcomeId: string,
     signal: AbortSignal,
-  ): Promise<void>;
+    version?: number,
+  ): Promise<"delivered" | "superseded">;
   /** Undefined when the issue is gone or no longer readable. */
   issue(
     reference: string,
@@ -927,12 +904,17 @@ export class SubspaceApi implements DispatchApi {
     fleetId: string,
     outcomeId: string,
     signal: AbortSignal,
-  ): Promise<void> {
+    version?: number,
+  ): Promise<"delivered" | "superseded"> {
     const { status } = await this.request(
       "POST",
-      dispatchRoutes.decisionOutcomeDelivered(fleetId, outcomeId),
+      dispatchRoutes.decisionOutcomeDelivered(fleetId, outcomeId, version),
       signal,
     );
+
+    if (status === 409 && version !== undefined) {
+      return "superseded";
+    }
 
     if (status !== 204) {
       throw new DispatchApiError(
@@ -940,6 +922,8 @@ export class SubspaceApi implements DispatchApi {
         "The API refused the decision delivery receipt",
       );
     }
+
+    return "delivered";
   }
 
   public async commentReplies(
