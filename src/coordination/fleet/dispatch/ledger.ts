@@ -144,7 +144,7 @@ export class DispatchLedger {
         commented INTEGER NOT NULL, escalated INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS dispatch_decision_outcomes (
-        id TEXT PRIMARY KEY
+        id TEXT PRIMARY KEY, version INTEGER
       );
       CREATE TABLE IF NOT EXISTS dispatch_issues (
         issue TEXT PRIMARY KEY, state TEXT NOT NULL, offerID TEXT,
@@ -152,6 +152,22 @@ export class DispatchLedger {
       );
       CREATE INDEX IF NOT EXISTS dispatch_issues_offer ON dispatch_issues(offerID);
     `);
+
+    this.db
+      .transaction(() => {
+        const columns = this.db
+          .query<{ name: string }, []>(
+            "PRAGMA table_info(dispatch_decision_outcomes)",
+          )
+          .all();
+
+        if (!columns.some(({ name }) => name === "version")) {
+          this.db.run(
+            "ALTER TABLE dispatch_decision_outcomes ADD COLUMN version INTEGER",
+          );
+        }
+      })
+      .immediate();
   }
 
   public close() {
@@ -450,22 +466,30 @@ export class DispatchLedger {
     })();
   }
 
-  public decisionOutcomeSent(id: string) {
+  public decisionOutcomeSent(id: string, version?: number) {
     return (
       this.db
-        .query("SELECT id FROM dispatch_decision_outcomes WHERE id=?")
-        .get(id) !== null
+        .query(
+          "SELECT id FROM dispatch_decision_outcomes WHERE id=? AND version IS ?",
+        )
+        .get(id, version ?? null) !== null
     );
   }
 
-  public recordDecisionOutcomeSent(id: string) {
+  public recordDecisionOutcomeSent(id: string, version?: number) {
     this.db
-      .query("INSERT OR IGNORE INTO dispatch_decision_outcomes(id) VALUES(?)")
-      .run(id);
+      .query(
+        "INSERT INTO dispatch_decision_outcomes(id, version) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version",
+      )
+      .run(id, version ?? null);
   }
 
-  public clearDecisionOutcomeSent(id: string) {
-    this.db.query("DELETE FROM dispatch_decision_outcomes WHERE id=?").run(id);
+  public clearDecisionOutcomeSent(id: string, version?: number) {
+    this.db
+      .query(
+        "DELETE FROM dispatch_decision_outcomes WHERE id=? AND version IS ?",
+      )
+      .run(id, version ?? null);
   }
 
   /** An unreadable row is skipped, never fatal to the rest of the ledger. */

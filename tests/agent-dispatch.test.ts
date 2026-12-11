@@ -1,4 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { join } from "node:path";
 import {
   DecisionRelayError,
   DispatchApiError,
@@ -26,6 +28,7 @@ import {
   REAR_ADMIRAL,
   removeDirectories,
   signal,
+  tempDirectory,
 } from "./agent-dispatch-fixture";
 
 afterEach(removeDirectories);
@@ -132,6 +135,112 @@ test("decision outcomes wait for the recording captain and retry a receipt after
     expect(ledger.decisionOutcomeSent(id)).toBe(false);
   } finally {
     ledger.close();
+  }
+});
+
+test("a superseded decision receipt lets the poll continue and the next poll deliver the newer answer", async () => {
+  const { log, lines } = capturedLog();
+  const f = await fixture({ decisionOutcomeDms: true, http: true, log });
+  f.http.pageSize = 2;
+
+  const id = "00000000-0000-4000-8000-000000000009";
+  const otherId = "00000000-0000-4000-8000-000000000010";
+  const laterId = "00000000-0000-4000-8000-000000000011";
+
+  const outcome = {
+    id,
+    identifier: "D-00042-PRJ",
+    recordedByUserId: CAPTAIN_A,
+    status: "accepted",
+    version: 2,
+  } as const;
+
+  f.api.pendingOutcomes.set(id, outcome);
+  f.api.pendingOutcomes.set(otherId, {
+    id: otherId,
+    identifier: "D-00043-PRJ",
+    recordedByUserId: CAPTAIN_B,
+    status: "accepted",
+  });
+  f.api.pendingOutcomes.set(laterId, {
+    id: laterId,
+    identifier: "D-00044-PRJ",
+    recordedByUserId: CAPTAIN_B,
+    status: "rejected",
+  });
+
+  const newer = { ...outcome, status: "rejected", version: 3 } as const;
+  const acknowledge = f.api.acknowledgeDecisionOutcome.bind(f.api);
+  spyOn(f.api, "acknowledgeDecisionOutcome").mockImplementationOnce(
+    (...args) => {
+      f.api.pendingOutcomes.set(id, newer);
+
+      return acknowledge(...args);
+    },
+  );
+
+  const feed = `/api/v1/fleets/${FLEET}/decision-outcomes`;
+
+  const receipts = () =>
+    f.http.requests
+      .filter(({ method, path }) => method === "POST" && path.startsWith(feed))
+      .map(({ path }) => path);
+
+  await f.dispatcher.step(signal);
+  expect(f.chat.decisionDms.map(({ status }) => status)).toEqual([
+    "accepted",
+    "accepted",
+  ]);
+  expect(f.api.acknowledgedOutcomes).toEqual([otherId]);
+  expect(f.api.pendingOutcomes.get(id)).toEqual(newer);
+  expect(f.ledger.decisionOutcomeSent(id, 2)).toBe(false);
+  expect(receipts()).toEqual([
+    `${feed}/${id}/delivered?version=2`,
+    `${feed}/${otherId}/delivered`,
+  ]);
+  expect(lines.join("\n")).not.toContain(
+    "Agent dispatch will retry a decision outcome",
+  );
+
+  await f.dispatcher.step(signal);
+  expect(f.chat.decisionDms[2]).toEqual({
+    account: "example-captain-a",
+    identifier: outcome.identifier,
+    status: "rejected",
+  });
+  expect(f.api.acknowledgedOutcomes).toEqual([otherId, id, laterId]);
+  expect(receipts().slice(2)).toEqual([
+    `${feed}/${id}/delivered?version=3`,
+    `${feed}/${laterId}/delivered`,
+  ]);
+});
+
+test("decision receipts survive ledger upgrades and only match the delivered version", async () => {
+  const path = join(await tempDirectory(), "agent-dispatch.sqlite");
+  const id = "00000000-0000-4000-8000-000000000009";
+  const old = new Database(path, { create: true });
+  old.run("CREATE TABLE dispatch_decision_outcomes (id TEXT PRIMARY KEY)");
+  old.run("INSERT INTO dispatch_decision_outcomes (id) VALUES (?)", [id]);
+  old.close();
+
+  const ledger = new DispatchLedger(path);
+
+  try {
+    expect(ledger.decisionOutcomeSent(id)).toBe(true);
+    expect(ledger.decisionOutcomeSent(id, 2)).toBe(false);
+    ledger.recordDecisionOutcomeSent(id, 2);
+    ledger.clearDecisionOutcomeSent(id);
+  } finally {
+    ledger.close();
+  }
+
+  const reopened = new DispatchLedger(path);
+
+  try {
+    expect(reopened.decisionOutcomeSent(id, 2)).toBe(true);
+    expect(reopened.decisionOutcomeSent(id, 3)).toBe(false);
+  } finally {
+    reopened.close();
   }
 });
 

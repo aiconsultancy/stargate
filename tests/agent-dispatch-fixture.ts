@@ -127,11 +127,26 @@ export class FakeApi implements DispatchApi {
     return { items: [...this.pendingOutcomes.values()], next: undefined };
   }
 
-  async acknowledgeDecisionOutcome(fleetId: string, id: string) {
+  async acknowledgeDecisionOutcome(
+    fleetId: string,
+    id: string,
+    _signal: AbortSignal,
+    version?: number,
+  ): Promise<"superseded" | void> {
     this.calls.push(`ack outcome ${fleetId}`);
 
     if (id === this.failOutcomeAcknowledgementFor) {
       throw new Error("Subspace temporarily unavailable");
+    }
+
+    const queuedVersion = this.pendingOutcomes.get(id)?.version;
+
+    if (
+      version !== undefined &&
+      queuedVersion !== undefined &&
+      queuedVersion > version
+    ) {
+      return "superseded";
     }
 
     this.pendingOutcomes.delete(id);
@@ -554,6 +569,8 @@ export type RouteKind =
   | "projects"
   | "assigned"
   | "ready"
+  | "decision-outcomes"
+  | "ack-outcome"
   | "create-idempotent"
   | "issue"
   | "assign"
@@ -672,6 +689,17 @@ export class FakeSubspaceHttp {
     }
 
     if (path.startsWith("/api/v1/fleets/")) {
+      if (method === "GET" && path.endsWith("/decision-outcomes")) {
+        return "decision-outcomes";
+      }
+
+      if (
+        method === "POST" &&
+        /\/decision-outcomes\/[^/]+\/delivered$/u.test(path)
+      ) {
+        return "ack-outcome";
+      }
+
       return "fleet";
     }
 
@@ -745,6 +773,24 @@ export class FakeSubspaceHttp {
           name: "Example fleet",
           agents: api.agents.map((agent) => ({ ...agent, ship: null })),
         });
+      case "decision-outcomes":
+        return page((await api.decisionOutcomes(FLEET)).items);
+      case "ack-outcome": {
+        const id = url.pathname.split("/").at(-2) ?? "";
+        const version = url.searchParams.get("version");
+
+        const receipt = await api.acknowledgeDecisionOutcome(
+          FLEET,
+          id,
+          signal,
+          version === null ? undefined : Number(version),
+        );
+
+        return new Response(null, {
+          status: receipt === "superseded" ? 409 : 204,
+        });
+      }
+
       case "initiatives":
         return page([{ id: INITIATIVE, parentId: null, fleetId: FLEET }]);
       case "projects":

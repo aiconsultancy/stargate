@@ -185,11 +185,14 @@ reference to read the authoritative outcome.
 
 The API feed is `GET /api/v1/fleets/{fleetId}/decision-outcomes` with
 `limit` and optional `cursor`. It returns an `items` page with `id`,
-`identifier`, `recordedByUserId` and `status` for each pending outcome.
+`identifier`, `recordedByUserId`, `status` and an optional integer `version`
+for each pending outcome.
 After delivery, the dispatcher calls
-`POST /api/v1/fleets/{fleetId}/decision-outcomes/{id}/delivered`. The API
-must scope both routes to the authenticated fleet dispatcher and return an
-empty 204 on every successful receipt, including repeated calls.
+`POST /api/v1/fleets/{fleetId}/decision-outcomes/{id}/delivered`, adding
+`?version=<n>` when the feed provides a version. The API must scope both
+routes to the authenticated fleet dispatcher and return an empty 204 on
+every successful receipt, including repeated calls. A 409 on a versioned
+receipt leaves the newer outcome pending for the next poll.
 
 ## How it fits
 
