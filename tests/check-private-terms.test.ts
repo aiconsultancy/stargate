@@ -338,6 +338,163 @@ test("private terms: an invalid term is reported by number without its text", ()
   );
 });
 
+test("private terms: a list is split into terms as Python splits it", () => {
+  const split = compileTerms("one\rtwo\r\nthree\ffour\u2028five\n# six");
+
+  expect(split.map((term) => term.number)).toEqual(["1", "2", "3", "4", "5"]);
+  expect(compileTerms("jos\u00e9")[0]?.pattern.test("JOS\u00c9 said")).toBe(
+    true,
+  );
+});
+
+test("private terms: a term Python and JavaScript would match differently is an error", () => {
+  for (const term of [
+    "\\w+son",
+    "a\\W",
+    "\\d+",
+    "x\\D",
+    "foo\\B",
+    "\\bjos\u00e9\\b",
+  ]) {
+    expect(() => compileTerms(`fine\n${term}`)).toThrow(
+      "term 2 would match differently in Python and JavaScript",
+    );
+  }
+
+  for (const term of ["^x\\Z", "\\Ax", "(?P<n>x)"]) {
+    expect(() => compileTerms(term)).toThrow(
+      "term 1 is not a valid regular expression",
+    );
+  }
+
+  expect(
+    compileTerms("\\bzorb\\b\n\\\\w\n(?<![a-z])quux").map(
+      (term) => term.number,
+    ),
+  ).toEqual(["1", "2", "3"]);
+});
+
+test("private terms: a term anchored to a whole name or address matches it", () => {
+  const r = repo();
+  const base = r.git("rev-parse", "HEAD");
+
+  const head = r.commit(
+    "add",
+    { "a.txt": "a\n" },
+    { GIT_AUTHOR_NAME: "Zed", GIT_COMMITTER_EMAIL: "z@z.example" },
+  );
+
+  const anchored = { STARGATE_PRIVATE_TERMS: "^zed$\n^z@z\\.example$\n" };
+
+  expect(found(r.check(["--range", base, head], anchored).output)).toEqual([
+    `private term 1: commit ${head.slice(0, 9)}: the author's name`,
+    `private term 2: commit ${head.slice(0, 9)}: the committer's address`,
+  ]);
+
+  r.write({ "b.txt": "b\n" });
+  expect(
+    found(
+      r.check(["--staged"], {
+        ...anchored,
+        GIT_AUTHOR_NAME: "Zed",
+        GIT_COMMITTER_EMAIL: "z@z.example",
+      }).output,
+    ),
+  ).toEqual([
+    "private term 1: your git author name",
+    "private term 2: your git committer e-mail address",
+  ]);
+});
+
+test("private terms: a rename is read as an added path", () => {
+  const r = repo();
+  const base = r.commit("add", { "plain.txt": "one\ntwo\n" });
+
+  r.git("mv", "plain.txt", "quux.txt");
+
+  const head = r.commit("rename", {});
+
+  expect(found(r.check(["--range", base, head]).output)).toEqual([
+    `private term 2: commit ${head.slice(0, 9)}: the path quux.txt`,
+  ]);
+});
+
+test("private terms: text after a separator other than a line feed is read", () => {
+  const r = repo();
+  const base = r.git("rev-parse", "HEAD");
+
+  const head = r.commit("add", {
+    "notes.txt": "one\ntwo\fzorblat\nthree\u2028quux\rmore\nfour\n",
+  });
+
+  expect(found(r.check(["--range", base, head]).output)).toEqual([
+    `private term 1: commit ${head.slice(0, 9)}: notes.txt:2`,
+    `private term 2: commit ${head.slice(0, 9)}: notes.txt:3`,
+  ]);
+  expect(
+    r.check(
+      ["--text", "text"],
+      { STARGATE_PRIVATE_TERMS: "^zorblat$\n" },
+      "a\r\nzorblat\r\n",
+    ).code,
+  ).toBe(1);
+});
+
+test("private terms: a push with no base reads the pushed branch's whole history", () => {
+  const r = repo();
+
+  r.git("checkout", "--quiet", "-b", "side");
+
+  const side = r.commit("add", { "notes.txt": "zorblat\n" });
+  const fixed = r.commit("remove", { "notes.txt": "fine\n" });
+
+  r.git("checkout", "--quiet", "main");
+  r.git("update-ref", "refs/remotes/origin/side", fixed);
+  expect(
+    found(r.check(["--push"], { PRE_COMMIT_TO_REF: fixed }).output),
+  ).toEqual([`private term 1: commit ${side.slice(0, 9)}: notes.txt:1`]);
+});
+
+test("private terms: a run by hand reads what no remote has", () => {
+  const r = repo();
+
+  r.git("update-ref", "refs/remotes/origin/main", r.git("rev-parse", "HEAD"));
+  expect(r.check(["--push"]).code).toBe(0);
+
+  const head = r.commit("add", { "notes.txt": "zorblat\n" });
+
+  expect(found(r.check(["--push"]).output)).toEqual([
+    `private term 1: commit ${head.slice(0, 9)}: notes.txt:1`,
+  ]);
+  r.git("update-ref", "refs/remotes/origin/main", head);
+  expect(r.check(["--push"]).code).toBe(0);
+});
+
+test("private terms: the hooks run on every commit and push", () => {
+  const hooks = readFileSync(join(import.meta.dir, "..", "prek.toml"), "utf8");
+
+  for (const [mode, stage] of [
+    ["--staged", undefined],
+    ["--push", 'stages = ["pre-push"]'],
+  ] as const) {
+    const entry = `entry = "mise exec -- bun scripts/check-private-terms.ts ${mode}"`;
+
+    const hook = hooks
+      .split("[[repos.hooks]]")
+      .find((block) => block.includes(entry));
+
+    expect(hook).toBeDefined();
+    expect(hook).toContain("always_run = true");
+    expect(hook).toContain("pass_filenames = false");
+
+    if (stage) {
+      expect(hook).toContain(stage);
+    } else {
+      expect(hook).not.toContain("stages =");
+    }
+  }
+});
+
 test("private terms: text on standard input is read line by line", () => {
   const r = repo();
 

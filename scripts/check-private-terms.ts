@@ -14,6 +14,15 @@
  * and lines that start with `#` are ignored. Without a term in either list
  * the check passes and says so, unless `--require-terms` is given.
  *
+ * The lists are shared with Subspace's Python check, so a term must mean the
+ * same in Python's `re` and in JavaScript. Here a term is a JavaScript
+ * expression with the `i` and `u` flags, and a list is split into lines as
+ * Python's `str.splitlines` splits it. A term that JavaScript cannot compile,
+ * such as one using `\A` or `\Z`, is an error. So is one that could match
+ * less here than in Python: `\w`, `\W`, `\d`, `\D` and `\B` anywhere, and `\b`
+ * in a term with a non-ASCII character. Python counts every Unicode letter and
+ * digit for them, JavaScript only ASCII ones.
+ *
  * A finding names the place and the number of the term, never the text that
  * matched. The first list's terms count from 1 and the extended list's from
  * E1, so a number says which list holds it. `--no-places` prints only how
@@ -37,11 +46,9 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export type Term = { readonly number: string; readonly pattern: RegExp };
+type Term = { readonly number: string; readonly pattern: RegExp };
 
-export type Finding = { readonly term: string; readonly place: string };
-
-type Env = Readonly<Record<string, string | undefined>>;
+type Finding = { readonly term: string; readonly place: string };
 
 type Mode =
   | { readonly kind: "staged" }
@@ -87,15 +94,26 @@ const hunkHeader = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const usage =
   "usage: check-private-terms.ts (--staged | --push | --range BASE HEAD | --text LABEL) [--require-terms] [--no-places]";
 
-export class TermsError extends Error {}
+/** The line breaks of Python's `str.splitlines`; a carriage return and line feed together count as one. */
+const listLineBreaks = [
+  "\n",
+  "\r",
+  "\v",
+  "\f",
+  "\u001C",
+  "\u001D",
+  "\u001E",
+  "\u0085",
+  "\u2028",
+  "\u2029",
+];
 
-export class GitError extends Error {}
+class TermsError extends Error {}
 
-function listText(
-  env: Env,
-  list: (typeof lists)[number],
-  home: string,
-): string {
+class GitError extends Error {}
+
+function listText(list: (typeof lists)[number]): string {
+  const env = process.env;
   const text = env[list.variable];
 
   if (text !== undefined) {
@@ -104,17 +122,38 @@ function listText(
 
   // An empty file variable counts as unset, as an empty list variable does not.
   const named = env[list.fileVariable] ?? "";
-  const file = named === "" ? join(home, list.file) : named;
+  const file = named === "" ? join(homedir(), list.file) : named;
 
   return existsSync(file) && statSync(file).isFile()
     ? readFileSync(file, "utf8")
     : "";
 }
 
+/** A list's lines, split as Python's `str.splitlines` splits them. */
+function listLines(text: string): string[] {
+  let unified = text.replaceAll("\r\n", "\n");
+
+  for (const separator of listLineBreaks) {
+    unified = unified.replaceAll(separator, "\n");
+  }
+
+  return unified.split("\n");
+}
+
+/** Whether a term matches the same text in Python and JavaScript; see the top of this file. */
+function readsAlike(term: string): boolean {
+  const ascii = /^[\0-\u007f]*$/u.test(term);
+
+  return [...term.matchAll(/\\(.)/gsu)].every(
+    ([, escaped = ""]) =>
+      !"wWdDB".includes(escaped) && (ascii || escaped !== "b"),
+  );
+}
+
 export function compileTerms(text: string, prefix = ""): Term[] {
   const terms: Term[] = [];
 
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of listLines(text)) {
     const line = raw.trim();
 
     if (!line || line.startsWith("#")) {
@@ -122,26 +161,33 @@ export function compileTerms(text: string, prefix = ""): Term[] {
     }
 
     const number = `${prefix}${terms.length + 1}`;
+    let pattern: RegExp;
 
     try {
-      terms.push({ number, pattern: new RegExp(line, "i") });
+      pattern = new RegExp(line, "iu");
     } catch {
       // Neither the expression nor the error's text, which can quote it: it is private.
       throw new TermsError(`term ${number} is not a valid regular expression`);
     }
+
+    if (!readsAlike(line)) {
+      throw new TermsError(
+        `term ${number} would match differently in Python and JavaScript`,
+      );
+    }
+
+    terms.push({ number, pattern });
   }
 
   return terms;
 }
 
-export function allTerms(env: Env, home = homedir()): Term[] {
-  return lists.flatMap((list) =>
-    compileTerms(listText(env, list, home), list.prefix),
-  );
+function allTerms(): Term[] {
+  return lists.flatMap((list) => compileTerms(listText(list), list.prefix));
 }
 
 /** Git ends a line with a line feed, or a carriage return and one; other separators stay inside it. */
-export function splitLines(text: string): string[] {
+function splitLines(text: string): string[] {
   return text
     .split("\n")
     .map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
@@ -316,7 +362,8 @@ function revisions(...args: string[]): string[] {
     .filter(Boolean);
 }
 
-function* pushFindings(terms: readonly Term[], env: Env): Generator<Finding> {
+function* pushFindings(terms: readonly Term[]): Generator<Finding> {
+  const env = process.env;
   const before = env["PRE_COMMIT_FROM_REF"];
   const tip = env["PRE_COMMIT_TO_REF"];
   let commits: string[];
@@ -343,19 +390,14 @@ function* pushFindings(terms: readonly Term[], env: Env): Generator<Finding> {
   }
 }
 
-function findings(
-  terms: readonly Term[],
-  mode: Mode,
-  env: Env,
-  input: () => string,
-): Iterable<Finding> {
+function findings(terms: readonly Term[], mode: Mode): Iterable<Finding> {
   switch (mode.kind) {
     case "staged": {
       return stagedFindings(terms);
     }
 
     case "push": {
-      return pushFindings(terms, env);
+      return pushFindings(terms);
     }
 
     case "range": {
@@ -363,7 +405,7 @@ function findings(
     }
 
     case "text": {
-      return textFindings(terms, mode.label, input());
+      return textFindings(terms, mode.label, readFileSync(0, "utf8"));
     }
   }
 }
@@ -421,11 +463,7 @@ function report(found: readonly Finding[], places: boolean): void {
 }
 
 /** Runs the check and returns the exit status: 0 clean, 1 findings, 2 an error. */
-export function run(
-  args: readonly string[],
-  env: Env,
-  input: () => string,
-): number {
+function run(args: readonly string[]): number {
   const options = parseOptions(args);
 
   if (!options) {
@@ -437,7 +475,7 @@ export function run(
   let terms: Term[];
 
   try {
-    terms = allTerms(env);
+    terms = allTerms();
   } catch (error) {
     if (error instanceof TermsError) {
       console.error(`private terms: ${error.message}`);
@@ -463,7 +501,7 @@ export function run(
   const unique = new Map<string, Finding>();
 
   try {
-    for (const finding of findings(terms, options.mode, env, input)) {
+    for (const finding of findings(terms, options.mode)) {
       unique.set(`${finding.term}\0${finding.place}`, finding);
     }
   } catch (error) {
@@ -490,7 +528,5 @@ export function run(
 }
 
 if (import.meta.main) {
-  process.exit(
-    run(process.argv.slice(2), process.env, () => readFileSync(0, "utf8")),
-  );
+  process.exit(run(process.argv.slice(2)));
 }
