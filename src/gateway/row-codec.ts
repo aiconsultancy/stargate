@@ -6,6 +6,7 @@ import {
 import { notificationContextSchema } from "../notifications/preferences/notifications";
 import { inboundReactionSchema } from "../shared/reactions";
 import type { Job } from "./store-types";
+import { projectChatInputSchema } from "./project-chat-input";
 
 export type StoredJob = Omit<
   Job,
@@ -15,6 +16,7 @@ export type StoredJob = Omit<
   | "makers"
   | "notification"
   | "slackReaction"
+  | "projectChat"
 > & {
   deferDelivery: number;
   ircRequestChannel: string | null;
@@ -24,11 +26,13 @@ export type StoredJob = Omit<
   notification_context: string | null;
   notification_held: number;
   slack_reaction: string | null;
+  project_chat_context: string | null;
 };
 
 const decodeReaction = Schema.decodeUnknownSync(inboundReactionSchema);
 const decodeNotification = Schema.decodeUnknownSync(notificationContextSchema);
 const decodeFleet = Schema.decodeUnknownSync(fleetJobSchema);
+const decodeProjectChat = Schema.decodeUnknownSync(projectChatInputSchema);
 
 const decodeMakers = Schema.decodeUnknownSync(
   Schema.mutable(Schema.Array(nativeMakerSchema)),
@@ -43,6 +47,7 @@ export function decodeStoredJob(row: StoredJob): Job {
     notification_context,
     notification_held: _notificationHeld,
     slack_reaction,
+    project_chat_context,
     ...job
   } = row;
 
@@ -52,6 +57,9 @@ export function decodeStoredJob(row: StoredJob): Job {
     ...(ircRequestChannel && { ircRequestChannel }),
     ...(slack_reaction && {
       slackReaction: decodeReaction(JSON.parse(slack_reaction)),
+    }),
+    ...(project_chat_context && {
+      projectChat: decodeProjectChat(JSON.parse(project_chat_context)),
     }),
     ...(notification_context && {
       notification: decodeNotification(JSON.parse(notification_context)),

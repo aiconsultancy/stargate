@@ -2,12 +2,20 @@ import {
   ProjectChatAccess,
   type ProjectChatMessage,
   type ProjectConversation,
+  type ProjectQuestionTarget,
   isExplicitProjectCommand,
   projectQuestionNotSent,
 } from "../../gateway/project-chat";
-import { TeamsProjectFiles } from "./project-files";
+import {
+  type ProjectChatInput,
+  projectChatInstructions,
+} from "../../gateway/project-chat-input";
+import { ProjectFileOutsideLibrary, TeamsProjectFiles } from "./project-files";
 import type { TeamsConfig } from "../../config";
+import { fleetInstructions } from "../../coordination/fleet/fleet-policy";
+import type { GatewayAccessContext } from "../../gateway/ports";
 import type { Store } from "../../gateway/store";
+import type { Job } from "../../gateway/store-types";
 import type { TeamsActivity } from "./activity";
 import {
   type ConnectorClient,
@@ -15,14 +23,51 @@ import {
   isDefiniteRefusal,
 } from "./connector";
 import { RetryTeamsActivity } from "./http";
+import { teamsSenderName } from "./message-input";
 import {
   conversationAccess,
   deniedTeamsUser,
   extractText,
   hasBotMention,
+  listedTeamsUser,
   quotedReplies,
   verifiedTeamsHuman,
 } from "./teams";
+
+type AgentRoute = { files: TeamsProjectFiles | undefined };
+
+function projectChatJobAllowed(
+  config: TeamsConfig,
+  store: Store,
+  botKey: string,
+  user: string,
+  conversation: string,
+  job: GatewayAccessContext | undefined,
+): boolean | undefined {
+  let project = job?.projectChat;
+
+  if (!project && job?.fleet?.kind === "timer") {
+    project = store.jobByEvent(botKey, job.fleet.originEvent)?.projectChat;
+  } else if (!project && job?.fleet?.kind === "result") {
+    project = store.jobByInput(botKey, job.fleet.originInputID)?.projectChat;
+  }
+
+  if (project) {
+    return (
+      project.actorId === user &&
+      !deniedTeamsUser(config, user) &&
+      config.projectChatAccess?.routes.some(
+        (route) =>
+          route.conversation === conversation &&
+          route.handler === "agent" &&
+          route.id === project.routeId &&
+          route.generation === project.generation,
+      ) === true
+    );
+  }
+
+  return undefined;
+}
 
 function teamsChatScope(config: TeamsConfig) {
   return JSON.stringify([
@@ -35,6 +80,7 @@ function teamsChatScope(config: TeamsConfig) {
 export function teamsProjectChat(
   config: TeamsConfig,
   store: Store,
+  botKey: string,
   connector: () => Pick<ConnectorClient, "sendToConversation">,
   log: (message: string) => void,
   generate?: ProjectConversation["generate"],
@@ -44,6 +90,8 @@ export function teamsProjectChat(
   }
 
   const conversations = new Map<string, TeamsProjectFiles | null>();
+  const agents = new Map<string, AgentRoute>();
+  const active = new Set<string>();
 
   for (const route of config.projectChatAccess?.routes ?? []) {
     store.projectChat.conversation(
@@ -52,7 +100,11 @@ export function teamsProjectChat(
       true,
     );
 
-    if (route.conversational) {
+    if (route.handler === "agent") {
+      agents.set(route.conversation, {
+        files: route.teamsFiles && new TeamsProjectFiles(route.teamsFiles),
+      });
+    } else if (route.conversational) {
       if (!generate) {
         throw new Error(
           "Conversational project chat requires a tool-free generation backend",
@@ -69,23 +121,30 @@ export function teamsProjectChat(
   const access =
     config.projectChatAccess && new ProjectChatAccess(config.projectChatAccess);
 
-  return (activity: TeamsActivity, signal: AbortSignal) =>
-    receiveTeamsProjectChat({
-      access,
-      activity,
-      config,
-      connector: connector(),
-      store,
-      signal,
-      log,
-      ...(generate &&
-        conversations.has(activity.conversation.id) && {
-          conversation: {
-            generate,
-            files: conversations.get(activity.conversation.id) ?? undefined,
-          },
-        }),
-    });
+  return {
+    allowed: (user: string, conversation: string, job?: GatewayAccessContext) =>
+      projectChatJobAllowed(config, store, botKey, user, conversation, job),
+    receive: (activity: TeamsActivity, signal: AbortSignal) =>
+      receiveTeamsProjectChat({
+        access,
+        activity,
+        config,
+        connector: connector(),
+        store,
+        botKey,
+        active,
+        signal,
+        log,
+        agent: agents.get(activity.conversation.id),
+        ...(generate &&
+          conversations.has(activity.conversation.id) && {
+            conversation: {
+              generate,
+              files: conversations.get(activity.conversation.id) ?? undefined,
+            },
+          }),
+      }),
+  };
 }
 
 async function receiveTeamsProjectChat(input: {
@@ -94,13 +153,16 @@ async function receiveTeamsProjectChat(input: {
   config: TeamsConfig;
   connector: Pick<ConnectorClient, "sendToConversation">;
   store: Store;
+  botKey: string;
+  active: Set<string>;
   signal: AbortSignal;
   log: (message: string) => void;
+  agent: AgentRoute | undefined;
   conversation?: {
     generate: ProjectConversation["generate"];
     files: TeamsProjectFiles | undefined;
   };
-}) {
+}): Promise<true | ProjectChatInput | undefined> {
   const { access, activity, config, connector, store, signal, log } = input;
 
   const conversationId = activity.conversation.id;
@@ -135,24 +197,20 @@ async function receiveTeamsProjectChat(input: {
     (shared && (!activity.from.id || !hasBotMention(activity))) ||
     deniedTeamsUser(config, actorId) ||
     !conversationAccess(config, conversationId, !shared) ||
-    store.projectChat.finished(scope, eventId)
+    (input.agent
+      ? store.projectChat.replyClaimed(scope, eventId)
+      : store.projectChat.finished(scope, eventId))
   ) {
     return true;
   }
 
-  const quote = quotedReplies(activity.text, activity.entities);
-  const text = extractText({ ...activity, text: quote.body });
   const sourceAt = Date.parse(activity.timestamp ?? "");
 
-  const replyTo = shared
-    ? undefined
-    : (activity.replyToId ?? quote.verifiedReference);
-
-  if ((!shared && !text) || !Number.isSafeInteger(sourceAt)) {
+  if (!Number.isSafeInteger(sourceAt)) {
     return true;
   }
 
-  const request: ProjectChatMessage = {
+  const target: ProjectQuestionTarget = {
     appId,
     tenantId,
     conversationId,
@@ -160,6 +218,104 @@ async function receiveTeamsProjectChat(input: {
     actorId,
     eventId,
     sourceAt,
+  };
+
+  const outgoing = (text: string, replyToId?: string): OutgoingActivity => ({
+    type: "message",
+    text,
+    textFormat: "plain",
+    ...(shared
+      ? {
+          recipient: { id: activity.from.id, role: "user" },
+          entities: [{ type: "activityTreatment", treatment: "targeted" }],
+        }
+      : replyToId && { replyToId }),
+  });
+
+  const sendReply = async (response: string) => {
+    if (!signal.aborted && store.projectChat.claimReply(scope, eventId)) {
+      try {
+        await connector.sendToConversation(
+          activity.serviceUrl,
+          conversationId,
+          outgoing(response, activity.id),
+          { signal, retryServerErrors: false },
+        );
+        store.projectChat.finish(scope, eventId);
+      } catch (error) {
+        if (isDefiniteRefusal(error)) {
+          store.projectChat.releaseReply(scope, eventId);
+          throw new RetryTeamsActivity(
+            "Teams project reply was refused and can be retried",
+          );
+        }
+
+        log("Teams project chat reply delivery was not confirmed");
+      }
+    }
+
+    return true as const;
+  };
+
+  if (input.agent) {
+    if (store.jobByEvent(input.botKey, eventId)) {
+      return true;
+    }
+
+    if (input.active.has(eventId)) {
+      throw new RetryTeamsActivity(
+        "Teams project chat original is still pending",
+      );
+    }
+
+    input.active.add(eventId);
+
+    try {
+      const admission = await access.agentAdmission(
+        target,
+        AbortSignal.any([signal, AbortSignal.timeout(6000)]),
+      );
+
+      if (signal.aborted) {
+        throw new RetryTeamsActivity("Teams project chat intake stopped");
+      }
+
+      if (typeof admission === "string") {
+        return await sendReply(admission);
+      }
+
+      const files = await agentProjectFiles(
+        input.agent.files,
+        activity,
+        actorId,
+        signal,
+      );
+
+      return {
+        ...admission,
+        ...files,
+        actorId,
+        displayName: teamsSenderName(activity),
+        admiral: listedTeamsUser(config, actorId),
+      };
+    } finally {
+      input.active.delete(eventId);
+    }
+  }
+
+  const quote = quotedReplies(activity.text, activity.entities);
+  const text = extractText({ ...activity, text: quote.body });
+
+  if (!shared && !text) {
+    return true;
+  }
+
+  const replyTo = shared
+    ? undefined
+    : (activity.replyToId ?? quote.verifiedReference);
+
+  const request: ProjectChatMessage = {
+    ...target,
     text,
     ...(replyTo && { replyTo }),
   };
@@ -182,18 +338,6 @@ async function receiveTeamsProjectChat(input: {
         files.read(activity, actorId, readSignal),
     }),
   };
-
-  const outgoing = (text: string, replyToId?: string): OutgoingActivity => ({
-    type: "message",
-    text,
-    textFormat: "plain",
-    ...(shared
-      ? {
-          recipient: { id: activity.from.id, role: "user" },
-          entities: [{ type: "activityTreatment", treatment: "targeted" }],
-        }
-      : replyToId && { replyToId }),
-  });
 
   const question = await access.requestedQuestion(
     request,
@@ -246,26 +390,58 @@ async function receiveTeamsProjectChat(input: {
     );
   }
 
-  if (!signal.aborted && store.projectChat.claimReply(scope, eventId)) {
+  return sendReply(response);
+}
+
+async function agentProjectFiles(
+  reader: TeamsProjectFiles | undefined,
+  activity: TeamsActivity,
+  actorId: string,
+  signal: AbortSignal,
+) {
+  const kinds = new Set(
+    (activity.attachments ?? []).map((file) =>
+      file.contentType?.split(";", 1)[0]?.trim().toLowerCase(),
+    ),
+  );
+
+  const uploaded = kinds.has(
+    "application/vnd.microsoft.teams.file.download.info",
+  );
+
+  const referenced = kinds.has("reference");
+
+  if (reader) {
     try {
-      await connector.sendToConversation(
-        activity.serviceUrl,
-        conversationId,
-        outgoing(response, activity.id),
-        { signal, retryServerErrors: false },
+      const documents = await reader.read(
+        activity,
+        actorId,
+        AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       );
-      store.projectChat.finish(scope, eventId);
+
+      return {
+        documents,
+        missingLibraryFile: uploaded || (referenced && documents.length === 0),
+      };
     } catch (error) {
-      if (isDefiniteRefusal(error)) {
-        store.projectChat.releaseReply(scope, eventId);
-        throw new RetryTeamsActivity(
-          "Teams project reply was refused and can be retried",
-        );
+      if (signal.aborted) {
+        throw new RetryTeamsActivity("Teams project chat intake stopped");
       }
 
-      log("Teams project chat reply delivery was not confirmed");
+      if (error instanceof ProjectFileOutsideLibrary) {
+        return { documents: [], missingLibraryFile: true };
+      }
     }
   }
 
-  return true;
+  return { documents: [], missingLibraryFile: uploaded || referenced };
+}
+
+export function teamsProjectInstructions(config: TeamsConfig, job: Job) {
+  return [
+    job.projectChat && projectChatInstructions(job.projectChat),
+    config.fleetPolicy && fleetInstructions(config.fleetPolicy),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }

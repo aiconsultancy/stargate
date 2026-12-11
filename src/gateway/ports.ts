@@ -135,7 +135,7 @@ export interface TransportDelivery {
 
 /** Immutable access context; scheduled/catch-up scopes may have no job. */
 export type GatewayAccessContext = Readonly<
-  Pick<Incoming, "user" | "channel" | "sender" | "fleet"> &
+  Pick<Incoming, "user" | "channel" | "sender" | "fleet" | "projectChat"> &
     Partial<Pick<Incoming, "text" | "eventId">>
 >;
 

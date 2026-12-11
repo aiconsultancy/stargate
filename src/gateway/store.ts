@@ -152,8 +152,8 @@ export class Store {
     return (
       this.db
         .query(`INSERT OR IGNORE INTO jobs
-      (eventId,botKey,conversation,channel,thread,ircRequestChannel,replyParent,user,text,input_files,deferDelivery,sender,gate,textMention,received,retry_at,fleet_context,notification_context,slack_reaction,status,response)
-      VALUES ($eventId,$botKey,$conversation,$channel,$thread,$ircRequestChannel,$replyParent,$user,$text,$files,$deferDelivery,$sender,$gate,$textMention,$received,$retryAt,$fleet,$notification,$slackReaction,$status,$response)`)
+      (eventId,botKey,conversation,channel,thread,ircRequestChannel,replyParent,user,text,input_files,deferDelivery,sender,gate,textMention,received,retry_at,fleet_context,notification_context,slack_reaction,project_chat_context,status,response)
+      VALUES ($eventId,$botKey,$conversation,$channel,$thread,$ircRequestChannel,$replyParent,$user,$text,$files,$deferDelivery,$sender,$gate,$textMention,$received,$retryAt,$fleet,$notification,$slackReaction,$projectChat,$status,$response)`)
         .run({
           $status: fixedReply === undefined ? "queued" : "responding",
           $response:
@@ -181,6 +181,9 @@ export class Store {
             : null,
           $slackReaction: input.slackReaction
             ? JSON.stringify(input.slackReaction)
+            : null,
+          $projectChat: input.projectChat
+            ? JSON.stringify(input.projectChat)
             : null,
           $received: input.received ?? null,
           $retryAt: input.notBefore ?? 0,

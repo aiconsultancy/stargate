@@ -64,6 +64,7 @@ export interface AttachmentTransport
     ids: readonly string[],
     channel: string,
     signal: AbortSignal,
+    allowed?: () => boolean,
   ): Promise<Attachment[]>;
 }
 

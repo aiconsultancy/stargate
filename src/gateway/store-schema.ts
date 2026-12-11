@@ -169,6 +169,7 @@ export function initializeStoreSchema(db: Database) {
   column("jobs", "textMention", "TEXT");
   column("jobs", "notification_context", "TEXT");
   column("jobs", "slack_reaction", "TEXT");
+  column("jobs", "project_chat_context", "TEXT");
   column("jobs", "notification_held", "INTEGER NOT NULL DEFAULT 0");
   column("jobs", "received", "INTEGER");
   column("jobs", "replyParent", "TEXT");

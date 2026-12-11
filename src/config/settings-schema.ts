@@ -954,9 +954,28 @@ export const projectChatAccess = settingsStruct({
         id: settingsUUID,
         generation: settingsUUID,
         conversationKind: Schema.optional(Schema.Literal("groupChat")),
+        handler: Schema.optional(Schema.Literal("agent")),
         conversational: Schema.optional(Schema.Literal(true)),
         teamsFiles: Schema.optional(projectChatTeamsFiles),
-      }),
+      }).check(
+        settingsRefine(
+          (route) => {
+            const conversational = route.conversational === true;
+            const agent = route.handler === "agent";
+
+            return (
+              (!(conversational || agent) ||
+                route.conversationKind === "groupChat") &&
+              !(conversational && agent) &&
+              (route.teamsFiles === undefined || conversational || agent)
+            );
+          },
+          {
+            message:
+              "Choose at most one of conversational or handler on a Teams groupChat route, and set teamsFiles only with one of those options",
+          },
+        ),
+      ),
     ),
   ).check(Schema.isMinLength(1)),
 }).check(
@@ -969,11 +988,6 @@ export const projectChatAccess = settingsStruct({
       return (
         Boolean(value.tokenEnv) !== Boolean(value.managedIdentity) &&
         conversations.size === value.routes.length &&
-        value.routes.every(
-          (route) =>
-            (!route.conversational || route.conversationKind === "groupChat") &&
-            (!route.teamsFiles || route.conversational),
-        ) &&
         Object.keys(value.headersEnv).every(
           (key) => /^[a-z0-9!#$%&'*+.^_`|~-]+$/i.test(key) && /^x-/i.test(key),
         )

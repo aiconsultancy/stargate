@@ -1256,6 +1256,7 @@
         "src/cancellation.ts",
         "src/gateway.ts",
         "src/gateway/project-chat-conversation.ts",
+        "src/gateway/project-chat-input.ts",
         "src/gateway/project-chat.ts",
         "src/gateway/quota-notice.ts",
         "src/gateway/permission-denials.ts",
@@ -1281,6 +1282,7 @@
       ],
       "public": [
         "src/gateway.ts",
+        "src/gateway/project-chat-input.ts",
         "src/gateway/project-chat.ts",
         "src/gateway/job-status.ts",
         "src/gateway/ports.ts",
@@ -2060,6 +2062,7 @@
         "src/transports/teams/inbound-documents.ts",
         "src/transports/teams/inbound-body.ts",
         "src/transports/teams/inbound-images.ts",
+        "src/transports/teams/message-input.ts",
         "src/transports/teams/project-chat.ts",
         "src/transports/teams/project-files.ts",
         "src/teams/log.ts",

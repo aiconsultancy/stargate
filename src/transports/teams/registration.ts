@@ -5,7 +5,8 @@ import {
   designCardInvokeSchema,
 } from "./activity";
 import { TeamsDocuments, isDocumentRef } from "./inbound-documents";
-import { downloadImages, incomingImageRefs } from "./inbound-images";
+import { downloadImages } from "./inbound-images";
+import { prepareTeamsMessage } from "./message-input";
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync } from "node:fs";
@@ -15,15 +16,16 @@ import { Result, Schema } from "effect";
 import type { AgentBackend, PendingPermission } from "../../backends/backend";
 import type { TeamsConfig } from "../../config";
 import type { FleetSource } from "../../coordination/fleet/protocol";
-import {
-  fleetAuthority,
-  fleetInstructions,
-} from "../../coordination/fleet/fleet-policy";
+import { fleetAuthority } from "../../coordination/fleet/fleet-policy";
 import {
   fleetResultSource,
   fleetSourceReference,
 } from "../../coordination/fleet/fleet-source";
-import type { GatewayTransport, TransportDelivery } from "../../gateway/ports";
+import type {
+  GatewayAccessContext,
+  GatewayTransport,
+  TransportDelivery,
+} from "../../gateway/ports";
 import { backendFingerprint } from "../../gateway/routing";
 import type { Store } from "../../gateway/store";
 import { resolveWaiting } from "../../config/waiting-overrides";
@@ -44,7 +46,7 @@ import { RetryTeamsActivity, createTeamsListener } from "./http";
 import { teamsImageTransport } from "./images";
 import { designReviews } from "./design-reviews";
 import { TeamsPresence } from "./presence";
-import { teamsProjectChat } from "./project-chat";
+import { teamsProjectChat, teamsProjectInstructions } from "./project-chat";
 import {
   type ActivityIdentity,
   TEAMS_MESSAGE_BYTE_BUDGET,
@@ -53,10 +55,8 @@ import {
   allowedHuman,
   chunkText,
   conversationAccess,
-  extractText,
   hasHumanAuthority,
   listedTeamsUser,
-  quotedReplies,
 } from "./teams";
 import {
   type SocketIdentity,
@@ -121,13 +121,6 @@ export class TeamsRegistration {
     } = {},
   ) {
     this.participant = io.participant;
-    this.projectChat = teamsProjectChat(
-      config,
-      store,
-      () => this.connector,
-      log,
-      backend.projectChatGenerate?.bind(backend),
-    );
     this.documents = io.documents ?? new TeamsDocuments(config);
     this.key = JSON.stringify([
       "teams",
@@ -136,6 +129,14 @@ export class TeamsRegistration {
       config.tenantId,
       backendFingerprint(config),
     ]);
+    this.projectChat = teamsProjectChat(
+      config,
+      store,
+      this.key,
+      () => this.connector,
+      log,
+      backend.projectChatGenerate?.bind(backend),
+    );
     this.db = new Database(path, { create: true });
     chmodSync(path, 0o600);
 
@@ -186,7 +187,7 @@ export class TeamsRegistration {
           ? "Stargate could not read the Teams attachments. Try attaching them again, or resend the message on its own. Confirm the file types, size limits, and the bot’s file configuration."
           : undefined,
       key: this.key,
-      allowed: (user, channel) => this.allowed(user, channel),
+      allowed: (user, channel, job) => this.allowed(user, channel, job),
       source: (job) => {
         if (job.fleet?.kind === "timer") {
           const original = this.store.jobByEvent(
@@ -237,10 +238,7 @@ export class TeamsRegistration {
         };
       },
       note: () => {},
-      ...(config.fleetPolicy && {
-        instructions: () =>
-          config.fleetPolicy ? fleetInstructions(config.fleetPolicy) : "",
-      }),
+      instructions: (job) => teamsProjectInstructions(config, job),
     };
     this.delivery = {
       ...(presence && {
@@ -253,7 +251,7 @@ export class TeamsRegistration {
 
           const active = () =>
             allowed() &&
-            this.allowed(ref.user, channel) &&
+            this.allowedReply(ref, channel, thread) &&
             this.reference(channel)?.service === ref.service;
 
           // The same settings and captain override as Slack, read once
@@ -286,12 +284,12 @@ export class TeamsRegistration {
         },
       }),
       files: teamsImageTransport(
-        async (channel, _thread, activity, signal, allowed) => {
+        async (channel, thread, activity, signal, allowed) => {
           const reference = this.reference(channel);
 
           if (
             !reference ||
-            !this.allowed(reference.user, channel) ||
+            !this.allowedReply(reference, channel, thread) ||
             (allowed && !allowed())
           ) {
             throw new Error("Teams image delivery access denied");
@@ -307,10 +305,13 @@ export class TeamsRegistration {
             },
           );
         },
-        async (refs, channel, stop) => {
+        async (refs, channel, stop, allowed) => {
           const ref = this.reference(channel);
 
-          if (!ref || !this.allowed(ref.user, channel)) {
+          if (
+            !ref ||
+            !(allowed ? allowed() : this.allowed(ref.user, channel))
+          ) {
             throw new Error("Teams attachments unavailable");
           }
 
@@ -358,7 +359,7 @@ export class TeamsRegistration {
 
           if (
             ref &&
-            this.allowed(ref.user, channel) &&
+            this.allowedReply(ref, channel, thread) &&
             (await presence.final(
               channel,
               thread,
@@ -390,7 +391,11 @@ export class TeamsRegistration {
       )
       .get(conversation);
   }
-  private allowed(user: string, conversation: string) {
+  private allowed(
+    user: string,
+    conversation: string,
+    job?: GatewayAccessContext,
+  ) {
     const reference = this.reference(conversation);
 
     return Boolean(
@@ -400,13 +405,27 @@ export class TeamsRegistration {
         reference.scope,
         reference.personal !== 0,
       ) &&
-      listedTeamsUser(this.config, user),
+      (this.projectChat.allowed(user, conversation, job) ??
+        listedTeamsUser(this.config, user)),
     );
+  }
+  private allowedReply(
+    reference: TeamsConversationReference,
+    conversation: string,
+    thread: string | undefined,
+  ) {
+    const original = thread
+      ? this.store.jobByEvent(this.key, `${conversation}:${thread}`)
+      : null;
+
+    return original?.projectChat
+      ? this.allowed(original.user, conversation, original)
+      : this.allowed(reference.user, conversation);
   }
   private async send(conversation: string, text: string, replyToId?: string) {
     const reference = this.reference(conversation);
 
-    if (!reference || !this.allowed(reference.user, conversation)) {
+    if (!reference || !this.allowedReply(reference, conversation, replyToId)) {
       throw new Error("Teams conversation is unavailable");
     }
 
@@ -583,14 +602,19 @@ export class TeamsRegistration {
 
     const activity = parsed.success;
 
+    const projectChat = await this.projectChat.receive(
+      activity,
+      this.abort.signal,
+    );
+
     if (
-      (await this.projectChat(activity, this.abort.signal)) ||
-      (await this.designAnswer(activity))
+      projectChat === true ||
+      (!projectChat && (await this.designAnswer(activity)))
     ) {
       return true;
     }
 
-    if (!allowedActivity(this.config, activity)) {
+    if (!projectChat && !allowedActivity(this.config, activity)) {
       return acceptRestrictedTeamsRequest({
         activity,
         config: this.config,
@@ -603,39 +627,25 @@ export class TeamsRegistration {
       });
     }
 
-    const user = activity.from.aadObjectId?.toLowerCase() ?? "";
+    const user =
+      projectChat?.actorId ?? activity.from.aadObjectId?.toLowerCase() ?? "";
+
     const conversation = activity.conversation.id;
 
     const personal = activity.conversation.conversationType === "personal";
 
-    const displayName = activity.from.name
-      ?.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")
-      .trim();
-
-    const senderName =
-      displayName && Array.from(displayName).slice(0, 200).join("");
-
-    const quote = quotedReplies(activity.text, activity.entities);
-    const body = extractText({ ...activity, text: quote.body });
-
-    const images =
-      this.config.incomingImages === false
-        ? { refs: [], unavailable: false }
-        : incomingImageRefs(activity.serviceUrl, activity.attachments);
-
-    const prepared = this.documents.prepare(
+    const prepared = prepareTeamsMessage(
+      this.config,
       activity,
-      !body && images.unavailable && images.refs.length === 0
-        ? ["teams:image-unavailable"]
-        : images.refs,
+      this.documents,
+      projectChat,
     );
 
-    const { files } = prepared;
-
-    if (!body && files.length === 0) {
+    if (!prepared) {
       return false;
     }
 
+    const { body, text, files, senderName } = prepared;
     const eventId = `${conversation}:${activity.id}`;
 
     if (this.store.jobByEvent(this.key, eventId)) {
@@ -652,12 +662,16 @@ export class TeamsRegistration {
         activity.recipient.id,
         user,
         Number(personal),
-        activity.channelData?.channel?.id ?? conversation,
+        projectChat
+          ? conversation
+          : (activity.channelData?.channel?.id ?? conversation),
       );
 
-    this.designReviews?.rememberGroup(activity, user);
+    if (!projectChat) {
+      this.designReviews?.rememberGroup(activity, user);
+    }
 
-    if (/^\/?(?:approve|deny)\b/i.test(body)) {
+    if (!projectChat && /^\/?(?:approve|deny)\b/i.test(body)) {
       await this.approve(activity, body);
 
       return true;
@@ -683,12 +697,6 @@ export class TeamsRegistration {
       });
     }
 
-    const request =
-      body ||
-      (prepared.hasDocuments
-        ? "Inspect the attached file."
-        : "Inspect the attached screenshot.");
-
     const incoming = {
       eventId,
       botKey: this.key,
@@ -701,16 +709,8 @@ export class TeamsRegistration {
           : Date.now(),
       }),
       user,
-      text: [
-        senderName &&
-          `Teams sender display name (metadata): ${JSON.stringify(senderName)}`,
-        request,
-        quote.context,
-        images.unavailable &&
-          "Teams attachment status: an image could not be retrieved. Teams can send emoji this way. If the request refers to a missing image, say it was unavailable.",
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
+      text,
+      ...(projectChat && { projectChat }),
       files,
     };
 

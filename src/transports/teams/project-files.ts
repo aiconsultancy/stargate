@@ -16,6 +16,12 @@ const graph = "https://graph.microsoft.com";
 const maxBytes = 4 * 1024 * 1024;
 const maxText = 24_000;
 
+export class ProjectFileOutsideLibrary extends Error {
+  public constructor() {
+    super("File is outside the approved project library");
+  }
+}
+
 const chatMessage = Schema.Struct({
   id: Schema.String,
   chatId: Schema.String,
@@ -176,7 +182,7 @@ export class TeamsProjectFiles {
         attachment.contentUrl && filePath(this.library, attachment.contentUrl);
 
       if (!path) {
-        throw new Error("File is outside the approved project library");
+        throw new ProjectFileOutsideLibrary();
       }
 
       const response = await this.fetcher(

@@ -472,9 +472,9 @@ export function teamsImageTransport(
 ): AttachmentTransport & LinkTransport & { publishOnce: true } {
   return {
     publishOnce: true,
-    async download(ids, channel, signal) {
+    async download(ids, channel, signal, allowed) {
       if (download) {
-        return download(ids, channel, signal);
+        return download(ids, channel, signal, allowed);
       }
 
       signal.throwIfAborted();
