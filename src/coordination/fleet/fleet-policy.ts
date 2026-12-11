@@ -7,6 +7,9 @@ import {
   settingsStruct,
 } from "../../config/settings-schema";
 
+export const issueNoticeGuidance =
+  "When a request or notice changes nothing, leave no issue comment. Reply in the original thread if useful, or stay silent. Comment on the issue only when a person needs to read or act on a question, blocker, decision request or final result. For an assignment blocker, reply in the request thread with `Blocked EX-1: reason` using the actual issue key.";
+
 /** An optional operating policy. Human authority is never an agent rank. */
 export const fleetPolicySchema = settingsStruct({
   role: Schema.Literals(["rear_admiral", "captain", "crew"]),
@@ -105,6 +108,7 @@ export function fleetInstructions(
     "stargate_mail and plain stargate_dm address your local captain and crew.",
     "When crew need the status of another member's task, have them ask their own captain. The captain checks the task with the existing crew tools and relays the relevant status or blocker. Keep detailed session contents private.",
     rolePolicyLine(policy.role),
+    policy.role === "crew" ? "" : issueNoticeGuidance,
     ...(transport === "irc" && policy.role === "captain"
       ? [
           "When the rear admiral addresses you with a Usage guard notice in your own ship channel, act on the named provider only. At warning, stand down extra crew at a safe point and prepare to checkpoint. At cutoff, let active crew finish or save work, test and push what is ready, and preserve the task and claim. Start or resume saved work when the guard reports capacity again, within any remaining limit.",
@@ -213,9 +217,9 @@ export function fleetPermissions(
 function rolePolicyLine(role: string) {
   switch (role) {
     case "captain":
-      return "Tag or dispatch the rear admiral only for a specific action they can take, a decision within their role or cross-ship coordination. State the issue, the ask and why it needs the rear admiral. Put FYIs, routine progress, review results and completion evidence on the issue. Ask the human directly when it is their decision.";
+      return "Tag or dispatch the rear admiral only for a specific action they can take, a decision within their role or cross-ship coordination. State the issue, the ask and why it needs the rear admiral. Ask the human directly when it is their decision.";
     case "rear_admiral":
-      return "A peer FYI or acknowledgement without an action for you needs no reply, tool call or forwarding. For IRC, return [[stargate:silent]]. For an actionable request, reply once with the decision, action or blocker. Use the correlated result for formal assignments and avoid tagged acknowledgements.";
+      return "A peer FYI or acknowledgement without an action for you needs no reply, tool call or forwarding. For IRC, return [[stargate:silent]]. For an actionable request, reply once with the decision, action or blocker. Use the correlated result for formal assignments and avoid tagged acknowledgements. Leave stalled assignments paused while they wait on a person.";
     default:
       return "";
   }

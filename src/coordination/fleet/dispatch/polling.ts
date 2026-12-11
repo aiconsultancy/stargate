@@ -15,6 +15,7 @@ import type {
   WithdrawReason,
 } from "./protocol";
 import type { ReplyDispatch } from "./reply-dispatch";
+import { waitingOnPerson } from "./waiting";
 
 export type { CaptainRef } from "./protocol";
 
@@ -778,6 +779,11 @@ export class DispatchPolling {
 
     const issues = part.items;
     this.noteReadyField(issues);
+
+    if (!first) {
+      await this.pollHeldAssignments(roster, signal);
+    }
+
     let newest = walk.newest;
     let hold = walk.hold;
 
@@ -814,13 +820,7 @@ export class DispatchPolling {
 
       // An acceptance whose assignment answer was lost: the offer flow
       // Confirms it in chat; an assignment notice would repeat it.
-      const offered = ledger.tracked(issue.id);
-
-      if (
-        this.offersEnabled &&
-        offered?.state === "accepting" &&
-        offered.offer?.captain === captain.userId
-      ) {
+      if (this.confirmingOffer(issue.id, captain.userId)) {
         hold = earlierUpdate(hold, issue.updatedAt);
         continue;
       }
@@ -838,46 +838,21 @@ export class DispatchPolling {
         continue;
       }
 
-      const fresh = now - Date.parse(issue.updatedAt) < noticeRetryMs;
-      let sent = false;
-
-      if (captain.reachable) {
-        try {
-          sent = await this.options.messenger.assigned(captain, issue, signal);
-        } catch (error) {
-          signal.throwIfAborted();
-
-          // Never sendable: skip this notice rather than hold the cursor.
-          if (error instanceof UndeliverableIssue) {
-            ledger.recordNotified(
-              issue.id,
-              captain.userId,
-              issue.identifier,
-              now,
-              false,
-            );
-            this.options.log.warn(
-              { issue: issue.id, captain: captain.name },
-              "Agent dispatch skipped an assignment notice whose issue identifier cannot be sent in chat",
-            );
-            continue;
-          }
-        }
-      }
-
-      if (sent) {
-        ledger.recordNotified(
+      if (await waitingOnPerson(this.options.api, issue, signal)) {
+        ledger.holdAssignmentNotice(
           issue.id,
           captain.userId,
           issue.identifier,
           now,
-          true,
         );
-        this.options.log.info(
-          { issue: issue.identifier, captain: captain.name },
-          "Agent dispatch notified a captain of an assignment",
-        );
-      } else if (fresh) {
+        continue;
+      }
+
+      if (await this.sendAssignmentNotice(captain, issue, signal)) {
+        continue;
+      }
+
+      if (now - Date.parse(issue.updatedAt) < noticeRetryMs) {
         hold = earlierUpdate(hold, issue.updatedAt);
       } else {
         ledger.recordNotified(
@@ -926,12 +901,118 @@ export class DispatchPolling {
     }
   }
 
+  private async sendAssignmentNotice(
+    captain: Captain,
+    issue: DispatchIssue,
+    signal: AbortSignal,
+  ) {
+    if (!captain.reachable) {
+      return false;
+    }
+
+    const { ledger, messenger, log } = this.options;
+    let sent: boolean;
+
+    try {
+      sent = await messenger.assigned(captain, issue, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+
+      if (!(error instanceof UndeliverableIssue)) {
+        return false;
+      }
+
+      ledger.recordNotified(
+        issue.id,
+        captain.userId,
+        issue.identifier,
+        this.now(),
+        false,
+      );
+      log.warn(
+        { issue: issue.id, captain: captain.name },
+        "Agent dispatch skipped an assignment notice whose issue identifier cannot be sent in chat",
+      );
+
+      return true;
+    }
+
+    if (sent) {
+      ledger.recordNotified(
+        issue.id,
+        captain.userId,
+        issue.identifier,
+        this.now(),
+        true,
+      );
+      log.info(
+        { issue: issue.identifier, captain: captain.name },
+        "Agent dispatch notified a captain of an assignment",
+      );
+    }
+
+    return sent;
+  }
+
+  private async pollHeldAssignments(roster: Roster, signal: AbortSignal) {
+    const { api, ledger } = this.options;
+
+    for (const { issue, assignee } of ledger.heldAssignmentNotices()) {
+      const current = await api.issue(issue, signal);
+      const captain = roster.captains.get(assignee);
+
+      if (
+        current?.assignee?.kind !== "agent" ||
+        current.assignee.userId !== assignee ||
+        current.archived ||
+        closedStates.has(current.stateType)
+      ) {
+        ledger.clearHeldAssignmentNotice(issue, assignee);
+        continue;
+      }
+
+      if (
+        captain &&
+        !this.confirmingOffer(issue, assignee) &&
+        !(await waitingOnPerson(api, current, signal))
+      ) {
+        await this.sendAssignmentNotice(captain, current, signal);
+      }
+    }
+  }
+
+  private confirmingOffer(issue: string, assignee: string) {
+    const tracked = this.options.ledger.tracked(issue);
+
+    return (
+      this.offersEnabled &&
+      tracked?.state === "accepting" &&
+      tracked.offer?.captain === assignee
+    );
+  }
+
+  public async offerDisqualification(
+    issue: DispatchIssue | undefined,
+    signal: AbortSignal,
+    refreshMembership = false,
+  ): Promise<WithdrawReason | undefined> {
+    const reason = await this.unqualified(issue, signal, refreshMembership);
+
+    if (reason) {
+      return reason;
+    }
+
+    return issue && (await waitingOnPerson(this.options.api, issue, signal))
+      ? "waitingOnPerson"
+      : undefined;
+  }
+
   /**
    * Why an issue no longer qualifies for offers, or undefined. Fleet
    * membership must be known and current (see `fleetProjects`); when it
    * cannot be read this throws, so the caller waits instead of permitting.
    */
-  public async unqualified(
+  private async unqualified(
     issue: DispatchIssue | undefined,
     signal: AbortSignal,
     refreshMembership = false,
@@ -1015,7 +1096,24 @@ export class DispatchPolling {
         readyIDs.add(issue.id);
         const tracked = ledger.tracked(issue.id);
 
-        if (tracked && tracked.state !== "done") {
+        if (
+          tracked &&
+          tracked.state !== "done" &&
+          (await waitingOnPerson(this.options.api, issue, signal))
+        ) {
+          if (tracked.state !== "paused") {
+            await this.finish(
+              tracked,
+              "waitingOnPerson",
+              issue.version,
+              signal,
+            );
+          }
+
+          continue;
+        }
+
+        if (tracked && tracked.state !== "done" && tracked.state !== "paused") {
           if (
             tracked.title !== issue.title ||
             tracked.identifier !== issue.identifier
@@ -1032,7 +1130,7 @@ export class DispatchPolling {
 
         // A project may return to this fleet without changing the issue version.
         if (
-          tracked &&
+          tracked?.state === "done" &&
           tracked.outcome !== "withdrawn:moved" &&
           issue.version <= (tracked.doneVersion ?? -1)
         ) {
@@ -1046,7 +1144,8 @@ export class DispatchPolling {
           title: issue.title,
           state: "waiting",
           round: 0,
-          start: ledger.nextRotation(),
+          start:
+            tracked?.state === "paused" ? tracked.start : ledger.nextRotation(),
           order: [],
           position: 0,
           nextRoundAt: now,
@@ -1062,7 +1161,11 @@ export class DispatchPolling {
         continue;
       }
 
-      if (tracked.state !== "asking" && tracked.state !== "waiting") {
+      if (
+        tracked.state !== "asking" &&
+        tracked.state !== "waiting" &&
+        tracked.state !== "paused"
+      ) {
         continue;
       }
 
@@ -1075,7 +1178,10 @@ export class DispatchPolling {
         continue;
       }
 
-      const reason = await this.unqualified(current, signal);
+      const reason =
+        tracked.state === "paused"
+          ? await this.unqualified(current, signal)
+          : await this.offerDisqualification(current, signal);
 
       if (reason) {
         await this.finish(tracked, reason, current?.version, signal);

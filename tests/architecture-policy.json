@@ -1646,6 +1646,7 @@
         "src/coordination/fleet/dispatch/reply-dispatch.ts",
         "src/dispatch/routes.ts",
         "src/dispatch/start.ts",
+        "src/coordination/fleet/dispatch/waiting.ts",
         "src/fleet-irc.ts",
         "src/fleet-policy.ts",
         "src/fleet-source.ts",

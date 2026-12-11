@@ -19,6 +19,7 @@ import {
   type FetchFailure,
   FLEET,
   fixture,
+  HUMAN,
   MINUTE,
   PROJECT,
   REAR_ADMIRAL,
@@ -43,6 +44,60 @@ function client(
     timeoutMs: 20,
   });
 }
+
+test("Subspace's blocked flag and issue-scoped proposed decision fields identify a human wait", async () => {
+  const f = await fixture();
+  const api = client(f);
+  f.api.add({ id: "EX-1", identifier: "EX-1", blocked: true });
+  expect(await api.issue("EX-1", signal)).toMatchObject({
+    blocked: true,
+    stateType: "unstarted",
+    stateId: "unstarted-state",
+  });
+  f.http.pageSize = 1;
+  f.api.proposedDecisions.set("EX-1", [
+    { status: "accepted", hasChoices: true },
+    { status: "proposed", assignee: { kind: "agent" } },
+    { status: "proposed", assignee: { kind: "human" } },
+  ]);
+  expect(await api.hasHumanDecision("EX-1", signal)).toBe(true);
+
+  const requests = f.http.requests.filter(({ path }) =>
+    path.startsWith("/api/v1/decisions"),
+  );
+
+  expect(
+    requests.map(({ path }) => {
+      const query = new URLSearchParams(path.split("?")[1]);
+
+      return [query.get("issue"), query.get("status"), query.get("cursor")];
+    }),
+  ).toEqual([
+    ["EX-1", "proposed", null],
+    ["EX-1", "proposed", "1"],
+    ["EX-1", "proposed", "2"],
+  ]);
+
+  for (const fields of [
+    { assigneeId: HUMAN },
+    { primaryIssueId: "EX-1" },
+    { requiredApprover: { kind: "human" } },
+    { hasChoices: true },
+  ]) {
+    f.api.proposedDecisions.set("EX-1", [{ ...fields, status: "proposed" }]);
+    expect(await api.hasHumanDecision("EX-1", signal)).toBe(true);
+    f.api.proposedDecisions.set("EX-1", [{ ...fields, status: "rejected" }]);
+    expect(await api.hasHumanDecision("EX-1", signal)).toBe(false);
+  }
+
+  f.api.proposedDecisions.set("EX-1", [{ status: "proposed" }]);
+  expect(await api.hasHumanDecision("EX-1", signal)).toBe(false);
+  f.http.failures.set("proposed-decisions", "5xx");
+  await expect(api.hasHumanDecision("EX-1", signal)).rejects.toMatchObject({
+    status: 503,
+  });
+  f.ledger.close();
+});
 
 test("decision outcome versions and design revisions share the API's integer bounds", () => {
   const outcome = {

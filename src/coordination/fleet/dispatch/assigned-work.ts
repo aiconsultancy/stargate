@@ -8,6 +8,7 @@ import {
 } from "./api";
 import type { AssignmentRequestState, DispatchLedger } from "./ledger";
 import { type CaptainRef, isMarkerIssue } from "./protocol";
+import { waitingOnPerson } from "./waiting";
 
 export interface AssignmentRequests {
   hasCapacity(captain: CaptainRef, signal: AbortSignal): Promise<boolean>;
@@ -15,6 +16,7 @@ export interface AssignmentRequests {
     captain: CaptainRef,
     issue: DispatchIssue,
     signal: AbortSignal,
+    reserve: () => void,
   ): Promise<boolean | "skip" | "unconfirmed">;
 }
 
@@ -23,6 +25,7 @@ export type AssignmentControl = {
   account?: string;
   blocker: string | null;
   cycle?: string;
+  human?: boolean;
 };
 
 export type AssignmentEscalation = {
@@ -44,9 +47,12 @@ const capacityChecksAtOnce = 4;
 const maxAttempts = 3;
 const noPickup = "No pickup after three requests. Blocker unknown.";
 
-function newRequest(issue: string, assignee: string): AssignmentRequestState {
+function newRequest(
+  issue: DispatchIssue,
+  assignee: string,
+): AssignmentRequestState {
   return {
-    issue,
+    issue: issue.id,
     assignee,
     cycle: randomUUID(),
     attempts: 0,
@@ -54,7 +60,14 @@ function newRequest(issue: string, assignee: string): AssignmentRequestState {
     blocker: null,
     commented: 0,
     escalated: 0,
+    issueState: issueState(issue),
+    apiWaiting: null,
+    active: 1,
   };
+}
+
+function issueState(issue: DispatchIssue) {
+  return JSON.stringify([issue.stateType, issue.stateId, issue.archived]);
 }
 
 type AssignmentCaptain = CaptainRef & { available?: boolean };
@@ -71,6 +84,7 @@ export class AssignedWork {
   public constructor(
     private readonly options: {
       api: Pick<DispatchApi, "assignedIssues" | "issue" | "comment"> &
+        Partial<Pick<DispatchApi, "hasHumanDecision">> &
         Partial<Pick<SubspaceApi, "hasComment">>;
       ledger: DispatchLedger;
       requests: AssignmentRequests;
@@ -85,11 +99,16 @@ export class AssignedWork {
   ) {}
 
   public control(input: AssignmentControl) {
+    if (input.blocker === null && !input.human) {
+      return;
+    }
+
     this.options.ledger.queueAssignmentControl({
       ...input,
       account: input.account ?? "",
       cycle: input.cycle ?? null,
       receipt: randomUUID(),
+      human: input.human ? 1 : 0,
     });
   }
 
@@ -101,6 +120,11 @@ export class AssignedWork {
 
     for (const input of ledger.assignmentControls()) {
       signal.throwIfAborted();
+
+      if (input.blocker === null && !input.human) {
+        ledger.consumeAssignmentControl(input, () => {});
+        continue;
+      }
 
       const issue = await api
         .issue(input.issue, signal)
@@ -132,29 +156,41 @@ export class AssignedWork {
           ? captains.get(issue.assignee.userId)
           : undefined;
 
-      ledger.consumeAssignmentControl(input, () => {
-        if (
-          !issue ||
-          !captain ||
-          !waiting(issue) ||
-          (input.account && !sameAccount(input.account, captain.account))
-        ) {
-          return;
-        }
+      if (
+        !issue ||
+        !captain ||
+        !waiting(issue) ||
+        (input.account && !sameAccount(input.account, captain.account))
+      ) {
+        ledger.consumeAssignmentControl(input, () => {});
+        continue;
+      }
 
-        const state = ledger.assignmentRequest(issue.id, captain.userId);
+      const paused = await waitingOnPerson(api, issue, signal);
+
+      ledger.consumeAssignmentControl(input, () => {
+        const state = this.observe(
+          issue,
+          captain,
+          ledger.assignmentRequest(issue.id, captain.userId),
+          paused,
+        );
 
         if (input.blocker === null) {
           if (
             state?.blocker &&
             (input.cycle === null || input.cycle === state.cycle)
           ) {
-            ledger.saveAssignmentRequest(newRequest(issue.id, captain.userId));
+            ledger.saveAssignmentRequest({
+              ...newRequest(issue, captain.userId),
+              apiWaiting: paused ? 1 : 0,
+            });
           }
         } else if (!state?.blocker) {
           ledger.saveAssignmentRequest({
-            ...(state ?? newRequest(issue.id, captain.userId)),
+            ...(state ?? newRequest(issue, captain.userId)),
             blocker: `Captain ${captain.account} reported a blocker or could not take the work.\n\n${input.blocker}`,
+            apiWaiting: paused ? 1 : 0,
           });
         }
       });
@@ -172,7 +208,7 @@ export class AssignedWork {
 
     if (state.commented !== 1) {
       const receipt = `<!-- assignment-escalation:${state.cycle} -->`;
-      const body = `${state.blocker}\n\nAssignment reminders are paused. The rear admiral can review the assignment, help resolve the blocker, or resume reminders.\n\n${receipt}`;
+      const body = `${state.blocker}\n\nAssignment reminders are paused. The rear admiral can help resolve the blocker. Requests resume when the issue changes or a fleet operator resumes them.\n\n${receipt}`;
 
       try {
         const recorded =
@@ -246,13 +282,7 @@ export class AssignedWork {
     captains: readonly AssignmentCaptain[],
     signal: AbortSignal,
   ) {
-    const {
-      api,
-      ledger,
-      reminderMs,
-      captainIntervalMs,
-      now = Date.now,
-    } = this.options;
+    const { api, ledger } = this.options;
 
     const byId = new Map(captains.map((captain) => [captain.userId, captain]));
     const ids = [...byId.keys()].toSorted();
@@ -272,9 +302,7 @@ export class AssignedWork {
     await this.applyControls(byId, signal);
 
     const page = await api
-      .assignedIssues(ids, undefined, this.cursor, signal, {
-        waitingOnly: true,
-      })
+      .assignedIssues(ids, undefined, this.cursor, signal)
       .catch((error: unknown) => {
         if (
           this.cursor &&
@@ -285,9 +313,7 @@ export class AssignedWork {
           this.candidates.clear();
           this.waiting.clear();
 
-          return api.assignedIssues(ids, undefined, undefined, signal, {
-            waitingOnly: true,
-          });
+          return api.assignedIssues(ids, undefined, undefined, signal);
         }
 
         throw error;
@@ -303,40 +329,24 @@ export class AssignedWork {
 
       const captain = user ? byId.get(user) : undefined;
 
-      if (!captain || !waiting(issue)) {
+      if (!captain) {
+        continue;
+      }
+
+      const state = ledger.assignmentRequest(issue.id, captain.userId);
+
+      if (!waiting(issue)) {
+        if (state && state.issueState !== issueState(issue)) {
+          ledger.saveAssignmentRequest(newRequest(issue, captain.userId));
+        }
+
         continue;
       }
 
       this.waiting.set(issue.id, captain.userId);
-      const state = ledger.assignmentRequest(issue.id, captain.userId);
 
-      const last = state
-        ? (state.lastAt ?? undefined)
-        : ledger.lastAssignmentRequest(issue.id, captain.userId);
-
-      const recent = ledger.lastRequestForCaptain(captain.userId);
-      const offer = ledger.tracked(issue.id);
-      const due = last === undefined || now() - last >= reminderMs;
-
-      const needsEscalation =
-        state !== null &&
-        (!state.escalated || state.commented !== 1) &&
-        (state.blocker !== null || (state.attempts >= maxAttempts && due));
-
-      if (
-        !needsEscalation &&
-        (captain.available === false ||
-          !due ||
-          state?.blocker ||
-          (recent !== undefined && now() - recent < captainIntervalMs) ||
-          (this.options.offersEnabled &&
-            offer?.state === "accepting" &&
-            offer.offer?.captain === captain.userId))
-      ) {
-        continue;
-      }
-
-      const priority = last ?? Number.NEGATIVE_INFINITY;
+      const priority =
+        this.lastRequest(issue, captain, state) ?? Number.NEGATIVE_INFINITY;
 
       const queue =
         this.candidates.get(captain.userId) ?? new Map<string, Candidate>();
@@ -351,7 +361,7 @@ export class AssignedWork {
       return;
     }
 
-    ledger.forgetFinishedAssignments(byId, this.waiting);
+    ledger.updateAssignmentPresence(byId, this.waiting);
     this.waiting.clear();
     const candidates = this.candidates;
     this.candidates = new Map();
@@ -373,112 +383,219 @@ export class AssignedWork {
     );
   }
 
-  private async request(
+  private lastRequest(
+    issue: DispatchIssue,
     captain: CaptainRef,
+    state: AssignmentRequestState | null,
+  ) {
+    return state
+      ? (state.lastAt ?? undefined)
+      : this.options.ledger.lastAssignmentRequest(issue.id, captain.userId);
+  }
+
+  private observe(
+    issue: DispatchIssue,
+    captain: CaptainRef,
+    state: AssignmentRequestState | null,
+    apiWaiting: boolean,
+  ) {
+    if (!state && !apiWaiting) {
+      return null;
+    }
+
+    const key = issueState(issue);
+    const paused = apiWaiting ? 1 : 0;
+
+    if (
+      state?.issueState === key &&
+      state.apiWaiting === paused &&
+      state.active
+    ) {
+      return state;
+    }
+
+    const changed =
+      typeof state?.issueState === "string" && state.issueState !== key;
+
+    const waitEnded = state?.apiWaiting === 1 && !apiWaiting;
+
+    const next = {
+      ...(changed || waitEnded || !state
+        ? newRequest(issue, captain.userId)
+        : state),
+      issueState: key,
+      apiWaiting: paused,
+      active: 1,
+    };
+
+    this.options.ledger.saveAssignmentRequest(next);
+
+    return next;
+  }
+
+  private canAsk(captain: AssignmentCaptain, asked: boolean) {
+    const { ledger, captainIntervalMs, now = Date.now } = this.options;
+    const recent = ledger.lastRequestForCaptain(captain.userId);
+
+    return (
+      !asked &&
+      captain.available !== false &&
+      (recent === undefined || now() - recent >= captainIntervalMs)
+    );
+  }
+
+  private async readCandidate(
+    issue: DispatchIssue,
+    captain: CaptainRef,
+    signal: AbortSignal,
+  ) {
+    const { api, ledger } = this.options;
+    const current = await api.issue(issue.id, signal);
+
+    if (
+      !current ||
+      !waiting(current) ||
+      current.assignee?.kind !== "agent" ||
+      current.assignee.userId !== captain.userId
+    ) {
+      return;
+    }
+
+    const paused = await waitingOnPerson(api, current, signal);
+
+    const state = this.observe(
+      current,
+      captain,
+      ledger.assignmentRequest(current.id, captain.userId),
+      paused,
+    );
+
+    return { current, state, paused };
+  }
+
+  private async send(
+    captain: CaptainRef,
+    issue: DispatchIssue,
+    state: AssignmentRequestState | null,
+    signal: AbortSignal,
+  ) {
+    const { ledger, requests, log, now = Date.now } = this.options;
+    const next = state ?? newRequest(issue, captain.userId);
+
+    if (!state && this.lastRequest(issue, captain, state) !== undefined) {
+      next.attempts = 1;
+    }
+
+    let reserved = false;
+
+    const reserve = () => {
+      if (!reserved) {
+        ledger.recordAssignmentAttempt(next, issue.identifier, now());
+        reserved = true;
+      }
+    };
+
+    const sent = await requests.ask(captain, issue, signal, reserve);
+
+    if (sent === true || sent === "unconfirmed") {
+      reserve();
+      log.info(
+        {
+          issue: issue.identifier,
+          captain: captain.userId,
+          confirmed: sent === true,
+        },
+        "Agent dispatch requested assigned work",
+      );
+    }
+
+    return sent !== "skip";
+  }
+
+  private async request(
+    captain: AssignmentCaptain,
     queue: Candidate[],
     signal: AbortSignal,
   ) {
-    const { api, ledger, requests, log, now = Date.now } = this.options;
+    const { ledger, requests, log, reminderMs, now = Date.now } = this.options;
+    let capacity: boolean | undefined;
+    let asked = false;
 
-    try {
+    queue.sort((a, b) => a.priority - b.priority);
+
+    for (const { issue } of queue) {
       signal.throwIfAborted();
-      let capacity: boolean | undefined;
-      let asked = false;
-      queue.sort((a, b) => a.priority - b.priority);
 
-      for (const { issue } of queue) {
-        signal.throwIfAborted();
-        const state = ledger.assignmentRequest(issue.id, captain.userId);
+      try {
+        const prior = ledger.assignmentRequest(issue.id, captain.userId);
+        const offered = ledger.tracked(issue.id);
 
-        if (state?.escalated && state.commented === 1) {
+        const confirmingOffer =
+          this.options.offersEnabled &&
+          offered?.state === "accepting" &&
+          offered.offer?.captain === captain.userId;
+
+        const canAsk =
+          !confirmingOffer && capacity !== false && this.canAsk(captain, asked);
+
+        if (!prior && !canAsk) {
           continue;
         }
 
-        const shouldEscalate =
-          state !== null &&
-          (state.blocker !== null || state.attempts >= maxAttempts);
+        const candidate = await this.readCandidate(issue, captain, signal);
 
-        if (!shouldEscalate) {
-          if (asked) {
-            continue;
-          }
-
-          capacity ??= await requests.hasCapacity(captain, signal);
-
-          if (!capacity) {
-            continue;
-          }
+        if (!candidate) {
+          continue;
         }
 
-        const current = await api
-          .issue(issue.id, signal)
-          .catch((error: unknown) => {
-            signal.throwIfAborted();
-            log.warn(
-              {
-                issue: issue.identifier,
-                status:
-                  error instanceof DispatchApiError ? error.status : undefined,
-              },
-              "Assignment request could not read this issue",
-            );
-
-            return null;
-          });
+        const { current, state, paused } = candidate;
+        const last = this.lastRequest(current, captain, state);
+        const due = last === undefined || now() - last >= reminderMs;
 
         if (
-          !current ||
-          !waiting(current) ||
-          current.assignee?.kind !== "agent" ||
-          current.assignee.userId !== captain.userId
+          state &&
+          (state.blocker !== null ||
+            (!paused && due && state.attempts >= maxAttempts))
         ) {
-          continue;
-        }
-
-        if (state && shouldEscalate) {
-          await this.escalate(state, current, signal);
-          continue;
-        }
-
-        const sent = await requests.ask(captain, current, signal);
-
-        if (sent === "skip") {
-          continue;
-        }
-
-        asked = true;
-
-        if (sent === true || sent === "unconfirmed") {
-          const sentAt = Math.floor(now());
-          const next = state ?? newRequest(current.id, captain.userId);
-
-          if (
-            !state &&
-            ledger.lastAssignmentRequest(current.id, captain.userId) !==
-              undefined
-          ) {
-            next.attempts = 1;
+          if (!state.escalated || state.commented !== 1) {
+            await this.escalate(state, current, signal);
           }
 
-          ledger.recordAssignmentAttempt(next, current.identifier, sentAt);
-
-          if (sent === "unconfirmed") {
-            log.warn(
-              { issue: current.identifier, captain: captain.userId },
-              "Assignment request was sent without an IRC receipt",
-            );
-          } else {
-            log.info(
-              { issue: current.identifier, captain: captain.userId },
-              "Agent dispatch requested assigned work",
-            );
-          }
+          continue;
         }
-      }
-    } catch {
-      if (!signal.aborted) {
+
+        if (paused || !due || !canAsk) {
+          continue;
+        }
+
+        if (capacity === true) {
+          asked = await this.send(captain, current, state, signal);
+          continue;
+        }
+
+        capacity = await requests.hasCapacity(captain, signal);
+
+        // A capacity probe can wait for IRC. Verify the issue again before sending.
+        const latest = capacity
+          ? await this.readCandidate(current, captain, signal)
+          : undefined;
+
+        if (latest && !latest.paused) {
+          asked = await this.send(
+            captain,
+            latest.current,
+            latest.state,
+            signal,
+          );
+        }
+      } catch (error) {
+        signal.throwIfAborted();
         log.warn(
-          { captain: captain.userId },
+          {
+            issue: issue.identifier,
+            status:
+              error instanceof DispatchApiError ? error.status : undefined,
+          },
           "Assigned work request can be retried",
         );
       }

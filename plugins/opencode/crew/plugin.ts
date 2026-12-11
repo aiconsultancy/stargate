@@ -461,6 +461,17 @@ const plugin = Plugin.define({
         ),
       );
       await ctx.session.hook("context", async (event) => {
+        if (
+          captainSessionID &&
+          event.sessionID === captainSessionID &&
+          event.agent === (team.captain.agent ?? team.captain.id)
+        ) {
+          event.system.push({
+            type: "text",
+            text: "If a request or notice changes nothing, reply in its thread if useful or stay silent. Leave issue comments for questions, blockers, decision requests and final results a person needs to read or act on. Report a Stargate assignment blocker in its thread with `Blocked EX-1: reason` using the actual issue key.",
+          });
+        }
+
         for (const selected of projects.contexts.values()) {
           selected.updateNoticeContext(
             event.sessionID,

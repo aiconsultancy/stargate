@@ -20,6 +20,10 @@
 
 ### Changes
 
+- Agent dispatch pauses pick-up requests and offers while an issue waits
+  on a person. Assignment handoffs stay paused across restarts and
+  reassignments. A fleet operator can resume an unchanged assignment.
+
 - The shared officer file tool can read issue attachments through a configured
   tracker reader for Slack, Teams and IRC file replies.
 

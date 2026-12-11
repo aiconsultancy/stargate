@@ -108,6 +108,7 @@ export type StoredIssue = {
   readyForAgents: boolean;
   stateType: string;
   archived: boolean;
+  blocked?: boolean;
   type?: "issue" | "tracker";
 };
 
@@ -119,7 +120,12 @@ export class FakeApi implements DispatchApi {
   calls: string[] = [];
   pendingOutcomes = new Map<string, DecisionOutcome>();
   acknowledgedOutcomes: string[] = [];
+  proposedDecisions = new Map<string, object[]>();
   failOutcomeAcknowledgementFor?: string;
+
+  async hasHumanDecision(issue: string) {
+    return this.proposedDecisions.has(issue);
+  }
 
   async decisionOutcomes(fleetId: string) {
     this.calls.push(`decision outcomes ${fleetId}`);
@@ -280,6 +286,7 @@ export class FakeApi implements DispatchApi {
       readyForAgents: this.legacy ? undefined : issue.readyForAgents,
       stateType: issue.stateType,
       archived: issue.archived,
+      ...(issue.blocked !== undefined && { blocked: issue.blocked }),
     };
   }
 
@@ -314,6 +321,7 @@ export class FakeApi implements DispatchApi {
         : null,
       ...(this.legacy ? {} : { readyForAgents: issue.readyForAgents }),
       archivedAt: issue.archived ? issue.updatedAt : null,
+      blocked: issue.blocked ?? false,
       updatedAt: issue.updatedAt,
       version: issue.version,
     };
@@ -565,6 +573,7 @@ export class FakeChat implements DispatchMessenger {
 }
 
 export type RouteKind =
+  | "proposed-decisions"
   | "me"
   | "fleet"
   | "initiatives"
@@ -717,6 +726,13 @@ export class FakeSubspaceHttp {
       return url.searchParams.has("readyForAgents") ? "ready" : "assigned";
     }
 
+    if (
+      path === "/api/v1/decisions" &&
+      url.searchParams.get("status") === "proposed"
+    ) {
+      return "proposed-decisions";
+    }
+
     if (path === "/api/v1/issues/idempotent" && method === "POST") {
       return "create-idempotent";
     }
@@ -777,6 +793,10 @@ export class FakeSubspaceHttp {
         });
       case "decision-outcomes":
         return page((await api.decisionOutcomes(FLEET)).items);
+      case "proposed-decisions":
+        return page(
+          api.proposedDecisions.get(url.searchParams.get("issue") ?? "") ?? [],
+        );
       case "ack-outcome": {
         const id = url.pathname.split("/").at(-2) ?? "";
         const version = url.searchParams.get("version");

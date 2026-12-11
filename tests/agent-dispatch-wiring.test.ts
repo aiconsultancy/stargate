@@ -1071,6 +1071,7 @@ test("a ship assignment opens one turn and posts a link to Fleet Audit", async (
   expect(await requests.hasCapacity(target, signal)).toBe(true);
   expect(probes).toBe(2);
   expect(store.queueCounts(captain.key).queued).toBe(0);
+  let assignmentReserved = false;
   expect(
     await requests.ask(
       target,
@@ -1087,8 +1088,12 @@ test("a ship assignment opens one turn and posts a link to Fleet Audit", async (
         archived: false,
       },
       signal,
+      () => {
+        assignmentReserved = true;
+      },
     ),
   ).toBe(true);
+  expect(assignmentReserved).toBe(true);
 
   const [notice] = lineOf(fake.received("rear-admiral"), "PRIVMSG");
   expect(notice?.params[0]).toBe(home);
@@ -1141,6 +1146,7 @@ test("a ship assignment opens one turn and posts a link to Fleet Audit", async (
       { identifier: "EX-3", title: "Fixture" },
       home,
       signal,
+      () => {},
     ),
   ).toBe("unconfirmed");
   await until(
@@ -2265,7 +2271,7 @@ test("IRC messenger: without message-tags an assignment notice is held, never se
   expect(sent.map((tags) => tags?.[dispatchTag])).toEqual(["assigned,PRJ-1"]);
 });
 
-test("assigned-work controls are limited to the captain's ship and the admiral can resume in command", async () => {
+test("assignment controls accept blockers in the captain's ship and resumes from a human in command", async () => {
   const fake = new FakeIrcServer({
     accounts: { "rear-admiral": "admiral-pass" },
   }).start();
@@ -2389,10 +2395,22 @@ test("assigned-work controls are limited to the captain's ship and the admiral c
       {},
       () => true,
     );
+    fake.say(captain, home, "Resume EX-1");
+    fake.say(
+      { nick: "unknown-person", account: "unknown-person" },
+      command,
+      "Resume EX-1",
+    );
+    expect(ledger.assignmentRequest("EX-1", CAPTAIN_A)?.cycle).toBe(cycle);
+    fake.say(
+      { nick: "example-human", account: "example-human" },
+      command,
+      "Resume EX-1",
+    );
     await until(
       () => ledger.assignmentRequest("EX-1", CAPTAIN_A)?.blocker === null,
       4000,
-      "the admiral's resume reached the dispatcher",
+      "the fleet operator's resume reached the dispatcher",
     );
     expect(
       admiral.transport.allowed(admiral.account, command, job ?? undefined),

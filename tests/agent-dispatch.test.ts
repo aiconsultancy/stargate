@@ -360,6 +360,83 @@ test("reassignment to a different captain notifies that captain", async () => {
   ]);
 });
 
+test("a legacy notice waits across restart for a human decision even when the issue version stays the same", async () => {
+  const f = await fixture();
+  await f.dispatcher.step(signal);
+  f.clock.advance(MINUTE);
+  f.api.add({ id: "i1", identifier: "EX-1", assigneeId: CAPTAIN_A });
+  f.api.proposedDecisions.set("i1", [{ status: "proposed", hasChoices: true }]);
+  await f.dispatcher.step(signal);
+  expect(f.chat.transcript()).toEqual([]);
+  f.ledger.close();
+  const ledger = new DispatchLedger(f.path);
+  const restarted = f.open(ledger);
+
+  try {
+    f.clock.advance(48 * HOUR);
+    await restarted.step(signal);
+    expect(f.chat.transcript()).toEqual([]);
+    f.api.proposedDecisions.delete("i1");
+    await restarted.step(signal);
+    await restarted.step(signal);
+    expect(f.chat.transcript()).toEqual(["assigned EX-1 -> example-captain-a"]);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("a Ready issue stays paused across restart until its blocking relation closes", async () => {
+  const f = await fixture();
+  f.api.add({
+    id: "i1",
+    identifier: "EX-1",
+    readyForAgents: true,
+    blocked: true,
+  });
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers()).toHaveLength(0);
+  expect(f.ledger.tracked("i1")?.state).toBe("paused");
+  f.ledger.close();
+  const ledger = new DispatchLedger(f.path);
+  const restarted = f.open(ledger);
+
+  try {
+    f.clock.advance(24 * HOUR);
+    await restarted.step(signal);
+    expect(f.chat.offers()).toHaveLength(0);
+    expect(f.api.comments).toEqual([]);
+    const stored = f.api.issues.get("i1");
+
+    if (stored) {
+      stored.blocked = false;
+    }
+
+    await restarted.step(signal);
+    expect(f.chat.offers()).toHaveLength(1);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("an open offer is withdrawn if a human decision becomes pending before acceptance", async () => {
+  const f = await fixture();
+  f.api.add({ id: "i1", identifier: "EX-1", readyForAgents: true });
+  await f.dispatcher.step(signal);
+  f.api.proposedDecisions.set("i1", [
+    { status: "proposed", assigneeId: HUMAN },
+  ]);
+  await answer(f, "accept");
+  expect(f.api.edits).toEqual([]);
+  expect(f.chat.statuses()).toEqual(["withdrawn"]);
+  expect(f.ledger.tracked("i1")?.state).toBe("paused");
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers()).toHaveLength(1);
+  f.api.proposedDecisions.delete("i1");
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers()).toHaveLength(2);
+  f.ledger.close();
+});
+
 test("assignments to the rear admiral, crew or people send nothing", async () => {
   const f = await fixture();
   await f.dispatcher.step(signal);

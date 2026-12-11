@@ -144,6 +144,7 @@ export class AgentDispatcher {
         at = tracked.nextRoundAt ?? this.now();
         break;
       case "done":
+      case "paused":
         at = undefined;
         break;
       default:
@@ -249,10 +250,15 @@ export class AgentDispatcher {
     version: number | undefined,
     signal: AbortSignal,
   ) {
-    const open = tracked.state === "asking" ? tracked.offer : undefined;
+    const open =
+      tracked.state === "asking" ||
+      (tracked.state === "accepting" && reason === "waitingOnPerson")
+        ? tracked.offer
+        : undefined;
+
     this.options.ledger.save({
       ...tracked,
-      state: "done",
+      state: reason === "waitingOnPerson" ? "paused" : "done",
       offer: undefined,
       outcome: `withdrawn:${reason}`,
       ...(version !== undefined && { doneVersion: version }),
@@ -388,7 +394,7 @@ export class AgentDispatcher {
    */
   private async stillReady(tracked: TrackedIssue, signal: AbortSignal) {
     const current = await this.options.api.issue(tracked.issue, signal);
-    const reason = await this.polling.unqualified(current, signal);
+    const reason = await this.polling.offerDisqualification(current, signal);
 
     if (reason || !current) {
       await this.finish(tracked, reason ?? "missing", current?.version, signal);
@@ -467,7 +473,12 @@ export class AgentDispatcher {
     };
 
     this.options.ledger.save(next);
-    await this.askNext(next, 0, signal, current.version);
+    await this.askNext(
+      next,
+      0,
+      signal,
+      fleetTurn ? undefined : current.version,
+    );
   }
 
   /**
@@ -513,6 +524,16 @@ export class AgentDispatcher {
     });
 
     for (const [offset, { captain, index }] of candidates.entries()) {
+      if (offset > 0) {
+        const current = await this.stillReady(tracked, signal);
+
+        if (!current) {
+          return;
+        }
+
+        version = current.version;
+      }
+
       const now = this.now();
 
       const availableMs =
@@ -723,7 +744,12 @@ export class AgentDispatcher {
 
     for (let attempt = 0; attempt < maxEditAttempts; attempt++) {
       const current = await api.issue(state.issue, signal);
-      const reason = await this.polling.unqualified(current, signal, true);
+
+      const reason = await this.polling.offerDisqualification(
+        current,
+        signal,
+        true,
+      );
 
       // After the comment, a cleared flag is most likely our own write whose
       // Answer was lost: finish the give-up and still say so in chat.
@@ -925,7 +951,11 @@ export class AgentDispatcher {
           return;
         }
 
-        const reason = await this.polling.unqualified(current, signal, true);
+        const reason = await this.polling.offerDisqualification(
+          current,
+          signal,
+          true,
+        );
 
         if (reason) {
           await this.finish(

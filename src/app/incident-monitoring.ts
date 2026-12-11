@@ -124,7 +124,7 @@ export function queueAssignmentEscalation(
           : "The dispatcher is still trying to record the reason on the issue.",
         `Read the current issue and its latest comments as evidence. Act only if the issue is still waiting and assigned to user ID ${assignee}.`,
         "Consider helping resolve the blocker, reassigning the issue, keeping it paused, or returning it to Backlog.",
-        `If it is ready for the same captain, put Resume ${identifier} ${cycle} on the first line of your reply. Briefly explain what you decided.`,
+        "If the issue changed, Stargate will check it again. Only a fleet operator can explicitly resume an unchanged assignment. If you have no action to report, stay silent and leave the issue without another comment.",
       ].join("\n"),
     };
 

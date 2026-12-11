@@ -45,6 +45,13 @@ export const dispatchRoutes = {
     return `${prefix}/audit?${query}`;
   },
   decisions: (cursor?: string) => `${prefix}/decisions?${page(cursor)}`,
+  proposedDecisions: (issue: string, cursor?: string) => {
+    const query = new URLSearchParams(page(cursor));
+    query.set("issue", issue);
+    query.set("status", "proposed");
+
+    return `${prefix}/decisions?${query}`;
+  },
   /** Behaviour 1: issues assigned to these agents, changed since a time. */
   assignedIssues: (
     assignees: readonly string[],
