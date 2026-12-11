@@ -29,6 +29,7 @@ import {
   deniedTeamsUser,
   extractText,
   hasBotMention,
+  hasHumanAuthority,
   listedTeamsUser,
   quotedReplies,
   verifiedTeamsHuman,
@@ -296,7 +297,9 @@ async function receiveTeamsProjectChat(input: {
         ...files,
         actorId,
         displayName: teamsSenderName(activity),
-        admiral: listedTeamsUser(config, actorId),
+        admiral:
+          listedTeamsUser(config, actorId) &&
+          hasHumanAuthority(config, actorId),
       };
     } finally {
       input.active.delete(eventId);
@@ -411,7 +414,7 @@ async function agentProjectFiles(
 
   const referenced = kinds.has("reference");
 
-  if (reader) {
+  if (reader && referenced) {
     try {
       const documents = await reader.read(
         activity,
@@ -421,7 +424,7 @@ async function agentProjectFiles(
 
       return {
         documents,
-        missingLibraryFile: uploaded || (referenced && documents.length === 0),
+        missingLibraryFile: uploaded || documents.length === 0,
       };
     } catch (error) {
       if (signal.aborted) {

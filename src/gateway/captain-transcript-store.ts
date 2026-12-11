@@ -133,8 +133,8 @@ export class CaptainTranscriptRecords {
       if (
         this.db
           .query(`INSERT OR IGNORE INTO jobs
-        (eventId,botKey,conversation,channel,thread,replyParent,user,text,status,response,output_files,deferDelivery,sent)
-        SELECT ?,botKey,conversation,channel,thread,replyParent,user,'',
+        (eventId,botKey,conversation,channel,thread,replyParent,user,project_chat_context,text,status,response,output_files,deferDelivery,sent)
+        SELECT ?,botKey,conversation,channel,thread,replyParent,user,project_chat_context,'',
         ${storedReplyStatus},?,?,deferDelivery,
         CASE WHEN deferDelivery=1 THEN ? ELSE 0 END
         FROM jobs WHERE botKey=? AND id=?`)

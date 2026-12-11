@@ -32,11 +32,15 @@ export type StoredJob = Omit<
 const decodeReaction = Schema.decodeUnknownSync(inboundReactionSchema);
 const decodeNotification = Schema.decodeUnknownSync(notificationContextSchema);
 const decodeFleet = Schema.decodeUnknownSync(fleetJobSchema);
-const decodeProjectChat = Schema.decodeUnknownSync(projectChatInputSchema);
+const decodeProjectChatInput = Schema.decodeUnknownSync(projectChatInputSchema);
 
 const decodeMakers = Schema.decodeUnknownSync(
   Schema.mutable(Schema.Array(nativeMakerSchema)),
 );
+
+export function decodeProjectChat(value: string) {
+  return decodeProjectChatInput(JSON.parse(value));
+}
 
 export function decodeStoredJob(row: StoredJob): Job {
   const {
@@ -59,7 +63,7 @@ export function decodeStoredJob(row: StoredJob): Job {
       slackReaction: decodeReaction(JSON.parse(slack_reaction)),
     }),
     ...(project_chat_context && {
-      projectChat: decodeProjectChat(JSON.parse(project_chat_context)),
+      projectChat: decodeProjectChat(project_chat_context),
     }),
     ...(notification_context && {
       notification: decodeNotification(JSON.parse(notification_context)),

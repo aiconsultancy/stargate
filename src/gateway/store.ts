@@ -422,8 +422,8 @@ export class Store {
       for (const reply of input.replies) {
         queued += this.db
           .query(`INSERT OR IGNORE INTO jobs
-          (eventId,botKey,conversation,channel,thread,replyParent,user,text,status,response,output_files,deferDelivery,sent)
-          VALUES (?,?,?,?,?,?,?,'',?,?,?,?,?)`)
+          (eventId,botKey,conversation,channel,thread,replyParent,user,project_chat_context,text,status,response,output_files,deferDelivery,sent)
+          VALUES (?,?,?,?,?,?,?,?,'',?,?,?,?,?)`)
           .run(
             reply.eventId,
             input.botKey,
@@ -432,6 +432,7 @@ export class Store {
             target.thread,
             target.replyParent,
             target.user,
+            target.projectChat ? JSON.stringify(target.projectChat) : null,
             target.deferDelivery ? "done" : "responding",
             JSON.stringify(reply.chunks),
             reply.files?.length ? JSON.stringify(reply.files) : null,
