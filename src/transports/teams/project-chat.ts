@@ -125,10 +125,22 @@ export function teamsProjectChat(
   return {
     allowed: (user: string, conversation: string, job?: GatewayAccessContext) =>
       projectChatJobAllowed(config, store, botKey, user, conversation, job),
-    receive: (activity: TeamsActivity, signal: AbortSignal) =>
-      receiveTeamsProjectChat({
+    receive: async (
+      activity: TeamsActivity,
+      signal: AbortSignal,
+      edited = false,
+    ) => {
+      const id = activity.conversation.id;
+
+      // Edits reach only the agent. Other project chat routes ignore them.
+      if (edited && !agents.has(id) && access?.has(id)) {
+        return true;
+      }
+
+      return receiveTeamsProjectChat({
         access,
         activity,
+        edited,
         config,
         connector: connector(),
         store,
@@ -144,13 +156,15 @@ export function teamsProjectChat(
               files: conversations.get(activity.conversation.id) ?? undefined,
             },
           }),
-      }),
+      });
+    },
   };
 }
 
 async function receiveTeamsProjectChat(input: {
   access: ProjectChatAccess | undefined;
   activity: TeamsActivity;
+  edited: boolean;
   config: TeamsConfig;
   connector: Pick<ConnectorClient, "sendToConversation">;
   store: Store;
@@ -281,12 +295,15 @@ async function receiveTeamsProjectChat(input: {
         throw new RetryTeamsActivity("Teams project chat intake stopped");
       }
 
+      // An edit never receives a refusal or outage reply.
       if (typeof admission === "string") {
-        return await sendReply(admission);
+        return input.edited || (await sendReply(admission));
       }
 
+      // Graph cannot verify an edited message's files, so the agent is told
+      // The file is missing.
       const files = await agentProjectFiles(
-        input.agent.files,
+        input.edited ? undefined : input.agent.files,
         activity,
         actorId,
         signal,

@@ -371,7 +371,9 @@ For example, this fragment adds an agent route to a Teams registration.
 List the same conversation in `access.channels`. Choose either `handler: "agent"`
 or `conversational: true` for each route. Agent routes forward the message as
 an ordinary request, including text that resembles a typed project command.
-An API membership refusal or outage gets a fixed targeted reply.
+An API membership refusal or outage gets a fixed targeted reply to a new
+message. An edit that adds the mention gets no reply in those cases, and its
+library attachments are reported to the agent as missing.
 
 Agent routes support the same `teamsFiles` settings described below. The
 gateway attaches the extracted library text to the request. Direct uploads

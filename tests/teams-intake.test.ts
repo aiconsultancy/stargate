@@ -874,6 +874,152 @@ describe("Teams shared conversations and quoted replies", () => {
     }
   });
 
+  test("a group edit that adds a bot mention is handled once as that message", async () => {
+    const fixture = registrationFixture();
+    const key = fixture.registration.key;
+
+    const original = activity({
+      id: "edited",
+      conversation: {
+        id: "allowed-channel",
+        conversationType: "groupChat",
+        tenantId: TENANT_ID,
+      },
+      text: "Check the permissions",
+    });
+
+    const mention = {
+      type: "mention",
+      text: "<at>Captain</at>",
+      mentioned: original.recipient,
+    };
+
+    const edit = {
+      ...original,
+      type: "messageUpdate",
+      channelData: { tenant: { id: TENANT_ID }, eventType: "editMessage" },
+      text: "<at>Captain</at> Check the permissions",
+      entities: [mention],
+    };
+
+    try {
+      expect(await fixture.registration.accept(original)).toBe(false);
+      expect(await fixture.registration.accept(edit)).toBe(true);
+      expect(
+        await fixture.registration.accept({
+          ...edit,
+          text: "<at>Captain</at> Check the permissions again",
+        }),
+      ).toBe(true);
+      expect(fixture.store.ready(key, Date.now(), 10)).toHaveLength(1);
+      expect(
+        fixture.store.jobByEvent(key, "allowed-channel:edited"),
+      ).toBeTruthy();
+
+      const ignored = [
+        {
+          ...edit,
+          id: "no-mention",
+          text: "Check the permissions",
+          entities: [],
+        },
+        {
+          ...edit,
+          id: "restored",
+          channelData: {
+            tenant: { id: TENANT_ID },
+            eventType: "undeleteMessage",
+          },
+        },
+        {
+          ...edit,
+          id: "personal",
+          conversation: {
+            id: "a:personal-chat-1",
+            conversationType: "personal",
+            tenantId: TENANT_ID,
+          },
+        },
+        {
+          ...edit,
+          id: "untyped",
+          channelData: { tenant: { id: TENANT_ID } },
+        },
+      ];
+
+      // Unmentioned messages would otherwise be admitted here.
+      fixture.config.access.allowUnmentionedConversations = true;
+
+      for (const update of ignored) {
+        expect(await fixture.registration.accept(update)).toBe(false);
+      }
+
+      fixture.config.access.allowUnmentionedConversations = false;
+
+      const mentioned = activity({
+        ...original,
+        id: "mentioned",
+        text: "<at>Captain</at> Check the permissions",
+        entities: [mention],
+      });
+
+      expect(await fixture.registration.accept(mentioned)).toBe(true);
+
+      const handled = fixture.store.jobByEvent(
+        key,
+        "allowed-channel:mentioned",
+      );
+
+      expect(handled).toMatchObject({ text: expect.stringContaining("Check") });
+      expect(
+        await fixture.registration.accept({
+          ...edit,
+          id: "mentioned",
+          text: "<at>Captain</at> Changed request",
+        }),
+      ).toBe(true);
+      expect(
+        fixture.store.jobByEvent(key, "allowed-channel:mentioned"),
+      ).toEqual(handled);
+
+      const outsider = { id: "29:other", aadObjectId: OTHER_HUMAN };
+
+      fixture.config.access.users = [HUMAN];
+      fixture.config.access.replyToDeniedRequests = true;
+      expect(
+        await fixture.registration.accept({
+          ...mentioned,
+          id: "denied",
+          from: outsider,
+        }),
+      ).toBe(true);
+      expect(
+        await fixture.registration.accept({
+          ...edit,
+          id: "denied-edit",
+          from: outsider,
+        }),
+      ).toBe(false);
+      expect(fixture.sent.map((entry) => entry.activity.replyToId)).toEqual([
+        "denied",
+      ]);
+
+      fixture.config.designReviews = {
+        fleetId: crypto.randomUUID(),
+        conversation: "allowed-channel",
+        relaySocket: "/missing-test-design-relay",
+      };
+      expect(
+        await fixture.registration.accept({ ...edit, id: "design-edit" }),
+      ).toBe(false);
+      expect(
+        fixture.store.jobByEvent(key, "allowed-channel:design-edit"),
+      ).toBeFalsy();
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("the installed conversation opt-in is limited to rear admirals and verified mentions", async () => {
     const fixture = registrationFixture({ fleet: true });
     const { config } = fixture;

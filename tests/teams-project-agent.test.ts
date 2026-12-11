@@ -604,6 +604,97 @@ test("agent routes claim gated messages and send one targeted refusal or outage 
   }
 });
 
+test("a member's edit that adds the mention reaches the agent once", async () => {
+  const { fixture, operations, close } = projectFixture();
+
+  try {
+    await fixture.reopen();
+    const mentioned = projectMessage("edited", viewer);
+
+    const original = {
+      ...mentioned,
+      text: "Check the permissions",
+      entities: [],
+    };
+
+    const edit = {
+      ...mentioned,
+      type: "messageUpdate",
+      channelData: { tenant: { id: TENANT_ID }, eventType: "editMessage" },
+    };
+
+    expect(await fixture.registration.accept(original)).toBe(true);
+    expect(operations).toEqual([]);
+    expect(await fixture.registration.accept(edit)).toBe(true);
+    expect(await fixture.registration.accept(edit)).toBe(true);
+    expect(operations).toHaveLength(1);
+    expect(
+      fixture.store.jobByEvent(fixture.registration.key, `${chat}:edited`),
+    ).toMatchObject({ status: "queued", user: viewer });
+    expect(
+      fixture.store.ready(fixture.registration.key, Date.now(), 10),
+    ).toHaveLength(1);
+
+    const refused = projectMessage("refused-edit", nonMember);
+
+    expect(
+      await fixture.registration.accept({
+        ...refused,
+        type: edit.type,
+        channelData: edit.channelData,
+      }),
+    ).toBe(true);
+    expect(operations).toHaveLength(2);
+    expect(fixture.sent).toEqual([]);
+    expect(
+      fixture.store.jobByEvent(
+        fixture.registration.key,
+        `${chat}:refused-edit`,
+      ),
+    ).toBeFalsy();
+  } finally {
+    await close();
+  }
+});
+
+test("shared project chat routes without the agent ignore edits", async () => {
+  const { fixture, operations, close } = projectFixture();
+  const access = fixture.config.projectChatAccess;
+
+  if (!access) {
+    throw new Error("Missing project chat fixture");
+  }
+
+  fixture.config.projectChatAccess = {
+    ...access,
+    routes: [
+      {
+        conversation: route.conversation,
+        id: route.id,
+        generation: route.generation,
+        conversationKind: "groupChat",
+      },
+    ],
+  };
+
+  try {
+    await fixture.reopen();
+    const message = projectMessage("command-edit", viewer, "status");
+
+    expect(
+      await fixture.registration.accept({
+        ...message,
+        type: "messageUpdate",
+        channelData: { tenant: { id: TENANT_ID }, eventType: "editMessage" },
+      }),
+    ).toBe(true);
+    expect(operations).toEqual([]);
+    expect(fixture.sent).toEqual([]);
+  } finally {
+    await close();
+  }
+});
+
 test("queues a text-only project agent turn without reading library files", async () => {
   const { fixture, close } = projectFixture(true);
   const read = spyOn(TeamsProjectFiles.prototype, "read");
@@ -622,6 +713,39 @@ test("queues a text-only project agent turn without reading library files", asyn
       projectChat: { missingLibraryFile: false },
     });
     expect(read).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+    await close();
+  }
+});
+
+test("an edited project message reports its library files as missing without reading Graph", async () => {
+  const { fixture, close } = projectFixture(true);
+  const read = spyOn(TeamsProjectFiles.prototype, "read");
+
+  try {
+    await fixture.reopen();
+
+    const message = {
+      ...projectMessage("edited-file", viewer),
+      type: "messageUpdate",
+      channelData: { tenant: { id: TENANT_ID }, eventType: "editMessage" },
+      attachments: [
+        {
+          contentType: "text/html",
+          content: '<p>See this</p><attachment id="file-1"></attachment>',
+        },
+      ],
+    };
+
+    expect(await fixture.registration.accept(message)).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+    expect(
+      fixture.store.jobByEvent(fixture.registration.key, `${chat}:edited-file`),
+    ).toMatchObject({
+      status: "queued",
+      projectChat: { documents: [], missingLibraryFile: true },
+    });
   } finally {
     read.mockRestore();
     await close();
