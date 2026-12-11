@@ -11,6 +11,7 @@ import type {
   DispatchLedger,
   QueuedAssignmentControl,
 } from "./ledger";
+import { cursorOverlapMs } from "./polling";
 import { type CaptainRef, isMarkerIssue } from "./protocol";
 import { WaitRechecks, waitingOnPerson } from "./waiting";
 
@@ -401,7 +402,15 @@ export class AssignedWork {
   ): Promise<boolean> {
     const { api, ledger, now = Date.now } = this.options;
     this.scanStarted ??= new Date(now()).toISOString();
-    const since = this.openDone ? ledger.assignedScanStarted : undefined;
+    const started = this.openDone ? ledger.assignedScanStarted : undefined;
+
+    // Overlap the previous scan's start, as the notice cursor does, so a
+    // Clock ahead of the API cannot skip an issue closed just after it.
+    const since =
+      started === undefined
+        ? undefined
+        : new Date(Date.parse(started) - cursorOverlapMs).toISOString();
+
     const filter = this.openDone ? "closed" : "open";
 
     try {

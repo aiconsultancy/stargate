@@ -437,6 +437,20 @@ test("an open offer is withdrawn if a human decision becomes pending before acce
   f.ledger.close();
 });
 
+test("a failed decision read holds one Ready issue while other Ready issues proceed", async () => {
+  const f = await fixture();
+  f.api.add({ id: "i1", identifier: "EX-1", readyForAgents: true });
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers().map((offer) => offer.issue)).toEqual(["EX-1"]);
+  f.api.decisionFailures.add("i1");
+  f.api.add({ id: "i2", identifier: "EX-2", readyForAgents: true });
+  f.clock.advance(MINUTE);
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers().map((offer) => offer.issue)).toEqual(["EX-1", "EX-2"]);
+  expect(f.ledger.tracked("i1")?.state).not.toBe("paused");
+  f.ledger.close();
+});
+
 test("assignments to the rear admiral, crew or people send nothing", async () => {
   const f = await fixture();
   await f.dispatcher.step(signal);

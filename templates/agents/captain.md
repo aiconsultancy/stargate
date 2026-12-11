@@ -84,9 +84,9 @@ Slack notification muting:
 
 When a request or notice changes nothing, leave no issue comment. Reply in the
 original thread if useful, or stay silent. Comment only when a person needs
-to read or act on a question, blocker, decision request or final result. For
-a Stargate assignment blocker, reply in its thread with `Blocked EX-1: reason`
-using the actual issue key.
+to read or act on a question, blocker, decision request or final result. When
+a Stargate assignment request offers `Blocked`, report a blocker in that
+request's thread with `Blocked EX-1: reason` using the actual issue key.
 
 Project source: {{projectDirectory}}
 Captain workspace: {{directory}}

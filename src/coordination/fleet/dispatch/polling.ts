@@ -147,7 +147,7 @@ type Membership = {
 const closedStates = new Set(closedAssignmentStates);
 
 /** Re-read assignments a little before the cursor: dedupe makes it safe. */
-const cursorOverlapMs = 5 * 60_000;
+export const cursorOverlapMs = 5 * 60_000;
 
 /** A behaviour 1 notice for an unreachable captain is retried this long. */
 const noticeRetryMs = 24 * 3_600_000;
@@ -1031,6 +1031,29 @@ export class DispatchPolling {
     return;
   }
 
+  /**
+   * Whether a tracked Ready issue waits on a person. A failed read holds only
+   * this issue for this poll, so other Ready issues still proceed.
+   */
+  private async readyWait(
+    issue: DispatchIssue,
+    signal: AbortSignal,
+  ): Promise<"waiting" | "clear" | "unknown"> {
+    try {
+      return (await waitingOnPerson(this.options.api, issue, signal))
+        ? "waiting"
+        : "clear";
+    } catch (error) {
+      signal.throwIfAborted();
+      this.options.log.warn(
+        { issue: issue.id, err: error },
+        "Agent dispatch could not read whether a Ready issue waits on a person; it retries on the next poll",
+      );
+
+      return "unknown";
+    }
+  }
+
   private async pollReady(signal: AbortSignal) {
     const roster = this.roster;
 
@@ -1081,11 +1104,16 @@ export class DispatchPolling {
         readyIDs.add(issue.id);
         const tracked = ledger.tracked(issue.id);
 
-        if (
-          tracked &&
-          tracked.state !== "done" &&
-          (await waitingOnPerson(this.options.api, issue, signal))
-        ) {
+        const wait =
+          tracked && tracked.state !== "done"
+            ? await this.readyWait(issue, signal)
+            : "clear";
+
+        if (wait === "unknown") {
+          continue;
+        }
+
+        if (tracked && wait === "waiting") {
           if (tracked.state !== "paused") {
             await this.finish(
               tracked,
