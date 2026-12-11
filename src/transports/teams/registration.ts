@@ -1,7 +1,7 @@
 import { cardMessage, designCardFeedback } from "./design-approval-card";
 import {
   type TeamsActivity,
-  activitySchema,
+  decodeTeamsMessage,
   designCardInvokeSchema,
 } from "./activity";
 import { TeamsDocuments, isDocumentRef } from "./inbound-documents";
@@ -57,6 +57,7 @@ import {
   conversationAccess,
   hasHumanAuthority,
   listedTeamsUser,
+  teamsIntake,
 } from "./teams";
 import {
   type SocketIdentity,
@@ -595,37 +596,41 @@ export class TeamsRegistration {
   }
 
   public async accept(raw: unknown): Promise<boolean> {
-    const parsed = Schema.decodeUnknownResult(activitySchema)(raw);
+    const intake = teamsIntake(decodeTeamsMessage(raw), this.config);
 
-    if (Result.isFailure(parsed)) {
+    if (!intake) {
       return false;
     }
 
-    const activity = parsed.success;
+    const { activity, edited } = intake;
 
     const projectChat = await this.projectChat.receive(
       activity,
       this.abort.signal,
+      edited,
     );
 
     if (
       projectChat === true ||
-      (!projectChat && (await this.designAnswer(activity)))
+      (!projectChat && !edited && (await this.designAnswer(activity)))
     ) {
       return true;
     }
 
     if (!projectChat && !allowedActivity(this.config, activity)) {
-      return acceptRestrictedTeamsRequest({
-        activity,
-        config: this.config,
-        store: this.store,
-        key: this.key,
-        participant: this.participant,
-        connector: this.connector,
-        signal: this.abort.signal,
-        log: this.log,
-      });
+      return (
+        !edited &&
+        acceptRestrictedTeamsRequest({
+          activity,
+          config: this.config,
+          store: this.store,
+          key: this.key,
+          participant: this.participant,
+          connector: this.connector,
+          signal: this.abort.signal,
+          log: this.log,
+        })
+      );
     }
 
     const user =

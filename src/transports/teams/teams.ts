@@ -5,7 +5,7 @@ import type { Store } from "../../gateway/store";
 import { chatPermissionDenied } from "../../shared/registration";
 import { Result, Schema } from "effect";
 
-import type { TeamsActivity } from "./activity";
+import type { TeamsActivity, decodeTeamsMessage } from "./activity";
 import type { ConnectorClient } from "./connector";
 
 type MessageEntity = NonNullable<TeamsActivity["entities"]>[number];
@@ -77,6 +77,47 @@ export function hasBotMention(activity: TeamsActivity): boolean {
         entity.type === "mention" && entity.mentioned?.id.toLowerCase() === bot,
     ) ?? false
   );
+}
+
+/**
+ * Returns the Teams message to handle, and whether it arrived as an edit.
+ * Teams sends an edit as `messageUpdate` for the edited message's ID. In a
+ * group chat or channel, an edit that mentions this bot is handled as that
+ * message, so a mention added by editing still reaches the bot. Work is
+ * deduplicated by conversation and message ID, so an edit to a message already
+ * queued starts nothing. An edit can only start work: it never answers a design
+ * review or gets a refusal, whose receipts expire. Other edits are ignored.
+ */
+export function teamsIntake(
+  parsed: ReturnType<typeof decodeTeamsMessage>,
+  config: Pick<TeamsConfig, "designReviews">,
+): { activity: TeamsActivity; edited: boolean } | undefined {
+  if (Result.isFailure(parsed)) {
+    return undefined;
+  }
+
+  const input = parsed.success;
+
+  if (input.type === "message") {
+    return { activity: input, edited: false };
+  }
+
+  if (
+    input.conversation.conversationType === "personal" ||
+    input.conversation.id === config.designReviews?.conversation
+  ) {
+    return undefined;
+  }
+
+  const { tenant, channel } = input.channelData;
+
+  const activity: TeamsActivity = {
+    ...input,
+    type: "message",
+    channelData: { ...(tenant && { tenant }), ...(channel && { channel }) },
+  };
+
+  return hasBotMention(activity) ? { activity, edited: true } : undefined;
 }
 
 export function mentionsAnyBot(activity: TeamsActivity): boolean {

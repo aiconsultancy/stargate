@@ -55,6 +55,18 @@ and include a Teams @mention of this bot in the current message. By default,
 text-only mentions and mentions of another bot do not select this registration.
 On a dedicated conversation, set `access.allowUnmentionedConversations: true`
 to accept messages without a bot mention from the explicitly listed conversations.
+In a channel or group chat, an edit that contains a mention of this bot can
+start work for this registration's own agent, so a mention added by editing
+still reaches it. Teams sends the edit with the edited message's ID, and
+Stargate starts nothing for a message this registration and backend already
+queued as work. If a later edit reaches a different registration or backend
+and still passes admission, it can start one more turn for the sender's own
+message. An edit never answers a design review, never reaches a conversational
+project chat or a participant registration, and gets no permission denial or
+project chat refusal or outage reply at intake; send a new message for those.
+Once an edit has started work, the usual replies about that work still apply.
+Edits in personal chats, in the design review chat, and without a mention of
+this bot are ignored.
 For channel messages, the channel ID in `channelData.channel.id` is the access
 scope even when the activity's conversation ID is different. Denied users and
 channels override the allow lists. A `*` entry in `access.deniedChannels`

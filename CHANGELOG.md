@@ -23,6 +23,13 @@
 
 ### Changes
 
+- In a Teams channel or group chat, including a shared project chat with the
+  agent handler, an edit that contains a mention of the bot can start work for
+  that registration's agent. Editing a message the same registration and
+  backend already queued starts nothing. Edits are ignored in the design review
+  chat, are not forwarded to participant registrations, and get no permission
+  denial or project chat refusal or outage reply at intake.
+
 - Agent dispatch pauses pick-up requests and offers while an issue waits
   on a person. Assignment handoffs stay paused across restarts and
   reassignments. A fleet operator can resume an unchanged assignment.

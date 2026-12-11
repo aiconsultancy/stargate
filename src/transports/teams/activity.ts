@@ -19,6 +19,11 @@ const timestamp = Schema.String.check(
   ),
 ).annotate({ format: "date-time" });
 
+const channelDataFields = {
+  tenant: Schema.optional(Schema.Struct({ id: settingsUUID })),
+  channel: Schema.optional(Schema.Struct({ id: Schema.String })),
+};
+
 const activityIdentity = {
   id: Schema.String.check(
     Schema.isMinCodePoints(1),
@@ -39,12 +44,7 @@ const activityIdentity = {
     conversationType: Schema.Literals(["personal", "channel", "groupChat"]),
     tenantId: Schema.optional(settingsUUID),
   }),
-  channelData: Schema.optional(
-    Schema.Struct({
-      tenant: Schema.optional(Schema.Struct({ id: settingsUUID })),
-      channel: Schema.optional(Schema.Struct({ id: Schema.String })),
-    }),
-  ),
+  channelData: Schema.optional(Schema.Struct(channelDataFields)),
   timestamp: Schema.optional(timestamp),
 };
 
@@ -79,6 +79,20 @@ export const activitySchema = Schema.Struct({
 });
 
 export type TeamsActivity = typeof activitySchema.Type;
+
+/** Teams sends a person's edit to an earlier message as `messageUpdate`. */
+export const editActivitySchema = Schema.Struct({
+  ...activitySchema.fields,
+  type: Schema.Literal("messageUpdate"),
+  channelData: Schema.Struct({
+    ...channelDataFields,
+    eventType: Schema.Literal("editMessage"),
+  }),
+});
+
+export const decodeTeamsMessage = Schema.decodeUnknownResult(
+  Schema.Union([activitySchema, editActivitySchema]),
+);
 
 const revisionNotes = Schema.String.check(Schema.isMaxCodePoints(2000));
 
