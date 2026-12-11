@@ -59,8 +59,8 @@ test("guard persists per-captain crossings, freezes stale cutoffs, and re-arms a
   const sent: string[] = [];
 
   const targets = [
-    { account: "orion", channel: "#orion" },
-    { account: "vega", channel: "#vega" },
+    { account: "cetus", channel: "#cetus" },
+    { account: "rhea", channel: "#rhea" },
     { account: "draco", channel: "#draco" },
   ];
 
@@ -82,7 +82,7 @@ test("guard persists per-captain crossings, freezes stale cutoffs, and re-arms a
       },
       targets,
       async ({ channel }, message) => {
-        if (channel === "#vega" && !ready) {
+        if (channel === "#rhea" && !ready) {
           throw new Error("Offline");
         }
 
@@ -114,7 +114,7 @@ test("guard persists per-captain crossings, freezes stale cutoffs, and re-arms a
     ];
     await create().tick(signal);
     expect(sent).toHaveLength(2);
-    expect(sent[0]).toContain("#orion Usage guard: Claude 20% remaining");
+    expect(sent[0]).toContain("#cetus Usage guard: Claude 20% remaining");
     expect(sent[0]).toContain("Stand down extra crew");
     expect(log).toContain(
       "Usage guard delivery uncertain; attempt will not be repeated",
@@ -126,7 +126,7 @@ test("guard persists per-captain crossings, freezes stale cutoffs, and re-arms a
     ready = true;
     await create().tick(signal);
     expect(sent).toHaveLength(3);
-    expect(sent[2]).toContain("#vega Usage guard:");
+    expect(sent[2]).toContain("#rhea Usage guard:");
 
     now += 60_000;
     snapshot = [
@@ -219,9 +219,9 @@ test("guard sends one named PRIVMSG per captain from the rear admiral's IRC conn
     dataDirectory: directory,
     usageGuard: { ...settings, stateFile: file },
     irc: [
-      registration("atlas", "rear_admiral", ["#starbase", "#orion", "#vega"]),
-      registration("orion", "captain", ["#orion", "#starbase"]),
-      registration("vega", "captain", ["#vega", "#starbase"]),
+      registration("atlas", "rear_admiral", ["#starbase", "#cetus", "#rhea"]),
+      registration("cetus", "captain", ["#cetus", "#starbase"]),
+      registration("rhea", "captain", ["#rhea", "#starbase"]),
       registration("draco", "captain", ["#draco", "#starbase"]),
     ],
   });
@@ -261,7 +261,7 @@ test("guard sends one named PRIVMSG per captain from the rear admiral's IRC conn
         privmsg: async (channel, text, _tags, allowed) => {
           expect(allowed?.()).toBe(true);
 
-          if (channel === "#vega" && !expired) {
+          if (channel === "#rhea" && !expired) {
             expired = true;
             throw new IrcSendExpired();
           }
@@ -280,8 +280,8 @@ test("guard sends one named PRIVMSG per captain from the rear admiral's IRC conn
         text.split(" ", 6).join(" "),
       ]),
     ).toEqual([
-      ["#orion", "@orion-online Usage guard: Codex 10% remaining"],
-      ["#vega", "@vega-online Usage guard: Codex 10% remaining"],
+      ["#cetus", "@cetus-online Usage guard: Codex 10% remaining"],
+      ["#rhea", "@rhea-online Usage guard: Codex 10% remaining"],
     ]);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -296,7 +296,7 @@ test("enabled guard requires a rear admiral and correctly ordered thresholds", (
   expect(() =>
     parse({
       dataDirectory,
-      irc: [registration("orion", "captain", ["#orion"])],
+      irc: [registration("cetus", "captain", ["#cetus"])],
       usageGuard: guard,
     }),
   ).toThrow("rear admiral");

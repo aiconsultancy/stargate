@@ -30,7 +30,7 @@ test("an officer can publish, replace and withdraw only its own static mockup", 
 
   await mkdir(demo, { recursive: true });
 
-  for (const captain of ["atlas", "vega"]) {
+  for (const captain of ["atlas", "rhea"]) {
     await mkdir(join(sockets, captain), { recursive: true });
   }
 
@@ -43,7 +43,7 @@ test("an officer can publish, replace and withdraw only its own static mockup", 
       sockets,
       baseUrl,
       "atlas",
-      "vega",
+      "rhea",
     ],
     {
       stdout: "ignore",
@@ -152,7 +152,7 @@ test("an officer can publish, replace and withdraw only its own static mockup", 
       await readFile(join(live, "atlas", "demo", "index.html"), "utf8"),
     ).toContain("Revised");
 
-    const other = await call("vega", { action: "unpublish", name: "demo" });
+    const other = await call("rhea", { action: "unpublish", name: "demo" });
     expect(other.status).toBe(200);
     expect(
       await readFile(join(live, "atlas", "demo", "index.html"), "utf8"),
