@@ -1,9 +1,11 @@
 import {
   ProjectChatAccess,
   type ProjectChatMessage,
+  type ProjectConversation,
   isExplicitProjectCommand,
   projectQuestionNotSent,
 } from "../../gateway/project-chat";
+import { TeamsProjectFiles } from "./project-files";
 import type { TeamsConfig } from "../../config";
 import type { Store } from "../../gateway/store";
 import type { TeamsActivity } from "./activity";
@@ -35,10 +37,13 @@ export function teamsProjectChat(
   store: Store,
   connector: () => Pick<ConnectorClient, "sendToConversation">,
   log: (message: string) => void,
+  generate?: ProjectConversation["generate"],
 ) {
   if (config.projectChatAccess) {
     store.projectChat.namespaceReserved(teamsChatScope(config), true);
   }
+
+  const conversations = new Map<string, TeamsProjectFiles | null>();
 
   for (const route of config.projectChatAccess?.routes ?? []) {
     store.projectChat.conversation(
@@ -46,6 +51,19 @@ export function teamsProjectChat(
       route.conversation,
       true,
     );
+
+    if (route.conversational) {
+      if (!generate) {
+        throw new Error(
+          "Conversational project chat requires a tool-free generation backend",
+        );
+      }
+
+      conversations.set(
+        route.conversation,
+        route.teamsFiles ? new TeamsProjectFiles(route.teamsFiles) : null,
+      );
+    }
   }
 
   const access =
@@ -60,6 +78,13 @@ export function teamsProjectChat(
       store,
       signal,
       log,
+      ...(generate &&
+        conversations.has(activity.conversation.id) && {
+          conversation: {
+            generate,
+            files: conversations.get(activity.conversation.id) ?? undefined,
+          },
+        }),
     });
 }
 
@@ -71,6 +96,10 @@ async function receiveTeamsProjectChat(input: {
   store: Store;
   signal: AbortSignal;
   log: (message: string) => void;
+  conversation?: {
+    generate: ProjectConversation["generate"];
+    files: TeamsProjectFiles | undefined;
+  };
 }) {
   const { access, activity, config, connector, store, signal, log } = input;
 
@@ -139,7 +168,20 @@ async function receiveTeamsProjectChat(input: {
     return true;
   }
 
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
+  const deadline = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(input.conversation ? 45_000 : 6000),
+  ]);
+
+  const files = input.conversation?.files;
+
+  const conversation = input.conversation && {
+    generate: input.conversation.generate,
+    ...(files && {
+      files: (readSignal: AbortSignal) =>
+        files.read(activity, actorId, readSignal),
+    }),
+  };
 
   const outgoing = (text: string, replyToId?: string): OutgoingActivity => ({
     type: "message",
@@ -195,6 +237,7 @@ async function receiveTeamsProjectChat(input: {
       request,
       deadline,
       store.projectChat.recovery(scope, eventId),
+      conversation,
     ));
 
   if (response === undefined) {

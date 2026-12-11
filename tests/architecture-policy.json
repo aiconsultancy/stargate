@@ -1255,6 +1255,7 @@
       "files": [
         "src/cancellation.ts",
         "src/gateway.ts",
+        "src/gateway/project-chat-conversation.ts",
         "src/gateway/project-chat.ts",
         "src/gateway/quota-notice.ts",
         "src/gateway/permission-denials.ts",
@@ -2060,6 +2061,7 @@
         "src/transports/teams/inbound-body.ts",
         "src/transports/teams/inbound-images.ts",
         "src/transports/teams/project-chat.ts",
+        "src/transports/teams/project-files.ts",
         "src/teams/log.ts",
         "src/teams/presence.ts",
         "src/teams/registration.ts",

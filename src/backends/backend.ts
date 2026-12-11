@@ -126,6 +126,9 @@ export type Transcript = {
 
 /** Adapters own their sessions; the gateway owns Slack and durable routing. */
 export interface AgentBackend {
+  /** Generate isolated text without taking an officer turn or exposing its tools. */
+  projectChatGenerate?(prompt: string, signal: AbortSignal): Promise<string>;
+
   /** Optional text-only delivery into this exact running native input. */
   steer?(input: SteerInput, signal: AbortSignal): Promise<SteerResult>;
   /** Read-only reconciliation, never resubmission after an ambiguous write. */

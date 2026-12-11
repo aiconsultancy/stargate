@@ -891,6 +891,29 @@ export const subspaceAgentsSchema = settingsStruct({
 
 export type SubspaceAgentsConfig = typeof subspaceAgentsSchema.Type;
 
+const projectChatTeamsFiles = settingsStruct({
+  graphClientId: settingsUUID,
+  driveId: Schema.String.check(settingsPattern(/^[a-zA-Z0-9!_-]{1,256}$/)),
+  libraryUrl: Schema.String.check(
+    settingsRefine(
+      (value) => {
+        const url = URL.parse(value);
+
+        return (
+          url?.protocol === "https:" &&
+          !url.port &&
+          !url.username &&
+          !url.password &&
+          !url.search &&
+          !url.hash &&
+          url.pathname !== "/"
+        );
+      },
+      { message: "Specify the HTTPS URL of the approved file library" },
+    ),
+  ),
+});
+
 export const projectChatAccess = settingsStruct({
   baseUrl: Schema.String.check(
     settingsRefine(
@@ -931,6 +954,8 @@ export const projectChatAccess = settingsStruct({
         id: settingsUUID,
         generation: settingsUUID,
         conversationKind: Schema.optional(Schema.Literal("groupChat")),
+        conversational: Schema.optional(Schema.Literal(true)),
+        teamsFiles: Schema.optional(projectChatTeamsFiles),
       }),
     ),
   ).check(Schema.isMinLength(1)),
@@ -944,6 +969,11 @@ export const projectChatAccess = settingsStruct({
       return (
         Boolean(value.tokenEnv) !== Boolean(value.managedIdentity) &&
         conversations.size === value.routes.length &&
+        value.routes.every(
+          (route) =>
+            (!route.conversational || route.conversationKind === "groupChat") &&
+            (!route.teamsFiles || route.conversational),
+        ) &&
         Object.keys(value.headersEnv).every(
           (key) => /^[a-z0-9!#$%&'*+.^_`|~-]+$/i.test(key) && /^x-/i.test(key),
         )
