@@ -348,6 +348,34 @@ test("expiry removes old admissions that never applied and preserves interrupted
   }
 });
 
+test("expiry keeps a conversation plan while its write is admitted", () => {
+  const db = new Database(":memory:");
+  const receipts = new ProjectChatReceipts(db);
+
+  const plan = {
+    action: "issue-request",
+    input: { title: "Plan", summary: "Proposed", description: "Details" },
+  } as const;
+
+  try {
+    for (const eventId of ["admitted", "unadmitted"]) {
+      receipts.remember("test-chat", { ...message, eventId });
+      expect(receipts.recovery("test-chat", eventId).savePlan(plan)).toBe(true);
+    }
+
+    expect(receipts.recovery("test-chat", "admitted").begin("original")).toBe(
+      true,
+    );
+    db.run("UPDATE project_chat_plans SET received=0");
+    receipts.remember("test-chat", { ...message, eventId: "later" });
+
+    expect(receipts.recovery("test-chat", "admitted").plan).toEqual(plan);
+    expect(receipts.recovery("test-chat", "unadmitted").plan).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});
+
 test("expiry removes reply markers and keeps retired conversation reservations", () => {
   const db = new Database(":memory:");
   db.run(
@@ -719,6 +747,57 @@ test("denies unknown members before generation and checks current access before 
   ).toBe(chatPermissionDenied);
   expect(calls).toBe(2);
   expect(reads).toBe(3);
+});
+
+test("an admitted conversation write without its saved plan is not regenerated", async () => {
+  const operations: string[] = [];
+
+  const client = await fixture((operation) => {
+    operations.push(operation.purpose);
+
+    return Response.json({ outcome: "unexpected" });
+  });
+
+  const db = new Database(":memory:");
+
+  try {
+    const receipts = new ProjectChatReceipts(db);
+
+    const chat = {
+      ...message,
+      conversationKind: "groupChat" as const,
+      text: "Create a project draft about this plan.",
+    };
+
+    receipts.remember("test", chat);
+    expect(receipts.recovery("test", chat.eventId).begin("admission")).toBe(
+      true,
+    );
+    let calls = 0;
+
+    const conversation = {
+      generate: async () => {
+        calls++;
+
+        return '"answer"';
+      },
+    };
+
+    expect(
+      await client.respond(
+        chat,
+        AbortSignal.timeout(1000),
+        receipts.recovery("test", chat.eventId),
+        conversation,
+      ),
+    ).toBe(
+      "I could not confirm whether your project request was recorded. Check the existing project record before sending a new request.",
+    );
+    expect(calls).toBe(0);
+    expect(operations).toEqual([]);
+  } finally {
+    db.close();
+  }
 });
 
 test("reuses the signed draft input and admission on redelivery", async () => {

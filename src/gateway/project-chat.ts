@@ -351,14 +351,20 @@ export class ProjectChatAccess {
         });
 
       if (command.action === "conversation" && conversation) {
-        const plan = await prepareProjectConversation({
-          conversation,
-          message: message.text,
-          signal,
-          read: () =>
-            perform("conversation", { action: "conversation", input: null }),
-          savePlan: recovery?.savePlan,
-        });
+        // An admitted write cannot be replayed without its saved plan.
+        const plan = checkpoint
+          ? uncertainWrite
+          : await prepareProjectConversation({
+              conversation,
+              message: message.text,
+              signal,
+              read: () =>
+                perform("conversation", {
+                  action: "conversation",
+                  input: null,
+                }),
+              savePlan: recovery?.savePlan,
+            });
 
         if (plan === undefined || typeof plan === "string") {
           return plan;
@@ -804,8 +810,15 @@ export class ProjectChatReceipts {
 
     return this.db.transaction(() => {
       const now = Date.now();
+      // A plan outlives the reply window while its write is admitted.
       this.db
-        .query("DELETE FROM project_chat_plans WHERE received < ?")
+        .query(
+          `DELETE FROM project_chat_plans WHERE received < ? AND NOT EXISTS (
+            SELECT 1 FROM project_chat_pending AS pending
+            WHERE pending.scope=project_chat_plans.scope
+              AND pending.eventId=project_chat_plans.eventId
+              AND pending.admissionId IS NOT NULL)`,
+        )
         .run(now - replyRetentionMs);
       this.db
         .query(
