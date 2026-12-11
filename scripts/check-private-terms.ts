@@ -14,14 +14,19 @@
  * and lines that start with `#` are ignored. Without a term in either list
  * the check passes and says so, unless `--require-terms` is given.
  *
- * The lists are shared with Subspace's Python check, so a term must mean the
- * same in Python's `re` and in JavaScript. Here a term is a JavaScript
- * expression with the `i` and `u` flags, and a list is split into lines as
- * Python's `str.splitlines` splits it. A term that JavaScript cannot compile,
- * such as one using `\A` or `\Z`, is an error. So is one that could match
- * less here than in Python: `\w`, `\W`, `\d`, `\D` and `\B` anywhere, and `\b`
- * in a term with a non-ASCII character. Python counts every Unicode letter and
- * digit for them, JavaScript only ASCII ones.
+ * The lists are shared with Subspace's Python check, so a term should mean
+ * the same in Python's `re` and in JavaScript. Here a term is a JavaScript
+ * expression with the `i`, `s` and `u` flags, matched against one line at a
+ * time, and a list is split into lines as Python's `str.splitlines` splits
+ * it. A term that JavaScript cannot compile is an error: one using `\A` or
+ * `\Z`, for example, or an escape that only Python allows, such as `\#`. So
+ * is a term using `\w`, `\W`, `\d`, `\D` or `\B`, or `\b` with a non-ASCII
+ * character, because Python counts every Unicode letter and digit for them
+ * and JavaScript only ASCII ones. Rarer differences remain, where JavaScript
+ * matches less: `\s` does not match the control characters 1C to 1F or 85,
+ * `\b` beside a character such as `@` treats a non-ASCII letter next to it as
+ * a non-word character, and the `i` flag does not fold the Turkish dotted
+ * and dotless i to `i`.
  *
  * A finding names the place and the number of the term, never the text that
  * matched. The first list's terms count from 1 and the extended list's from
@@ -164,7 +169,7 @@ export function compileTerms(text: string, prefix = ""): Term[] {
     let pattern: RegExp;
 
     try {
-      pattern = new RegExp(line, "iu");
+      pattern = new RegExp(line, "isu");
     } catch {
       // Neither the expression nor the error's text, which can quote it: it is private.
       throw new TermsError(`term ${number} is not a valid regular expression`);

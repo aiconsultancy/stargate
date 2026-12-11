@@ -342,6 +342,11 @@ test("private terms: a list is split into terms as Python splits it", () => {
   const split = compileTerms("one\rtwo\r\nthree\ffour\u2028five\n# six");
 
   expect(split.map((term) => term.number)).toEqual(["1", "2", "3", "4", "5"]);
+
+  for (const line of ["a\rb", "a\u2028b"]) {
+    expect(compileTerms("a.b")[0]?.pattern.test(line)).toBe(true);
+  }
+
   expect(compileTerms("jos\u00e9")[0]?.pattern.test("JOS\u00c9 said")).toBe(
     true,
   );
