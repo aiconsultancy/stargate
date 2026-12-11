@@ -165,6 +165,51 @@ test("uses the same signed project status flow for a verified direct message fro
   }
 });
 
+test("a redelivered status request recovers from its admission checkpoint", async () => {
+  const operations: (typeof proof.Type)[] = [];
+
+  const client = await fixture((operation) => {
+    operations.push(operation);
+
+    return Response.json({
+      outcome: "status",
+      status: { project: "Project", issues: [{ state: "To do", count: 2 }] },
+    });
+  });
+
+  for (const state of ["applying", "applied"] as const) {
+    const db = new Database(":memory:");
+
+    try {
+      const receipts = new ProjectChatReceipts(db);
+      receipts.remember("test-chat", message);
+      const recovery = receipts.recovery("test-chat", message.eventId);
+      expect(recovery.begin("status-admission")).toBe(true);
+
+      if (state === "applied") {
+        recovery.settle("status-admission", "applied");
+      }
+
+      expect(
+        await client.respond(
+          message,
+          AbortSignal.timeout(1000),
+          receipts.recovery("test-chat", message.eventId),
+        ),
+      ).toContain("To do: 2");
+      expect(operations.splice(0)).toEqual([
+        expect.objectContaining({
+          purpose: "deliver",
+          action: "status",
+          admissionId: "status-admission",
+        }),
+      ]);
+    } finally {
+      db.close();
+    }
+  }
+});
+
 test("keeps orders typed and sends fixed text when the API denies access or changes before delivery", async () => {
   const operations: (typeof proof.Type)[] = [];
 

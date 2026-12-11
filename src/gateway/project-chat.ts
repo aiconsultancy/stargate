@@ -213,6 +213,11 @@ function projectCommand(
   return;
 }
 
+/** Chosen when a message has no typed command or saved plan; never admitted. */
+function isFallback(command: Command) {
+  return command.action === "check" || command.action === "conversation";
+}
+
 function isWrite(command: Command) {
   const { action } = command;
 
@@ -315,8 +320,8 @@ export class ProjectChatAccess {
     let writeNeedsConfirmation = mutates && checkpoint !== undefined;
     let applied = checkpoint?.state === "applied";
 
-    // A redelivered write replays only its recorded command or saved plan.
-    if (checkpoint && (checkpoint.state === "denied" || !mutates)) {
+    // An admitted command is recovered. A fallback means its plan was lost.
+    if (checkpoint && (checkpoint.state === "denied" || isFallback(command))) {
       return checkpoint.state === "denied"
         ? chatPermissionDenied
         : uncertainWrite;
