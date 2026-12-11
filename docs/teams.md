@@ -78,6 +78,16 @@ checked again before work and delivery. A channel deny blocks replies to its
 previously stored references. Where access depends on a channel allow list,
 removing the entry also blocks replies.
 
+### Shared project chats
+
+An enrolled group chat with `handler: "agent"` routes verified member @mentions
+to the configured agent. The project API admits Contributors and Viewers, and
+the agent responds in the same group. The gateway supplies the sender's verified
+identity and project role with each request. When `teamsFiles` is configured,
+attach files from the approved SharePoint library. Direct chat uploads are
+unsupported. See [the project chat configuration](configuration.md#shared-teams-chats-handled-by-the-agent)
+for an example and file permissions.
+
 ### Quoted messages
 
 Stargate uses up to three quoted-message references as untrusted context for

@@ -3,6 +3,7 @@ import type { NotificationContext } from "../notifications/preferences/notificat
 import type { InboundReaction } from "../shared/reactions";
 import type { RequestFailure } from "../shared/request-failure";
 import type { JobStatus } from "./job-status";
+import type { ProjectChatInput } from "./project-chat-input";
 
 export type Incoming = {
   eventId: string;
@@ -40,6 +41,8 @@ export type Incoming = {
   notification?: NotificationContext;
   /** Present only for a verified Slack reaction, not a Slack message. */
   slackReaction?: InboundReaction;
+  /** Verified project membership and library input from Teams intake. */
+  projectChat?: ProjectChatInput;
 };
 
 export type Job = Incoming & {

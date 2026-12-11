@@ -331,10 +331,52 @@ conversations reserved for project chat when retiring routes.
 
 For a Teams registration that serves only project chat, set `access.projectOnly`
 and `access.replyToDeniedRequests` to `true` and set `access.users` to `[]`.
-This mode requires project chat configuration and excludes ordinary officer,
+This mode requires project chat configuration and excludes allow-listed officer,
 participant and approval routes. Requests for protected project operations stay
 in enrolled chats. Verified @mentions in unbound installed conversations
 receive the fixed refusal if installed conversations are enabled.
+
+#### Shared Teams chats handled by the agent
+
+Set `handler: "agent"` on a Teams `groupChat` route to send verified member
+@mentions to the registration's normal agent and reply in the group. The API
+must return the project and a write permission for the member. Contributors
+and Viewers can both send requests, regardless of `access.users`. The current
+route, conversation access and deny lists still apply. The gateway supplies
+the verified sender identity, project, role and whether the sender appears in
+the registration's operator allow list on each turn. The project role describes
+API membership. Agent tools use the registration's configured permissions.
+
+For example, this fragment adds an agent route to a Teams registration.
+
+```json
+{
+  "projectChatAccess": {
+    "baseUrl": "https://api.example.com/project-chat",
+    "signingKeyPath": "/etc/stargate/example-project.pem",
+    "tokenEnv": "EXAMPLE_PROJECT_CHAT_TOKEN",
+    "routes": [
+      {
+        "conversation": "19:example-project@thread.v2",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "generation": "00000000-0000-4000-8000-000000000002",
+        "conversationKind": "groupChat",
+        "handler": "agent"
+      }
+    ]
+  }
+}
+```
+
+List the same conversation in `access.channels`. Choose either `handler: "agent"`
+or `conversational: true` for each route. Agent routes forward the message as
+an ordinary request, including text that resembles a typed project command.
+An API membership refusal or outage gets a fixed targeted reply.
+
+Agent routes support the same `teamsFiles` settings described below. The
+gateway attaches the extracted library text to the request. Direct uploads
+and library attachments on a route with no `teamsFiles` produce a note asking
+for an approved library link. Inline images use the registration's usual settings.
 
 #### Natural-language requests in shared Teams chats
 
@@ -364,7 +406,10 @@ See [Teams resource-specific consent](https://learn.microsoft.com/en-us/microsof
 and [Graph drive item downloads](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0)
 for the platform configuration and permissions.
 
-Send `project status` to request the API's summary. Include a verified @mention
+#### Typed project commands
+
+On project routes without `handler: "agent"`, send `project status` to request
+the API's summary. Include a verified @mention
 of the bot in a shared Teams chat.
 In Teams, you can prefix project chat messages with `/project` to reserve them
 for this route. A gateway that has opted in keeps this prefix out of ordinary

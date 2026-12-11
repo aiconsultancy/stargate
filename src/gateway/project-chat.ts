@@ -296,6 +296,57 @@ export class ProjectChatAccess {
     return this.routes.get(conversation)?.conversationKind === "groupChat";
   }
 
+  public async agentAdmission(
+    message: ProjectQuestionTarget,
+    signal: AbortSignal,
+  ) {
+    const route = this.routes.get(message.conversationId);
+
+    if (
+      route?.handler !== "agent" ||
+      message.conversationKind !== "groupChat"
+    ) {
+      return chatPermissionDenied;
+    }
+
+    try {
+      const key = createPrivateKey(
+        await readFile(this.settings.signingKeyPath, { signal }),
+      );
+
+      const headers = await this.headers(signal);
+
+      const { outcome, status, canWrite } = await this.call({
+        route,
+        purpose: "conversation",
+        message,
+        command: { action: "conversation", input: null },
+        key,
+        headers,
+        signal,
+      });
+
+      if (
+        outcome === "conversation" &&
+        status?.project &&
+        typeof canWrite === "boolean"
+      ) {
+        return {
+          routeId: route.id,
+          generation: route.generation,
+          project: status.project,
+          role: canWrite ? ("Contributor" as const) : ("Viewer" as const),
+        };
+      }
+
+      return unavailable;
+    } catch (error) {
+      return error instanceof ProjectChatError && error.accessDenied
+        ? chatPermissionDenied
+        : unavailable;
+    }
+  }
+
   public async respond(
     message: ProjectChatMessage,
     signal: AbortSignal,
@@ -635,7 +686,7 @@ export class ProjectChatAccess {
   ) {
     const route = this.routes.get(target.conversationId);
 
-    if (!route) {
+    if (!route || route.handler === "agent") {
       throw new ProjectChatError(true);
     }
 
@@ -848,6 +899,16 @@ export class ProjectChatReceipts {
       this.db
         .query(
           "SELECT 1 FROM project_chat_replies WHERE scope=? AND eventId=? AND finished=1 AND received>=?",
+        )
+        .get(scope, eventId, Date.now() - replyRetentionMs) !== null
+    );
+  }
+
+  public replyClaimed(scope: string, eventId: string) {
+    return (
+      this.db
+        .query(
+          "SELECT 1 FROM project_chat_replies WHERE scope=? AND eventId=? AND received>=?",
         )
         .get(scope, eventId, Date.now() - replyRetentionMs) !== null
     );

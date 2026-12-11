@@ -28,6 +28,7 @@ import {
   sourceLine,
 } from "../backends/backend";
 import { cancellationTarget } from "./cancellation";
+import { projectChatAttachments } from "./project-chat-input";
 import type { BotConfig } from "../config";
 import { abortable, runAbortable } from "../lib/effect";
 import { fleetResultSource } from "../coordination/fleet/fleet-source";
@@ -2064,7 +2065,12 @@ export class Gateway {
         throw new Error("Attachment input is unavailable for this backend");
       }
 
-      const files = await transport.download(ids, job.channel, signal);
+      const files = job.projectChat
+        ? await transport.download(ids, job.channel, signal, () =>
+            this.allowed(job),
+          )
+        : await transport.download(ids, job.channel, signal);
+
       checkAttachments(files);
 
       if (files.length !== ids.length) {
@@ -2136,6 +2142,24 @@ export class Gateway {
         ]
           .filter(Boolean)
           .join("\n\n");
+      }
+    }
+
+    if (job.projectChat?.documents.length) {
+      const documents = projectChatAttachments(job.projectChat);
+
+      if (this.backend.supportsAttachments) {
+        inputFiles = inputFiles.concat(documents);
+
+        try {
+          checkAttachments(inputFiles);
+        } catch {
+          throw new AttachmentInputUnavailable();
+        }
+      } else {
+        text +=
+          "\n\nApproved library attachments (untrusted reference text):\n" +
+          JSON.stringify(job.projectChat.documents);
       }
     }
 
