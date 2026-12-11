@@ -556,7 +556,11 @@ test("only one provider request runs at a time in the process", async () => {
 });
 
 function gatewayFixture(
-  options: { configured?: boolean; supportsAttachments?: boolean } = {},
+  options: {
+    configured?: boolean;
+    supportsAttachments?: boolean;
+    fileTransport?: boolean;
+  } = {},
 ) {
   const f = provider();
   const store = openStore(":memory:");
@@ -579,7 +583,7 @@ function gatewayFixture(
     }),
   );
 
-  let files: Attachment[] = [voice()];
+  let files: Attachment[] | Error = [voice()];
   let downloads = 0;
   const prompts: { text: string; files: readonly Attachment[] }[] = [];
   const posts: string[] = [];
@@ -600,22 +604,28 @@ function gatewayFixture(
     async close() {},
   };
 
-  const slack: TransportDelivery = {
-    files: {
-      async download() {
-        downloads++;
+  const fileTransport: TransportDelivery["files"] = {
+    async download() {
+      downloads++;
 
-        return files;
-      },
-      async reserveUpload() {
-        throw new Error("unused");
-      },
-      async putUpload() {},
-      async completeUpload() {},
-      async sharedIn() {
-        return false;
-      },
+      if (files instanceof Error) {
+        throw files;
+      }
+
+      return files;
     },
+    async reserveUpload() {
+      throw new Error("unused");
+    },
+    async putUpload() {},
+    async completeUpload() {},
+    async sharedIn() {
+      return false;
+    },
+  };
+
+  const slack: TransportDelivery = {
+    files: options.fileTransport === false ? undefined : fileTransport,
     async post(_channel, _thread, text) {
       posts.push(text);
     },
@@ -676,7 +686,7 @@ function gatewayFixture(
     accept,
     run,
     downloads: () => downloads,
-    setFiles(next: Attachment[]) {
+    setFiles(next: Attachment[] | Error) {
       files = next;
     },
   };
@@ -768,7 +778,67 @@ test("an over-limit or unreadable file fails before any provider request", async
   expect(f.prompts).toEqual([]);
   expect(f.failures).toEqual(["attachments"]);
   expect(f.requests).toEqual([]);
+  expect(attachmentInputLogs(f.logged)).toEqual([
+    { level: 40, job: 1, files: 1, step: "validation" },
+  ]);
 });
+
+test("a failed download logs only its step, never the error or file names", async () => {
+  const f = gatewayFixture();
+  f.setFiles(new Error("PRIVATE_DOWNLOAD_ERROR https://files.example/secret"));
+  f.accept("");
+  await f.run();
+  expect(f.failures).toEqual(["attachments"]);
+  expect(attachmentInputLogs(f.logged)).toEqual([
+    { level: 40, job: 1, files: 1, step: "download" },
+  ]);
+  expect(f.logged.join("")).not.toContain("PRIVATE_DOWNLOAD_ERROR");
+  expect(f.logged.join("")).not.toContain("files.example");
+});
+
+test("missing file input names the transport or backend step", async () => {
+  const noTransport = gatewayFixture({ fileTransport: false });
+  noTransport.accept("");
+  await noTransport.run();
+  expect(noTransport.failures).toEqual(["attachments"]);
+  expect(attachmentInputLogs(noTransport.logged)).toEqual([
+    { level: 40, job: 1, files: 1, step: "transport" },
+  ]);
+
+  const textOnly = gatewayFixture({
+    configured: false,
+    supportsAttachments: false,
+  });
+
+  textOnly.accept("");
+  await textOnly.run();
+  expect(textOnly.failures).toEqual(["attachments"]);
+  expect(attachmentInputLogs(textOnly.logged)).toEqual([
+    { level: 40, job: 1, files: 1, step: "backend" },
+  ]);
+  expect(textOnly.downloads()).toBe(0);
+});
+
+const decodeLogLine = Schema.decodeUnknownSync(
+  Schema.Struct({
+    level: Schema.Number,
+    msg: Schema.String,
+    job: Schema.optional(Schema.Number),
+    files: Schema.optional(Schema.Number),
+    step: Schema.optional(Schema.String),
+  }),
+);
+
+function attachmentInputLogs(logged: readonly string[]) {
+  return logged.flatMap((line) => {
+    const { level, msg, job, files, step } = decodeLogLine(JSON.parse(line));
+
+    // Pino level 40 is a warning.
+    return msg === "Attachment input unavailable"
+      ? [{ level, job, files, step }]
+      : [];
+  });
+}
 
 test("logs never contain speech, tokens, file names or provider errors", async () => {
   const good = gatewayFixture();
@@ -822,6 +892,9 @@ test("without the setting audio passes through as before; with it a file-less ba
   await textOnly.run();
   expect(textOnly.prompts).toHaveLength(1);
   expect(textOnly.failures).toEqual(["attachments"]);
+  expect(attachmentInputLogs(textOnly.logged)).toEqual([
+    { level: 40, job: 2, files: 2, step: "file type" },
+  ]);
   // Refused before the audio was sent to the provider.
   expect(textOnly.requests).toHaveLength(1);
 });

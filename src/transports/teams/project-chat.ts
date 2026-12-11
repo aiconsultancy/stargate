@@ -16,7 +16,12 @@ import { fleetInstructions } from "../../coordination/fleet/fleet-policy";
 import type { GatewayAccessContext } from "../../gateway/ports";
 import type { Store } from "../../gateway/store";
 import type { Job } from "../../gateway/store-types";
-import type { TeamsActivity } from "./activity";
+import {
+  type TeamsActivity,
+  attachmentMarkers,
+  attachmentType,
+  teamsFileUpload,
+} from "./activity";
 import {
   type ConnectorClient,
   type OutgoingActivity,
@@ -437,24 +442,15 @@ async function agentProjectFiles(
 ) {
   const kinds = new Set(
     (activity.attachments ?? []).map((file) =>
-      file.contentType?.split(";", 1)[0]?.trim().toLowerCase(),
+      attachmentType(file.contentType),
     ),
   );
 
-  const uploaded = kinds.has(
-    "application/vnd.microsoft.teams.file.download.info",
-  );
+  const uploaded = kinds.has(teamsFileUpload);
 
   // Teams may describe a shared library file only as an <attachment id> marker
   // In the message HTML; the reader takes the files from Graph either way.
-  const referenced =
-    kinds.has("reference") ||
-    [
-      activity.text,
-      ...(activity.attachments ?? []).map((file) => file.content),
-    ].some(
-      (part) => typeof part === "string" && part.includes("<attachment id="),
-    );
+  const referenced = kinds.has("reference") || attachmentMarkers(activity) > 0;
 
   if (reader && referenced) {
     try {

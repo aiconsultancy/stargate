@@ -18,9 +18,12 @@ import {
   wordMime,
 } from "../../chat/attachments/office-document";
 import { readAttachmentResponse } from "./inbound-body";
-import type { TeamsActivity } from "./activity";
+import {
+  type TeamsActivity,
+  attachmentType,
+  teamsFileUpload,
+} from "./activity";
 
-const downloadInfo = "application/vnd.microsoft.teams.file.download.info";
 const unavailable = "teams:document-unavailable";
 const prefix = "teams:document:";
 const maxQueuedDocuments = 128;
@@ -56,15 +59,27 @@ type DocumentSource = {
   expires: number;
 };
 
+/** Teams marks a file uploaded to a personal chat by its content type. */
+export function isDocumentAttachment(contentType: string | undefined) {
+  return attachmentType(contentType) === teamsFileUpload;
+}
+
 function documentAttachments(activity: TeamsActivity) {
-  return (activity.attachments ?? []).filter(
-    (item) =>
-      item.contentType?.split(";", 1)[0]?.trim().toLowerCase() === downloadInfo,
+  return (activity.attachments ?? []).filter((item) =>
+    isDocumentAttachment(item.contentType),
   );
 }
 
 export function isDocumentRef(ref: string) {
   return ref === unavailable || ref.startsWith(prefix);
+}
+
+/** How many uploaded documents prepared refs keep, and whether they were refused. */
+export function keptDocuments(refs: readonly string[]) {
+  return {
+    documents: refs.filter((ref) => ref.startsWith(prefix)).length,
+    documentsRefused: refs.includes(unavailable),
+  };
 }
 
 function documentSource(

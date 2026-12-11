@@ -203,7 +203,10 @@ test("routing holds only unmentioned file messages in configured channels", () =
   ).toBeUndefined();
 });
 
-function fixture(options: Parameters<typeof config>[0] = {}) {
+function fixture(
+  options: Parameters<typeof config>[0] = {},
+  supportsAttachments = true,
+) {
   const store = openStore(":memory:");
   cleanup.push(() => store.close());
   const cfg = config(options);
@@ -244,7 +247,7 @@ function fixture(options: Parameters<typeof config>[0] = {}) {
   const sessions: string[] = [];
 
   const backend: AgentBackend = {
-    supportsAttachments: true,
+    supportsAttachments,
     async createSession() {
       sessions.push("created");
 
@@ -369,6 +372,26 @@ test("a voice message that names the bot starts a turn, marked as admitted by sp
       },
     }),
   ).toBe(true);
+});
+
+test("a spoken mention with an image for a text-only backend logs the file type step", async () => {
+  const f = fixture({}, false);
+  f.set({
+    files: [
+      voice(),
+      { name: "PRIVATE_NAME.png", mime: "image/png", data: new Uint8Array(1) },
+    ],
+  });
+  f.gateway.accept(message({ text: "fyi" }));
+  await f.drain();
+  expect(f.prompts).toEqual([]);
+
+  const logs = f.logged.join("");
+  expect(logs).toContain(
+    '"files":1,"step":"file type","msg":"Attachment input unavailable"',
+  );
+  expect(logs).not.toContain("PRIVATE_NAME");
+  expect(logs).not.toContain("SPOKEN_PRIVATE");
 });
 
 test("a voice message that does not name the bot leaves nothing behind", async () => {

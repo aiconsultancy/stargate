@@ -6,7 +6,11 @@ import {
 } from "./activity";
 import { TeamsDocuments, isDocumentRef } from "./inbound-documents";
 import { downloadImages } from "./inbound-images";
-import { prepareTeamsMessage } from "./message-input";
+import {
+  type TeamsIntakeLog,
+  prepareTeamsMessage,
+  teamsJobInput,
+} from "./message-input";
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync } from "node:fs";
@@ -88,6 +92,17 @@ type Approval = {
 const permissionFingerprint = (request: PendingPermission) =>
   createHash("sha256").update(JSON.stringify(request)).digest("hex");
 
+type TeamsRegistrationIo = {
+  connector?: TeamsConnector;
+  documents?: TeamsDocuments;
+  info?: TeamsIntakeLog;
+  participant?: TeamsRegistration;
+  auditDecision?: (
+    reference: string,
+    outcome: "approved" | "changes requested",
+  ) => void;
+};
+
 /** Authenticated intake and durable references; no approval text reaches a model. */
 export class TeamsRegistration {
   public sourceRecorder: ((source: FleetSource) => void) | undefined;
@@ -111,15 +126,7 @@ export class TeamsRegistration {
     private readonly store: Store,
     private readonly backend: AgentBackend,
     private readonly log: (message: string) => void,
-    io: {
-      connector?: TeamsConnector;
-      documents?: TeamsDocuments;
-      participant?: TeamsRegistration;
-      auditDecision?: (
-        reference: string,
-        outcome: "approved" | "changes requested",
-      ) => void;
-    } = {},
+    private readonly io: TeamsRegistrationIo = {},
   ) {
     this.participant = io.participant;
     this.documents = io.documents ?? new TeamsDocuments(config);
@@ -640,23 +647,26 @@ export class TeamsRegistration {
 
     const personal = activity.conversation.conversationType === "personal";
 
+    const eventId = `${conversation}:${activity.id}`;
+
+    // A queued message, or an edit of one, writes no second intake line.
+    if (this.store.jobByEvent(this.key, eventId)) {
+      return true;
+    }
+
     const prepared = prepareTeamsMessage(
       this.config,
       activity,
       this.documents,
       projectChat,
+      { log: this.io.info, edited },
     );
 
     if (!prepared) {
       return false;
     }
 
-    const { body, text, files, senderName } = prepared;
-    const eventId = `${conversation}:${activity.id}`;
-
-    if (this.store.jobByEvent(this.key, eventId)) {
-      return true;
-    }
+    const { body, senderName } = prepared;
 
     this.db
       .query(
@@ -703,29 +713,15 @@ export class TeamsRegistration {
       });
     }
 
-    const incoming = {
+    const { incoming, scope } = teamsJobInput({
+      key: this.key,
+      config: this.config,
+      activity,
       eventId,
-      botKey: this.key,
-      conversation: JSON.stringify([this.key, conversation]),
-      channel: conversation,
-      thread: activity.id,
-      ...(this.config.livePresence !== false && {
-        received: activity.timestamp
-          ? Date.parse(activity.timestamp)
-          : Date.now(),
-      }),
       user,
-      text,
-      ...(projectChat && { projectChat }),
-      files,
-    };
-
-    const scope = JSON.stringify([
-      conversation,
-      activity.conversation.conversationType === "channel"
-        ? (activity.replyToId ?? activity.id)
-        : null,
-    ]);
+      prepared,
+      projectChat,
+    });
 
     const queued = this.config.followUpTimers
       ? this.store.teamsTimers.admitHuman(incoming, scope)
@@ -733,6 +729,7 @@ export class TeamsRegistration {
 
     if (queued) {
       prepared.remember?.();
+      prepared.logIntake(this.store.queuedJob(this.key, eventId)?.id);
     }
 
     return true;

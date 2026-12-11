@@ -22,6 +22,19 @@ Downloads are bounded to 10 files, 10 MiB per file and 25 MiB total per request.
 Slack-hosted private downloads use authentication only for `files.slack.com`;
 external files, redirects and inaccessible files fail closed. File failures are
 reported before agent admission instead of silently dropping attachments.
+For ordinary turn input on every transport, when the gateway fails to
+download or check a request's files, or to extract text from its Office files,
+before it submits the turn's prompt to the backend, the service log records the warning
+`Attachment input unavailable` with the job, the failed step and `files`. The
+step is `delivery policy`, `transport`, `backend`, `download`, `validation`,
+`incomplete`, `file type` or `office extraction`. `validation` covers the
+count and size limits, file names and types. While the gateway prepares a request's queued files,
+`files` counts the file references the transport passed to it, including a
+placeholder for a file the transport could not keep, whatever the step. When approved library files
+push the turn over a limit, when files kept from a spoken mention reach a
+backend without file support, or when Office text extraction fails, `files`
+counts the files in the turn. It never logs the error or file names. A transcription failure, a turn timeout
+and a file the backend itself rejects keep their own request failure reports.
 
 Pasted Slack snippets, including long Markdown, are accepted as UTF-8 text.
 Slack-hosted files with a generic binary download type retain the MIME type

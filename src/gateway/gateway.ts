@@ -2048,22 +2048,47 @@ export class Gateway {
     );
   }
 
+  /**
+   * Names the failed step only: file errors can carry names and links. An
+   * aborted turn is reported as cancelled or timed out instead.
+   */
+  private attachmentInputFailed(
+    input: { job: number; files: number; signal: AbortSignal },
+    step: string,
+  ) {
+    if (!input.signal.aborted) {
+      const { job, files } = input;
+      this.log.warn({ job, files, step }, "Attachment input unavailable");
+    }
+  }
+
   private async downloadFileInput(
     job: Job,
     ids: readonly string[],
     canTranscribe: boolean,
     signal: AbortSignal,
   ): Promise<Attachment[]> {
+    let step = "delivery policy";
+
     try {
+      if (job.deferDelivery) {
+        throw new Error("Deferred delivery takes no file input");
+      }
+
+      step = "transport";
       const transport = this.slack.files;
 
-      if (
-        job.deferDelivery ||
-        !transport ||
-        !(this.backend.supportsAttachments || canTranscribe)
-      ) {
+      if (!transport) {
+        throw new Error("Transport has no file input");
+      }
+
+      step = "backend";
+
+      if (!(this.backend.supportsAttachments || canTranscribe)) {
         throw new Error("Attachment input is unavailable for this backend");
       }
+
+      step = "download";
 
       const files = job.projectChat
         ? await transport.download(ids, job.channel, signal, () =>
@@ -2071,11 +2096,15 @@ export class Gateway {
           )
         : await transport.download(ids, job.channel, signal);
 
+      step = "validation";
       checkAttachments(files);
+      step = "incomplete";
 
       if (files.length !== ids.length) {
         throw new Error("Some requested attachments are unavailable");
       }
+
+      step = "file type";
 
       // Speech alone needs no file input.
       if (
@@ -2088,6 +2117,10 @@ export class Gateway {
       return files;
     } catch {
       signal.throwIfAborted();
+      this.attachmentInputFailed(
+        { job: job.id, files: ids.length, signal },
+        step,
+      );
       throw new AttachmentInputUnavailable();
     }
   }
@@ -2108,6 +2141,10 @@ export class Gateway {
     // A spoken-mention gate already transcribed this message.
     if (heard) {
       if (heard.files.length > 0 && !this.backend.supportsAttachments) {
+        this.attachmentInputFailed(
+          { job: job.id, files: heard.files.length, signal },
+          "file type",
+        );
         throw new AttachmentInputUnavailable();
       }
 
@@ -2154,6 +2191,10 @@ export class Gateway {
         try {
           checkAttachments(inputFiles);
         } catch {
+          this.attachmentInputFailed(
+            { job: job.id, files: inputFiles.length, signal },
+            "validation",
+          );
           throw new AttachmentInputUnavailable();
         }
       } else {
@@ -2164,7 +2205,16 @@ export class Gateway {
     }
 
     if (config.backend.type === "opencode" && inputFiles.length > 0) {
-      return prepareOfficeAttachments(text, inputFiles, signal);
+      try {
+        return await prepareOfficeAttachments(text, inputFiles, signal);
+      } catch (error) {
+        this.attachmentInputFailed(
+          { job: job.id, files: inputFiles.length, signal },
+          "office extraction",
+        );
+
+        throw error;
+      }
     }
 
     return { text, files: inputFiles };

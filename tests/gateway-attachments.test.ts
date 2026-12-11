@@ -41,6 +41,7 @@ async function fixture(pinned = false) {
   config.access.channels = ["*"];
   const database = join(directory, "state.sqlite");
   const store = openStore(database);
+  const logged: string[] = [];
   let closed = false;
 
   const closeStore = () => {
@@ -133,7 +134,10 @@ async function fixture(pinned = false) {
     store,
     backend,
     slack,
-    pino({ enabled: false }),
+    pino(
+      { level: "info" },
+      { write: (line: string) => void logged.push(line) },
+    ),
   );
 
   cleanup.push(() => gateway.close());
@@ -167,6 +171,7 @@ async function fixture(pinned = false) {
   };
 
   return {
+    logged,
     directory,
     database,
     closeStore,
@@ -279,6 +284,10 @@ test("attachment eval: malformed Office XML beyond the text budget fails before 
 
   expect(f.prompts).toEqual([]);
   expect(f.posts.at(-1)?.text).toContain("could not pass these attachments");
+  expect(f.logged.join("")).toContain(
+    '"files":1,"step":"office extraction","msg":"Attachment input unavailable"',
+  );
+  expect(f.logged.join("")).not.toContain("broken.docx");
 });
 
 test("attachment eval: Office attachments share a text budget and keep native files", async () => {

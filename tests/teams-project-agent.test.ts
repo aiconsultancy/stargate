@@ -244,6 +244,7 @@ function projectFixture(library = false, beforeSend?: () => Promise<void>) {
 function gatewayFor(
   fixture: ReturnType<typeof registrationFixture>,
   adapter: Omit<AgentBackend, "prompt"> = fixture.backend,
+  log = pino({ enabled: false }),
 ) {
   const prompts: {
     text: string;
@@ -274,7 +275,7 @@ function gatewayFor(
     fixture.store,
     backend,
     fixture.registration.delivery,
-    pino({ enabled: false }),
+    log,
     undefined,
     undefined,
     fixture.registration.transport,
@@ -822,6 +823,32 @@ test("an edited project message reports its library files as missing without rea
       status: "queued",
       projectChat: { documents: [], missingLibraryFile: true },
     });
+
+    const queued = fixture.store.jobByEvent(
+      fixture.registration.key,
+      `${chat}:edited-file`,
+    );
+
+    expect(fixture.intake).toEqual([
+      [
+        {
+          job: queued?.id ?? -1,
+          message: "edited-file",
+          conversationType: "groupChat",
+          edited: true,
+          route: "project agent",
+          attachments: { html: 1 },
+          markers: 1,
+          images: 0,
+          documents: 0,
+          imageUnavailable: false,
+          documentsRefused: false,
+          libraryDocuments: 0,
+          libraryFileMissing: true,
+        },
+        "Teams message attachments",
+      ],
+    ]);
   } finally {
     read.mockRestore();
     await close();
@@ -862,6 +889,66 @@ test("reads library files when Teams marks them only in the message HTML", async
         missingLibraryFile: false,
       },
     });
+  } finally {
+    read.mockRestore();
+    await close();
+  }
+});
+
+test("library files over the combined limit log the job and validation step", async () => {
+  const { fixture, close } = projectFixture(true);
+
+  const read = spyOn(TeamsProjectFiles.prototype, "read").mockResolvedValue(
+    Array.from({ length: 11 }, (_, index) => ({
+      name: `plan-${index}.txt`,
+      text: "Plan",
+    })),
+  );
+
+  const logged: string[] = [];
+
+  try {
+    await fixture.reopen();
+
+    const message = {
+      ...projectMessage("many-files", viewer),
+      attachments: [{ contentType: "reference" }],
+    };
+
+    expect(await fixture.registration.accept(message)).toBe(true);
+
+    const job = fixture.store.jobByEvent(
+      fixture.registration.key,
+      `${chat}:many-files`,
+    );
+
+    if (!job) {
+      throw new Error("Missing project file job");
+    }
+
+    const { gateway, prompts } = gatewayFor(
+      fixture,
+      fixture.backend,
+      pino(
+        { level: "info" },
+        { write: (line: string) => void logged.push(line) },
+      ),
+    );
+
+    try {
+      await gateway.process(job, new AbortController().signal);
+    } finally {
+      await gateway.close();
+    }
+
+    expect(prompts).toEqual([]);
+    expect(logged.join("")).toContain(
+      JSON.stringify({ job: job.id, files: 11, step: "validation" }).slice(
+        1,
+        -1,
+      ),
+    );
+    expect(logged.join("")).not.toContain("plan-");
   } finally {
     read.mockRestore();
     await close();
