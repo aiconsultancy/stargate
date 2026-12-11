@@ -64,7 +64,10 @@ concurrency: the process scope in `runtime.ts`, the per-conversation worker
 slots in `Gateway.work`, and the crew plugin's resource scope. Pure logic,
 SQLite stores and the adapter contract stay Promise-based TypeScript with
 `AbortSignal`; `effect.ts` bridges them. See the
-[architecture review](architecture-review.md).
+[architecture review](architecture-review.md). The
+[Effect services migration](effect-services-migration.md) moves dependencies
+and lifetimes into services and layers in planned batches; the backend
+adapter contract stays Promise-based.
 
 The IRC transport does not depend on Slack. Attachment delivery retains each
 file's stored phase so retries resume. The dashboard source owns session scope;

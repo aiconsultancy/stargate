@@ -102,9 +102,11 @@ the original lifecycle adoption retained Zod to limit its scope.
 - Crew errors stay `CrewError`. The plugin guard maps them to tool messages;
   all other errors become fixed messages without raw details.
 
-Rule for later work: use Effect where a module owns several concurrent tasks
-or resources with a lifetime. Keep pure functions and single transactions
-plain. Do not add service layers, queues or registries.
+The original rule for later work ("do not add service layers, queues or
+registries") kept this adoption small. It is superseded by the
+[Effect services migration](effect-services-migration.md): services and
+layers own dependencies and lifetimes, and code moves in planned batches.
+Pure functions and single transactions stay plain.
 
 ## Preserved behaviour
 
