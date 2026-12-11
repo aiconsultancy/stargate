@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { issueNoticeGuidance } from "../fleet-policy";
+import { issueNoticeGuidance } from "../../../shared/issue-notice";
 
 /**
  * Agent dispatch chat markers. Like `+stargate/progress`, the value is a

@@ -10,8 +10,8 @@
     "src/nightly/run.ts",
     "src/runtime.ts"
   ],
-  "sourceFiles": 406,
-  "sourceEdges": 1686,
+  "sourceFiles": 408,
+  "sourceEdges": 1695,
   "rootFiles": ["src/config.ts", "src/main.ts"],
   "largestCycle": 0,
   "cycleComponents": [],
@@ -149,6 +149,7 @@
       "src/settings-errors.ts",
       "src/settings-legacy.ts",
       "src/settings-schema.ts",
+      "src/shared/issue-notice.ts",
       "src/shared/registration.ts",
       "src/shared/waiting.ts",
       "src/slack-files.ts",

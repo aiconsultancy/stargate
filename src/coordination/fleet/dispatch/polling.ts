@@ -6,6 +6,7 @@ import {
   type DispatchIssue,
   type FleetRoster,
 } from "./api";
+import { AssignmentNotices } from "./assignment-notices";
 import type { DecisionOutcome } from "./decision-outcome";
 import type { AssignmentWalk, DispatchLedger, TrackedIssue } from "./ledger";
 import type {
@@ -15,6 +16,7 @@ import type {
   WithdrawReason,
 } from "./protocol";
 import type { ReplyDispatch } from "./reply-dispatch";
+import { closedAssignmentStates } from "./routes";
 import { waitingOnPerson } from "./waiting";
 
 export type { CaptainRef } from "./protocol";
@@ -142,7 +144,7 @@ type Membership = {
   at: number;
 };
 
-const closedStates = new Set(["completed", "canceled", "duplicate"]);
+const closedStates = new Set(closedAssignmentStates);
 
 /** Re-read assignments a little before the cursor: dedupe makes it safe. */
 const cursorOverlapMs = 5 * 60_000;
@@ -190,6 +192,7 @@ export class DispatchPolling {
   private readonly options: PollingPort["options"];
   private readonly now: PollingPort["now"];
   private readonly finish: PollingPort["finish"];
+  private readonly assignmentNotices: AssignmentNotices;
   private readonly pollAssignmentMode: (
     signal: AbortSignal,
   ) => Promise<void> | void;
@@ -199,6 +202,14 @@ export class DispatchPolling {
     this.options = options;
     this.now = now;
     this.finish = finish;
+    this.assignmentNotices = new AssignmentNotices(
+      options.api,
+      options.ledger,
+      options.log,
+      this.offersEnabled,
+      now,
+      this.sendAssignmentNotice.bind(this),
+    );
 
     const mode = options.assignmentMode;
 
@@ -729,6 +740,7 @@ export class DispatchPolling {
     const { ledger } = this.options;
     const ids = [...roster.captains.keys()].toSorted();
     const first = !ledger.initialised;
+    await this.assignmentNotices.poll(roster.captains, signal);
 
     // First start ends with the first read of captains' assignments: a fleet
     // That gains its first captain later still records before it notifies.
@@ -780,10 +792,6 @@ export class DispatchPolling {
     const issues = part.items;
     this.noteReadyField(issues);
 
-    if (!first) {
-      await this.pollHeldAssignments(roster, signal);
-    }
-
     let newest = walk.newest;
     let hold = walk.hold;
 
@@ -820,7 +828,13 @@ export class DispatchPolling {
 
       // An acceptance whose assignment answer was lost: the offer flow
       // Confirms it in chat; an assignment notice would repeat it.
-      if (this.confirmingOffer(issue.id, captain.userId)) {
+      if (
+        ledger.confirmingAssignmentOffer(
+          this.offersEnabled,
+          issue.id,
+          captain.userId,
+        )
+      ) {
         hold = earlierUpdate(hold, issue.updatedAt);
         continue;
       }
@@ -838,7 +852,7 @@ export class DispatchPolling {
         continue;
       }
 
-      if (await waitingOnPerson(this.options.api, issue, signal)) {
+      if (issue.blocked) {
         ledger.holdAssignmentNotice(
           issue.id,
           captain.userId,
@@ -848,7 +862,15 @@ export class DispatchPolling {
         continue;
       }
 
-      if (await this.sendAssignmentNotice(captain, issue, signal)) {
+      if (
+        captain.reachable &&
+        (await this.assignmentNotices.check(
+          captain,
+          issue.id,
+          issue.identifier,
+          signal,
+        ))
+      ) {
         continue;
       }
 
@@ -902,7 +924,7 @@ export class DispatchPolling {
   }
 
   private async sendAssignmentNotice(
-    captain: Captain,
+    captain: CaptainRef & { reachable: boolean },
     issue: DispatchIssue,
     signal: AbortSignal,
   ) {
@@ -952,43 +974,6 @@ export class DispatchPolling {
     }
 
     return sent;
-  }
-
-  private async pollHeldAssignments(roster: Roster, signal: AbortSignal) {
-    const { api, ledger } = this.options;
-
-    for (const { issue, assignee } of ledger.heldAssignmentNotices()) {
-      const current = await api.issue(issue, signal);
-      const captain = roster.captains.get(assignee);
-
-      if (
-        current?.assignee?.kind !== "agent" ||
-        current.assignee.userId !== assignee ||
-        current.archived ||
-        closedStates.has(current.stateType)
-      ) {
-        ledger.clearHeldAssignmentNotice(issue, assignee);
-        continue;
-      }
-
-      if (
-        captain &&
-        !this.confirmingOffer(issue, assignee) &&
-        !(await waitingOnPerson(api, current, signal))
-      ) {
-        await this.sendAssignmentNotice(captain, current, signal);
-      }
-    }
-  }
-
-  private confirmingOffer(issue: string, assignee: string) {
-    const tracked = this.options.ledger.tracked(issue);
-
-    return (
-      this.offersEnabled &&
-      tracked?.state === "accepting" &&
-      tracked.offer?.captain === assignee
-    );
   }
 
   public async offerDisqualification(

@@ -10,6 +10,7 @@ import {
 import { Effect } from "effect";
 import { OpenCodeQuestions } from "../../../src/backends/opencode/questions";
 import { postInputSchema } from "../../../src/coordination/captain/captain-post";
+import { issueNoticeGuidance } from "../../../src/shared/issue-notice";
 import { abortable, resourceScope } from "../../../src/lib/effect";
 import {
   MaintenanceRPC,
@@ -468,7 +469,7 @@ const plugin = Plugin.define({
         ) {
           event.system.push({
             type: "text",
-            text: "If a request or notice changes nothing, reply in its thread if useful or stay silent. Leave issue comments for questions, blockers, decision requests and final results a person needs to read or act on. Report a Stargate assignment blocker in its thread with `Blocked EX-1: reason` using the actual issue key.",
+            text: issueNoticeGuidance,
           });
         }
 

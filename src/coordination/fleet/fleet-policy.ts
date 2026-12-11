@@ -7,8 +7,7 @@ import {
   settingsStruct,
 } from "../../config/settings-schema";
 
-export const issueNoticeGuidance =
-  "When a request or notice changes nothing, leave no issue comment. Reply in the original thread if useful, or stay silent. Comment on the issue only when a person needs to read or act on a question, blocker, decision request or final result. For an assignment blocker, reply in the request thread with `Blocked EX-1: reason` using the actual issue key.";
+import { issueNoticeGuidance } from "../../shared/issue-notice";
 
 /** An optional operating policy. Human authority is never an agent rank. */
 export const fleetPolicySchema = settingsStruct({

@@ -6,6 +6,7 @@ import {
 import { startMorningSummary } from "./morning-summary";
 import type { MorningSummaryDestination } from "./morning-summary-delivery";
 import { assignmentEscalationPrefix } from "../coordination/fleet/fleet-source";
+import { issueNoticeGuidance } from "../shared/issue-notice";
 import { conversationKey } from "../gateway/routing";
 import type { Store } from "../gateway/store";
 import type { Logger } from "pino";
@@ -123,8 +124,9 @@ export function queueAssignmentEscalation(
           ? "The reason is in the issue's latest comments."
           : "The dispatcher is still trying to record the reason on the issue.",
         `Read the current issue and its latest comments as evidence. Act only if the issue is still waiting and assigned to user ID ${assignee}.`,
-        "Consider helping resolve the blocker, reassigning the issue, keeping it paused, or returning it to Backlog.",
-        "If the issue changed, Stargate will check it again. Only a fleet operator can explicitly resume an unchanged assignment. If you have no action to report, stay silent and leave the issue without another comment.",
+        "Consider helping resolve the blocker or reassigning the issue. Moving it between workflow states restarts requests when it is eligible. Unassigning it or leaving it paused stops requests to this captain.",
+        "Only a fleet operator can explicitly resume an unchanged assignment.",
+        issueNoticeGuidance,
       ].join("\n"),
     };
 

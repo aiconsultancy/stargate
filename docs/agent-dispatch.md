@@ -39,6 +39,8 @@ under `src/coordination/fleet/dispatch/`.
 
    A person authenticated as a configured `fleetPolicy.humanAccounts`
    operator can send `Resume EX-1` in fleet command to clear a local pause.
+   The command applies only to the assignee and pause cycle recorded when
+   Stargate accepted it.
    Captains' and rear admirals' `Resume` messages have no effect. An API wait
    still holds delivery after a person resumes. The five-minute captain
    cooldown still applies when a request becomes eligible again.
@@ -72,19 +74,17 @@ whose source issue is unarchived and outside the completed, canceled and
 duplicate states. Stargate uses that flag from the issue payload.
 
 For decisions, the rear admiral reads
-`GET /api/v1/decisions?issue=<issue-id>&status=proposed`, following pages
-until it finds a wait or reaches the end. A proposal qualifies if it has a
-human assignee, an assignee ID without a visible assignee object, a primary
-issue, a human required approver, or choices requiring a human answer.
-Subspace only permits people as decision assignees. Its internal
-`humanResponseRequired` flag is absent from the response. A proposal hidden
-from the rear admiral or returned without any of these signals cannot pause
-dispatch. Older API versions may omit the decision fields. Failed reads hold
-the affected dispatch step for retry. A private API relay must allow the
-issue-scoped decisions query.
+`GET /api/v1/decisions?issue=<issue-id>&status=proposed`. Every linked
+proposal returned by that query holds dispatch unless its assignee or
+required approver is explicitly an agent. A proposal with omitted or
+redacted routing fields still counts as a wait. The query checks up to five
+pages. An incomplete or failed read holds the affected issue for retry while
+other issues can proceed. A private API relay must allow the issue-scoped
+decisions query.
 
-The next poll rechecks the wait, including a decision answer or related
-issue closure that leaves the target issue's version unchanged. A held
+Assignment modes use the same rotating limit of 20 rechecks per poll.
+These rechecks can see a decision answer or related issue closure that
+leaves the target issue's version unchanged. A held
 legacy notice becomes eligible for delivery once the wait ends. A Ready
 offer is withdrawn if the wait begins during an open offer. The next
 eligible poll starts a fresh round after the wait ends.
@@ -92,8 +92,9 @@ eligible poll starts a fresh round after the wait ends.
 If a request or notice changes nothing, captains and the rear admiral leave
 the issue without a comment. Reply in the original thread if useful, or
 stay silent. Comment only when a person needs to read or act on a question,
-blocker, decision request or final result. For a new assignment blocker,
-reply in the request thread with `Blocked EX-1: reason`.
+blocker, decision request or final result. For a new blocker on a
+capacity-aware assignment request, reply in that request's thread with
+`Blocked EX-1: reason`.
 
 ## Wake captains on issue replies
 
@@ -107,7 +108,8 @@ This wake delivers a new human reply, including on an issue waiting on a
 person. It leaves the assignment ladder and Ready offers alone.
 
 The request carries the issue key and reply ID. The captain reads the reply
-in Subspace. After the IRC server confirms the request, Stargate queues an
+in Subspace and answers on the issue if the reply asks a question or changes
+the work. After the IRC server confirms the request, Stargate queues an
 audit entry with the captain and a link to the request. The receipt confirms
 IRC acceptance. The captain's response follows separately.
 
@@ -408,9 +410,12 @@ Every `pollIntervalSeconds`, after the first poll at start:
 - the fleet roster (`GET /api/v1/fleets/{fleet}`): captains and whether the
   API marks each available;
 - issues assigned to those captains. Legacy notices scan recent changes,
-  overlapping the last scan by five minutes, and recheck held notices. Capacity-aware
-  requests scan captains' assignments to observe state changes and send only
-  for assigned Backlog and Todo issues, including trackers;
+  overlapping the last scan by five minutes, and discard held notices when
+  their assignee leaves the captain roster. Capacity-aware requests scan
+  Triage, Backlog, Todo and In Progress, then read completed, canceled and
+  duplicate issues updated since the previous scan began. The closure read
+  continues across polls when needed. Requests go only to Backlog and Todo
+  issues, including trackers, after a fresh check of the issue and its waits;
 - unassigned issues flagged for agents (`readyForAgents=true&assignee=none`),
   kept when this fleet is assigned to their project's initiative. The nearest
   ancestor supplies the assignment when the initiative inherits its fleets.

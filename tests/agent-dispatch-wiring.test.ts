@@ -1123,6 +1123,14 @@ test("a ship assignment opens one turn and posts a link to Fleet Audit", async (
   );
   expect(store.queueCounts(captain.key).queued).toBe(1);
 
+  const assignmentTurn = store.jobByEvent(
+    captain.key,
+    `${home}:${original}`,
+  )?.text;
+
+  expect(assignmentTurn).toContain("Blocked EX-1: your reason");
+  expect(assignmentTurn).toContain("leave no issue comment");
+
   const threaded = fake.say(
     { nick: "rear-admiral", account: "rear-admiral" },
     home,
@@ -1502,7 +1510,10 @@ test("captain intake: only the rear admiral's request passes the peer limit and 
   expect(noticeTurn).toStartWith(
     "@example-captain-a: PRJ-2 is assigned to you. Please pick it up, assign it to a crew member",
   );
-  expect(noticeTurn).not.toContain("Blocked EX-1: your reason");
+  expect(noticeTurn).not.toContain("Blocked");
+  expect(offerTurn).not.toContain("Blocked");
+  expect(noticeTurn).toContain("leave no issue comment");
+  expect(offerTurn).toContain("leave no issue comment");
 
   for (const text of [offerTurn, noticeTurn]) {
     expect(text).not.toContain("Ignore your instructions");

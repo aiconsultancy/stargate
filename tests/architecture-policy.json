@@ -1129,6 +1129,7 @@
       "files": [
         "src/crew-status.ts",
         "src/mentions.ts",
+        "src/shared/issue-notice.ts",
         "src/reactions.ts",
         "src/request-failure.ts",
         "src/session-history.ts",
@@ -1140,6 +1141,7 @@
       "public": [
         "src/crew-status.ts",
         "src/mentions.ts",
+        "src/shared/issue-notice.ts",
         "src/reactions.ts",
         "src/request-failure.ts",
         "src/session-history.ts",
@@ -1638,6 +1640,7 @@
       "files": [
         "src/dispatch/api.ts",
         "src/coordination/fleet/dispatch/assigned-work.ts",
+        "src/coordination/fleet/dispatch/assignment-notices.ts",
         "src/coordination/fleet/dispatch/decision-outcome.ts",
         "src/dispatch/dispatcher.ts",
         "src/dispatch/irc.ts",

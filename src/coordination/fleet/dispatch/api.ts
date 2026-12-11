@@ -6,6 +6,7 @@ import {
 } from "./decision-outcome";
 import { commentIdPattern } from "./protocol";
 import {
+  type AssignmentIssueFilter,
   type FleetOfferRequest,
   type FleetOfferResult,
   commentBody,
@@ -119,7 +120,7 @@ export interface DispatchApi {
     updatedSince: string | undefined,
     cursor: string | undefined,
     signal: AbortSignal,
-    filter?: { waitingOnly?: boolean },
+    filter?: AssignmentIssueFilter,
   ): Promise<ListingPart<DispatchIssue>>;
   readyIssues(
     cursor: string | undefined,
@@ -341,6 +342,7 @@ function json(status: number, text: string): unknown {
  * the next poll from the returned cursor, so its size never blocks a poll.
  */
 const issuePageBudget = 50;
+const assignmentPageBudgets = { open: 5, closed: 1 };
 
 /**
  * Initiatives and projects are needed whole for fleet membership. Bound the
@@ -650,8 +652,9 @@ export class SubspaceApi implements DispatchApi {
     route: (cursor?: string) => string,
     from: string | undefined,
     signal: AbortSignal,
+    budget = issuePageBudget,
   ): Promise<ListingPart<DispatchIssue>> {
-    const part = await this.walk(route, from, issuePageBudget, signal);
+    const part = await this.walk(route, from, budget, signal);
 
     return { items: part.items.map(toDispatchIssue), next: part.next };
   }
@@ -867,7 +870,7 @@ export class SubspaceApi implements DispatchApi {
     updatedSince: string | undefined,
     cursor: string | undefined,
     signal: AbortSignal,
-    filter?: { waitingOnly?: boolean },
+    filter?: AssignmentIssueFilter,
   ) {
     if (assignees.length === 0) {
       return { items: [], next: undefined };
@@ -875,14 +878,10 @@ export class SubspaceApi implements DispatchApi {
 
     return this.issueListing(
       (page) =>
-        dispatchRoutes.assignedIssues(
-          assignees,
-          updatedSince,
-          page,
-          filter?.waitingOnly,
-        ),
+        dispatchRoutes.assignedIssues(assignees, updatedSince, page, filter),
       cursor,
       signal,
+      filter ? assignmentPageBudgets[filter] : issuePageBudget,
     );
   }
 

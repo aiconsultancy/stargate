@@ -9,6 +9,22 @@ const segment = (value: string) => encodeURIComponent(value);
 
 export const pageLimit = 100;
 
+export const openAssignmentStates = [
+  "triage",
+  "backlog",
+  "unstarted",
+  "started",
+];
+
+export const closedAssignmentStates = ["completed", "canceled", "duplicate"];
+
+export type AssignmentIssueFilter = "open" | "closed";
+
+const assignmentStates = {
+  open: openAssignmentStates,
+  closed: closedAssignmentStates,
+};
+
 export const dispatchRoutes = {
   /** The authenticated identity: the rear admiral agent. */
   me: () => `${prefix}/me`,
@@ -57,7 +73,7 @@ export const dispatchRoutes = {
     assignees: readonly string[],
     updatedSince: string | undefined,
     cursor?: string,
-    waitingOnly = false,
+    filter?: AssignmentIssueFilter,
   ) => {
     const query = new URLSearchParams();
 
@@ -65,9 +81,8 @@ export const dispatchRoutes = {
       query.append("assignee", id);
     }
 
-    if (waitingOnly) {
-      query.append("stateType", "backlog");
-      query.append("stateType", "unstarted");
+    for (const state of filter ? assignmentStates[filter] : []) {
+      query.append("stateType", state);
     }
 
     if (updatedSince !== undefined) {

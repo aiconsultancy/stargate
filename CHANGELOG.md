@@ -52,7 +52,12 @@
 
 - Assigned work gets at most three requests before Stargate asks the rear
   admiral to review it. Captains can report a blocker to pause reminders and
-  resume them once the blocker clears.
+  a fleet operator can resume the current captain's pause. Dispatch scans
+  open assignments and recent closures, rechecks waits in bounded batches,
+  and holds individual issues for retry when their decision read fails.
+  Linked proposals with missing routing details hold dispatch until resolved.
+  Issue reply wakes ask the captain to respond on the issue when the reply
+  asks a question or changes the work.
 
 - Slack decision cards direct choices that require notes to Subspace Decisions.
 

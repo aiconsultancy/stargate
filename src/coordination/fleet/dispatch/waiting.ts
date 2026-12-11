@@ -4,7 +4,7 @@ import { dispatchRoutes } from "./routes";
 const member = Schema.optional(
   Schema.NullOr(
     Schema.Struct({
-      kind: Schema.Literals(["human", "agent"]),
+      kind: Schema.optional(Schema.NullOr(Schema.String)),
     }),
   ),
 );
@@ -12,12 +12,9 @@ const member = Schema.optional(
 const reference = Schema.optional(Schema.NullOr(Schema.String));
 
 const decisionSchema = Schema.Struct({
-  status: Schema.String,
+  status: reference,
   assignee: member,
-  assigneeId: reference,
-  primaryIssueId: reference,
   requiredApprover: member,
-  hasChoices: Schema.optional(Schema.NullOr(Schema.Boolean)),
 });
 
 const decisionPage = Schema.decodeUnknownSync(
@@ -28,17 +25,13 @@ const decisionPage = Schema.decodeUnknownSync(
 );
 
 function needsHumanAnswer(decision: typeof decisionSchema.Type) {
-  // The API validates decision assignees as people. A primary issue identifies
-  // An ordinary proposal routed for human response. Proposals with choices
-  // Require a human answer, even when the API redacts approval details.
+  // The issue query establishes the link, even when response fields are absent.
   return (
-    decision.status === "proposed" &&
-    (decision.assignee?.kind === "human" ||
-      (decision.assignee?.kind === undefined &&
-        typeof decision.assigneeId === "string") ||
-      typeof decision.primaryIssueId === "string" ||
-      decision.requiredApprover?.kind === "human" ||
-      decision.hasChoices === true)
+    (decision.status === undefined ||
+      decision.status === null ||
+      decision.status === "proposed") &&
+    decision.assignee?.kind !== "agent" &&
+    decision.requiredApprover?.kind !== "agent"
   );
 }
 
@@ -49,7 +42,7 @@ export async function hasHumanDecision(
   const seen = new Set<string>();
   let cursor: string | undefined;
 
-  do {
+  for (let count = 0; count < 5; count++) {
     const page = decisionPage(
       await read(dispatchRoutes.proposedDecisions(issue, cursor)),
     );
@@ -60,16 +53,37 @@ export async function hasHumanDecision(
 
     cursor = page.nextCursor ?? undefined;
 
-    if (cursor && seen.has(cursor)) {
+    if (!cursor) {
+      return false;
+    }
+
+    if (seen.has(cursor)) {
       throw new Error("Proposed decision cursor repeated");
     }
 
-    if (cursor) {
-      seen.add(cursor);
-    }
-  } while (cursor);
+    seen.add(cursor);
+  }
 
-  return false;
+  throw new Error("Proposed decision listing exceeded its page bound");
+}
+
+/** Both assignment modes rotate through pending rechecks with the same limit. */
+export class WaitRechecks {
+  private after = "";
+
+  public take<T>(rows: readonly T[], key: (row: T) => string) {
+    const ordered = rows
+      .map((row) => ({ row, key: key(row) }))
+      .toSorted((a, b) => (a.key < b.key ? -1 : Number(a.key > b.key)));
+
+    const later = ordered.findIndex(({ key }) => key > this.after);
+    const start = Math.max(0, later);
+    const selected = ordered.slice(start, start + 20);
+    selected.push(...ordered.slice(0, Math.min(start, 20 - selected.length)));
+    this.after = selected.at(-1)?.key ?? this.after;
+
+    return selected.map(({ row }) => row);
+  }
 }
 
 export async function waitingOnPerson(

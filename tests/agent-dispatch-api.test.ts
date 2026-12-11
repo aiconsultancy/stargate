@@ -91,7 +91,32 @@ test("Subspace's blocked flag and issue-scoped proposed decision fields identify
   }
 
   f.api.proposedDecisions.set("EX-1", [{ status: "proposed" }]);
+  expect(await api.hasHumanDecision("EX-1", signal)).toBe(true);
+  f.api.proposedDecisions.set("EX-1", [
+    { status: "proposed", assignee: { kind: "agent" }, primaryIssueId: "EX-1" },
+    {
+      status: "proposed",
+      requiredApprover: { kind: "agent" },
+      hasChoices: true,
+    },
+  ]);
   expect(await api.hasHumanDecision("EX-1", signal)).toBe(false);
+  f.api.proposedDecisions.set("EX-1", [{ status: "proposed", assignee: {} }]);
+  expect(await api.hasHumanDecision("EX-1", signal)).toBe(true);
+  f.api.proposedDecisions.set("EX-1", [{ assignee: { kind: null } }]);
+  expect(await api.hasHumanDecision("EX-1", signal)).toBe(true);
+  f.api.proposedDecisions.set(
+    "EX-1",
+    Array.from({ length: 10 }, () => ({
+      status: "proposed",
+      assignee: { kind: "agent" },
+    })),
+  );
+  const before = f.http.requests.length;
+  await expect(api.hasHumanDecision("EX-1", signal)).rejects.toThrow(
+    "page bound",
+  );
+  expect(f.http.requests.length - before).toBe(5);
   f.http.failures.set("proposed-decisions", "5xx");
   await expect(api.hasHumanDecision("EX-1", signal)).rejects.toMatchObject({
     status: 503,
@@ -998,4 +1023,98 @@ test("comment dispatch reads only the audit page of human replies", async () => 
     to: occurredAt,
     cursor: "page-two",
   });
+});
+
+test("capacity-aware listing filters open states and bounds recent closure pages", async () => {
+  const f = await fixture();
+  const api = client(f);
+  f.http.pageSize = 1;
+  const since = new Date(f.clock.now()).toISOString();
+
+  try {
+    for (const [index, stateType] of [
+      "triage",
+      "backlog",
+      "unstarted",
+      "started",
+      "completed",
+      "canceled",
+      "duplicate",
+    ].entries()) {
+      f.api.add({
+        id: `i${index}`,
+        identifier: `EX-${index + 1}`,
+        assigneeId: CAPTAIN_A,
+        stateType,
+        blocked: index === 1,
+      });
+    }
+
+    const open = await api.assignedIssues(
+      [CAPTAIN_A],
+      undefined,
+      undefined,
+      signal,
+      "open",
+    );
+
+    expect(open.items.map(({ stateType }) => stateType)).toEqual([
+      "triage",
+      "backlog",
+      "unstarted",
+      "started",
+    ]);
+    expect(open.items[1]).toMatchObject({
+      stateId: "backlog-state",
+      blocked: true,
+      archived: false,
+    });
+    expect(open.next).toBeUndefined();
+
+    const closed = await api.assignedIssues(
+      [CAPTAIN_A],
+      since,
+      undefined,
+      signal,
+      "closed",
+    );
+
+    expect(closed.items.map(({ stateType }) => stateType)).toEqual([
+      "completed",
+    ]);
+    expect(closed.next).toBeDefined();
+
+    const continuation = await api.assignedIssues(
+      [CAPTAIN_A],
+      since,
+      closed.next,
+      signal,
+      "closed",
+    );
+
+    expect(continuation.items.map(({ stateType }) => stateType)).toEqual([
+      "canceled",
+    ]);
+
+    const urls = f.http.requests.map(
+      ({ path }) => new URLSearchParams(path.split("?")[1]),
+    );
+
+    expect(urls[0]?.getAll("stateType")).toEqual([
+      "triage",
+      "backlog",
+      "unstarted",
+      "started",
+    ]);
+    expect(urls[0]?.has("updatedSince")).toBe(false);
+    expect(urls.at(-1)?.getAll("stateType")).toEqual([
+      "completed",
+      "canceled",
+      "duplicate",
+    ]);
+    expect(urls.at(-1)?.get("updatedSince")).toBe(since);
+    expect(urls.at(-1)?.get("cursor")).toBe(closed.next ?? null);
+  } finally {
+    f.ledger.close();
+  }
 });
