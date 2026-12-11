@@ -17,7 +17,7 @@ import type {
 } from "./protocol";
 import type { ReplyDispatch } from "./reply-dispatch";
 import { closedAssignmentStates } from "./routes";
-import { waitingOnPerson } from "./waiting";
+import { waitState, waitingOnPerson } from "./waiting";
 
 export type { CaptainRef } from "./protocol";
 
@@ -1031,29 +1031,6 @@ export class DispatchPolling {
     return;
   }
 
-  /**
-   * Whether a tracked Ready issue waits on a person. A failed read holds only
-   * this issue for this poll, so other Ready issues still proceed.
-   */
-  private async readyWait(
-    issue: DispatchIssue,
-    signal: AbortSignal,
-  ): Promise<"waiting" | "clear" | "unknown"> {
-    try {
-      return (await waitingOnPerson(this.options.api, issue, signal))
-        ? "waiting"
-        : "clear";
-    } catch (error) {
-      signal.throwIfAborted();
-      this.options.log.warn(
-        { issue: issue.id, err: error },
-        "Agent dispatch could not read whether a Ready issue waits on a person; it retries on the next poll",
-      );
-
-      return "unknown";
-    }
-  }
-
   private async pollReady(signal: AbortSignal) {
     const roster = this.roster;
 
@@ -1106,7 +1083,12 @@ export class DispatchPolling {
 
         const wait =
           tracked && tracked.state !== "done"
-            ? await this.readyWait(issue, signal)
+            ? await waitState(this.options.api, issue, signal, (error) => {
+                this.options.log.warn(
+                  { issue: issue.id, err: error },
+                  "Agent dispatch could not read whether a Ready issue waits on a person; it retries on the next poll",
+                );
+              })
             : "clear";
 
         if (wait === "unknown") {

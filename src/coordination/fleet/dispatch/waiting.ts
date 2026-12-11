@@ -99,3 +99,23 @@ export async function waitingOnPerson(
     (await api.hasHumanDecision?.(issue.id, signal)) === true
   );
 }
+
+/**
+ * Whether an issue waits on a person, or "unknown" when the read fails, so a
+ * caller can hold just that issue for this poll and let others proceed.
+ */
+export async function waitState(
+  api: Parameters<typeof waitingOnPerson>[0],
+  issue: Parameters<typeof waitingOnPerson>[1],
+  signal: AbortSignal,
+  onError: (error: unknown) => void,
+): Promise<"waiting" | "clear" | "unknown"> {
+  try {
+    return (await waitingOnPerson(api, issue, signal)) ? "waiting" : "clear";
+  } catch (error) {
+    signal.throwIfAborted();
+    onError(error);
+
+    return "unknown";
+  }
+}
