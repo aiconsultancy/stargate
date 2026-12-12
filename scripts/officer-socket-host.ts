@@ -136,8 +136,8 @@ export function runOperatorCommand(
     });
 
     child.on("close", (code) => {
+      // Leave any SIGKILL timer running: it stops what is left in the group.
       clearTimeout(deadline);
-      clearTimeout(kill);
 
       if (failed || code !== 0) {
         reject(new Error("The operator command failed."));

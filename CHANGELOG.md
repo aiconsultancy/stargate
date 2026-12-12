@@ -23,9 +23,10 @@
 
 ### Changes
 
-- The optional `stargate_repos` officer MCP server lists the repositories a
-  fleet works on and checks one out or removes it through an operator-owned
-  action on a per-officer socket. It is off until an installer registers it.
+- The optional `repos` officer tool (`stargate_repos` when an installer
+  registers its MCP server as `stargate`) lists the repositories a fleet works
+  on and checks one out or removes it through an operator-owned action on a
+  per-officer socket. It is off until an installer registers it.
   See [agent profiles](docs/agents/agent-profiles.md#repository-tools).
 - The `stargate_serve` officer MCP server answers up to eight calls at once,
   instead of one at a time, as the repository refresh server already does.

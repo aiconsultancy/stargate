@@ -137,6 +137,35 @@ test("a timed-out operator command is stopped with everything it started", async
   }
 }, 60_000);
 
+test("a child that ignores SIGTERM is killed after its stopped command has exited", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "officer-command-")));
+  const pidFile = join(root, "child.pid");
+
+  try {
+    expect(
+      await runOperatorCommand(
+        [
+          "/bin/sh",
+          "-c",
+          `(trap '' TERM; exec sleep 60) > /dev/null & echo $! > "$0"; sleep 60`,
+        ],
+        [pidFile],
+        { milliseconds: 500, maximum: 4096 },
+      ).catch(() => "rejected"),
+    ).toBe("rejected");
+
+    const child = Number(readFileSync(pidFile, "utf8"));
+
+    for (let tries = 0; tries < 150 && alive(child); tries += 1) {
+      await Bun.sleep(100);
+    }
+
+    expect(alive(child)).toBe(false);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+}, 60_000);
+
 test("an operator command that ignores SIGTERM is killed five seconds later", async () => {
   const started = Date.now();
 
