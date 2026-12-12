@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rm,
   stat,
   symlink,
@@ -108,7 +109,11 @@ async function fixture(
   prepare?: (value: Baseline) => void,
   sources: Record<string, string> = {},
 ) {
-  const root = await mkdtemp(join(tmpdir(), "stargate-architecture-refresh-"));
+  // The script reports its root with symbolic links resolved, as on macOS /var.
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), "stargate-architecture-refresh-")),
+  );
+
   temporary.push(root);
 
   const policy: ArchitecturePolicy = {

@@ -750,6 +750,19 @@ describe("architecture policy mechanics", () => {
       "source-path:docs/design.md:src/missing.ts",
     ]);
   });
+
+  test("documentation checks a root reached through a symbolic link", async () => {
+    const root = await fixture({ "src/existing.ts": "" });
+    const link = `${root}-link`;
+    temporary.push(link);
+    await symlink(root, link);
+
+    const violations = await documentationViolations(link, {
+      "docs/design.md": "Current `./src/existing`.",
+    });
+
+    expect(violations).toEqual([]);
+  });
 });
 
 async function fixture(files: Record<string, string>) {

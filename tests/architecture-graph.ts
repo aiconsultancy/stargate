@@ -472,9 +472,12 @@ function documentedPaths(markdown: string) {
 }
 
 export async function documentationViolations(
-  root: string,
+  directory: string,
   documents: Record<string, string>,
 ): Promise<string[]> {
+  // Bun resolves module paths through symbolic links, such as macOS's /var.
+  // Resolve the root the same way, as buildGraph does.
+  const root = await realpath(directory);
   const failures: string[] = [];
 
   for (const [document, markdown] of Object.entries(documents)) {
