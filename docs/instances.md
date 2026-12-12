@@ -39,6 +39,13 @@ state, directories, gateway databases or Slack app credentials. Separate
 directories are logical isolation, not OS sandboxes. Configuring the same
 agent ID differently in two locations does not merge their sessions.
 
+`stargate service install` configures one Stargate instance for the current
+Linux user. It starts no OpenCode engines and provides no isolation between
+officers. For several officers on a shared or cloud host, use the
+[Subspace fleet installer](https://github.com/aiconsultancy/subspace/blob/main/subspace-installer/README.md).
+It sets up a Linux user and OpenCode engine per officer, one gateway user,
+and a UID-based firewall. See the [installation guide](https://github.com/aiconsultancy/subspace/blob/main/INSTALL.md).
+
 Drain-aware gateways on the same host/user share only private maintenance
 barrier and participant metadata for [restart drain](maintenance.md#restart-drain).
 Their jobs, crew state and credentials remain separate. Upgrade all participants
