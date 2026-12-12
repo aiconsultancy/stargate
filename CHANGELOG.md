@@ -10,10 +10,10 @@
 
 ### Changes
 
-- Officer preview calls for the same preview name run in arrival order, so a
-  withdrawal can no longer reach the broker before an earlier publish of that
-  preview. Waiting calls hold no execution slot, are limited to 8 per preview
-  and 64 in total, and can be cancelled before they start. See
+- Within one MCP server, officer preview calls for the same name run in arrival order.
+  A withdrawal can no longer reach the broker before an earlier publish of
+  that preview. Waiting calls hold no execution slot, are limited to 8 per
+  preview and 64 in total, and can be cancelled before they start. See
   [attachments](docs/attachments.md).
 
 ## 0.57.0
