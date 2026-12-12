@@ -57,6 +57,7 @@ async function result(child: ReturnType<typeof invoke>) {
   return output;
 }
 
+// It starts many Bun and Git processes: about 20 seconds on a heavily loaded machine.
 test("origin refresh and branch reads use a verified SHA without changing checkout or FETCH_HEAD", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "repo-refresh-")));
   const origin = join(root, "upstream");
@@ -211,7 +212,7 @@ test("origin refresh and branch reads use a verified SHA without changing checko
   } finally {
     rmSync(root, { force: true, recursive: true });
   }
-}, 20_000);
+}, 60_000);
 
 test("repository MCP relays only supported operations to the configured private socket", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "repo-tool-")));
