@@ -563,6 +563,7 @@ describe("affected-tests hook", () => {
       "docs/api.md",
       ["tests/api-v1-git-status.test.ts", "tests/architecture.test.ts"],
     ],
+    ["CHANGELOG.md", ["tests/release-version.test.ts"]],
     ["scripts/hooks/affected-tests.ts", ["tests/affected-tests-hook.test.ts"]],
     ["tests/architecture-graph.ts", ["tests/affected-tests-hook.test.ts"]],
     ["tests/claude-fixture.ts", ["tests/claude-backend.test.ts"]],

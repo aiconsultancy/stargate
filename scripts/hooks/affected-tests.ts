@@ -34,6 +34,10 @@ const readers = [
     tests: /^tests\/api-v1-git-status\.test\.ts$/,
   },
   {
+    path: /^CHANGELOG\.md$/,
+    tests: /^tests\/release-version\.test\.ts$/,
+  },
+  {
     path: /^scripts\/hooks\/affected-tests\.ts$/,
     tests: /^tests\/affected-tests-hook\.test\.ts$/,
   },

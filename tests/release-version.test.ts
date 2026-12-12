@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import {
   bumpFor,
   nextVersion,
@@ -74,4 +75,13 @@ test("release flag notes require explicit new flags, defaults and default-on dec
   expect(releaseNotes(["fix: a"], flags)).toContain(
     `## Feature flags\n\n${flags}`,
   );
+});
+
+// Checks catch a malformed flag section when it merges, not when a release runs.
+test("the changelog's Unreleased feature flags pass the release check", async () => {
+  const changelog = await Bun.file(
+    join(import.meta.dir, "..", "CHANGELOG.md"),
+  ).text();
+
+  expect(() => releaseFlagNotes(changelog)).not.toThrow();
 });
