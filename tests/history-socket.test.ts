@@ -1218,20 +1218,20 @@ test("history is opt-in and configuration rejects invalid bindings and collision
     socketPath: "/run/stargate/secondary/history/history.sock",
   });
 
-  expect(refused([primary, sibling])).toBe(true);
-
-  const separate = {
-    ...sibling,
-    backend: { ...sibling.backend, url: "http://127.0.0.1:4097" },
-  };
-
-  expect(refused([primary, separate])).toBe(false);
   expect(
-    refused([
-      primary,
-      { ...separate, fleetControl: { ...separate.fleetControl, history } },
-    ]),
-  ).toBe(true);
+    decode({ irc: [primary, sibling] }).irc.map(
+      ({ fleetControl }) => fleetControl?.history?.enabled,
+    ),
+  ).toEqual([true, true]);
+
+  for (const socketPath of [path, `${path}.lock`]) {
+    expect(() =>
+      decode({
+        irc: [primary, registration("secondary", { ...history, socketPath })],
+      }),
+    ).toThrow(`Multiple configured sockets or startup locks use ${socketPath}`);
+  }
+
   expect(() =>
     decode({
       irc: [primary],
@@ -1241,65 +1241,17 @@ test("history is opt-in and configuration rejects invalid bindings and collision
   ).toThrow("startup lock");
 });
 
-test("history needs a unique engine across enabled, disabled and unconfigured history bindings", () => {
-  const decode = Schema.decodeUnknownSync(configSchema);
+test("IRC history loads with a shared OpenCode pin on Slack or Teams", async () => {
+  const { parent } = await socketDirectory();
+  const file = join(parent, "config.json");
 
-  const primary = registration("primary", {
+  const history = {
     enabled: true,
     scope: "own-engine",
     socketPath: "/run/stargate/primary/history.sock",
-  });
+  } as const;
 
-  const sibling = registration("secondary", { enabled: false });
-  const { fleetControl: _unused, ...unconfigured } = sibling;
-
-  for (const binding of [sibling, unconfigured]) {
-    for (const url of [
-      "http://localhost:4096",
-      "http://LOCALHOST.:4096",
-      "http://127.32.0.2:4096",
-      "http://[::1]:4096",
-      "http://[::ffff:127.0.0.1]:4096",
-      "http://[0:0:0:0:0:FFFF:7FFF:FFFF]:4096",
-    ]) {
-      const shared = { ...binding, backend: { ...binding.backend, url } };
-      expect(() => decode({ irc: [shared, primary] })).toThrow(
-        "needs its own OpenCode engine",
-      );
-      expect(() => decode({ irc: [primary, shared] })).toThrow(
-        "needs its own OpenCode engine",
-      );
-    }
-  }
-
-  expect(() =>
-    decode({
-      irc: [
-        {
-          ...primary,
-          backend: { ...primary.backend, url: "https://Engine.Example.:443" },
-        },
-        {
-          ...sibling,
-          backend: { ...sibling.backend, url: "https://engine.example" },
-        },
-      ],
-    }),
-  ).toThrow("needs its own OpenCode engine");
-  expect(decode({ irc: [registration("primary"), sibling] }).irc).toHaveLength(
-    2,
-  );
-});
-
-test("history checks OpenCode engine origins bound to Slack and Teams officers", () => {
-  const decode = Schema.decodeUnknownSync(configSchema);
-
-  const primary = registration("primary", {
-    enabled: true,
-    scope: "own-engine",
-    socketPath: "/run/stargate/primary/history.sock",
-  });
-
+  const primary = registration("primary", history);
   const backend = primary.backend;
   const secondary = "secondary";
 
@@ -1320,26 +1272,22 @@ test("history checks OpenCode engine origins bound to Slack and Teams officers",
     ["bots", bot(secondary)],
     ["teams", teams],
   ] as const) {
-    const config = { irc: [primary], subspaceAgents };
+    await writeFile(
+      file,
+      JSON.stringify({
+        irc: [primary],
+        subspaceAgents,
+        [channel]: [{ ...entry, backend }],
+      }),
+    );
 
-    expect(() =>
-      decode({ ...config, [channel]: [{ ...entry, backend }] }),
-    ).toThrow("needs its own OpenCode engine");
-    expect(
-      decode({
-        ...config,
-        [channel]: [
-          {
-            ...entry,
-            backend: { ...backend, url: "http://[::ffff:128.0.0.1]:4096" },
-          },
-        ],
-      })[channel],
-    ).toHaveLength(1);
+    const config = await loadConfig(file);
+    expect(config.irc[0]?.fleetControl?.history).toEqual(history);
+    expect(config[channel][0]?.backend).toMatchObject(backend);
   }
 });
 
-test("history allows the owning ship's crew and refuses another ship's crew on its engine", () => {
+test("history allows crew from either IRC registration to share its engine", () => {
   const decode = Schema.decodeUnknownSync(configSchema);
 
   const primary = registration("primary", {
@@ -1367,21 +1315,18 @@ test("history allows the owning ship's crew and refuses another ship's crew on i
     crew: [{ ...crew, channels: secondary.channels }],
   };
 
-  expect(() => decode({ irc: [primary, otherShip] })).toThrow(
-    "needs its own OpenCode engine",
-  );
   expect(
     decode({
       irc: [{ ...primary, crew: [{ ...crew, channels: primary.channels }] }],
     }).irc[0]?.fleetControl?.history?.enabled,
   ).toBe(true);
   expect(
-    decode({ irc: [registration("primary", { enabled: false }), otherShip] })
-      .irc[0]?.fleetControl?.history?.enabled,
-  ).toBe(false);
+    decode({ irc: [primary, otherShip] }).irc[0]?.fleetControl?.history
+      ?.enabled,
+  ).toBe(true);
 });
 
-test("history refuses loopback aliases used by Slack and Teams participant engines", () => {
+test("history allows Slack and Teams participants to use a loopback alias of its engine", () => {
   const decode = Schema.decodeUnknownSync(configSchema);
 
   const primary = registration("primary", {
@@ -1428,13 +1373,10 @@ test("history refuses loopback aliases used by Slack and Teams participant engin
   ];
 
   for (const config of configs) {
-    expect(() => decode({ ...config, irc: [primary] })).toThrow(
-      "needs its own OpenCode engine",
-    );
     expect(
-      decode({ ...config, irc: [registration("primary", { enabled: false })] })
-        .irc[0]?.fleetControl?.history?.enabled,
-    ).toBe(false);
+      decode({ ...config, irc: [primary] }).irc[0]?.fleetControl?.history
+        ?.enabled,
+    ).toBe(true);
   }
 });
 

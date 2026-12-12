@@ -15,7 +15,6 @@ import {
   settingsRefine,
   settingsStruct,
 } from "../../config/settings-schema";
-import { canonicalHttpOrigin } from "../../lib/loopback";
 
 const fleetIdentifier = Schema.String.check(Schema.isMinCodePoints(1))
   .check(Schema.isMaxCodePoints(256))
@@ -363,63 +362,28 @@ export const fleetControlSchema = settingsStruct({
 
 export type FleetControlConfig = typeof fleetControlSchema.Type;
 
-type EngineRegistration = {
-  id: string;
-  backend: { type: string; url?: string | undefined };
-};
-
-type ChatRegistration = EngineRegistration & {
-  participants?: { backend: { url: string } } | undefined;
-};
-
 type HistoryRegistrations = DashboardSocketConfig & {
-  irc: readonly (EngineRegistration & {
-    crew: readonly Pick<EngineRegistration, "backend">[];
+  irc: readonly {
     fleetControl?:
       | Pick<FleetControlConfig, "socketPath" | "history">
       | undefined;
-  })[];
-  bots: readonly ChatRegistration[];
-  teams: readonly (ChatRegistration & { socketPath: string })[];
+  }[];
+  teams: readonly { socketPath: string }[];
   api?: { listen: string } | undefined;
   subspaceAgents?: SubspaceAgentsConfig | undefined;
 };
-
-function openCodeOrigin({ type, url }: EngineRegistration["backend"]) {
-  return type === "opencode" && url ? canonicalHttpOrigin(url) : undefined;
-}
-
-function effectiveOpenCodeEngines({ irc, bots, teams }: HistoryRegistrations) {
-  // The top-level registration owns every backend created for its ship or chat.
-  return [
-    ...irc.flatMap(({ id, backend, crew }) =>
-      [backend, ...crew.map((member) => member.backend)].map((member) => ({
-        owner: id,
-        origin: openCodeOrigin(member),
-      })),
-    ),
-    ...[...bots, ...teams].flatMap(({ id, backend, participants }) => [
-      { owner: id, origin: openCodeOrigin(backend) },
-      ...(participants
-        ? [{ owner: id, origin: canonicalHttpOrigin(participants.backend.url) }]
-        : []),
-    ]),
-  ].filter(({ origin }) => origin !== undefined);
-}
 
 export const historyConfigCheck = (baseDirectory?: string) =>
   settingsCheck<HistoryRegistrations>((config, context) => {
     const { api, irc, teams, dashboardSocket, subspaceAgents } = config;
 
-    const enabled = irc.flatMap((registration, index) => {
-      const history = registration.fleetControl?.history;
+    const historyPaths = irc.flatMap(({ fleetControl }) => {
+      const history = fleetControl?.history;
 
-      return history?.enabled
-        ? [{ registration, index, path: history.socketPath }]
-        : [];
+      return history?.enabled ? [history.socketPath] : [];
     });
 
-    if (enabled.length === 0) {
+    if (historyPaths.length === 0) {
       return;
     }
 
@@ -440,7 +404,7 @@ export const historyConfigCheck = (baseDirectory?: string) =>
             ),
           ]
         : []),
-      ...enabled.map(({ path }) => path),
+      ...historyPaths,
     ];
 
     const privatePath = dashboardSocket ? undefined : dashboardPath;
@@ -455,27 +419,6 @@ export const historyConfigCheck = (baseDirectory?: string) =>
       }
 
       sockets.add(path);
-    }
-
-    const engines = effectiveOpenCodeEngines(config);
-
-    for (const { registration, index } of enabled) {
-      const origin = openCodeOrigin(registration.backend);
-
-      if (
-        origin &&
-        engines.some(
-          (engine) =>
-            engine.origin === origin && engine.owner !== registration.id,
-        )
-      ) {
-        context.addIssue({
-          code: "custom",
-          path: ["irc", index, "fleetControl", "history"],
-          message:
-            "An IRC registration with a history socket needs its own OpenCode engine",
-        });
-      }
     }
   });
 
