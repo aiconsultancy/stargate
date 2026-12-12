@@ -32,6 +32,13 @@ these forms.
   [history socket](fleet-tools.md#enable-the-history-socket). Use an absolute,
   normalised path. This form takes no URL or credential settings.
 
+The socket serves every session held by the registration's pinned OpenCode
+engine, including sessions from any other registration, crew member or
+participant that uses the same engine. `stargate_history` applies the configured
+`team.historyScope` to its results from either connector. The operator controls
+engine sharing. To keep officers' histories apart, assign each officer a
+separate OpenCode engine.
+
 For example, set these fields in the crew plugin's `team` object.
 
 ```json
