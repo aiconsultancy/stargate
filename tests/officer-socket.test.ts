@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
+import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { relayLine, runBounded } from "../scripts/officer-socket";
@@ -42,48 +42,69 @@ test("bounded handling runs every item with no more than the limit at once", asy
   expect(handled.toSorted()).toEqual([0, 1, 2, 3, 4, 5]);
 });
 
-test("a relay returns the first answer line and rejects a missing or silent socket", async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "officer-socket-")));
-  const answering = join(root, "answering.sock");
-  const silent = join(root, "silent.sock");
+async function listen(server: Server, path: string) {
+  await new Promise<void>((resolve) => {
+    server.listen(path, resolve);
+  });
+}
 
-  const answers = createServer((client) => {
+test("a relay returns the first line of the answer", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "officer-socket-")));
+  const socket = join(root, "answering.sock");
+
+  const server = createServer((client) => {
     client.once("data", () => {
       client.end(`one\ntwo\n${"x".repeat(200)}\n`);
     });
   });
 
-  const nothing = createServer(() => {});
-
-  await Promise.all(
-    [
-      [answers, answering],
-      [nothing, silent],
-    ].map(
-      ([server, path]) =>
-        new Promise<void>((resolve) => {
-          (server as typeof answers).listen(path as string, resolve);
-        }),
-    ),
-  );
+  await listen(server, socket);
 
   try {
-    expect(await relayLine(answering, { ask: 1 }, limits)).toBe("one\n");
+    expect(await relayLine(socket, { ask: 1 }, limits)).toBe("one\n");
+  } finally {
+    await closeServer(server);
+    rmSync(root, { force: true, recursive: true });
+  }
+}, 30_000);
+
+test("a relay rejects a missing socket and gives up on a silent one", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "officer-socket-")));
+  const socket = join(root, "silent.sock");
+  const connections = new Set<Socket>();
+
+  // Read and drop each request, and never answer.
+  const server = createServer((client) => {
+    connections.add(client);
+    client.resume();
+  });
+
+  await listen(server, socket);
+
+  try {
     expect(
       await relayLine(join(root, "missing.sock"), {}, limits).catch(
         () => "rejected",
       ),
     ).toBe("rejected");
+
+    const started = Date.now();
+
     expect(
-      await relayLine(silent, {}, { milliseconds: 200, maximum: 4096 }).catch(
+      await relayLine(socket, {}, { milliseconds: 200, maximum: 4096 }).catch(
         () => "rejected",
       ),
     ).toBe("rejected");
+    expect(Date.now() - started).toBeLessThan(10_000);
   } finally {
-    await Promise.all([closeServer(answers), closeServer(nothing)]);
+    for (const connection of connections) {
+      connection.destroy();
+    }
+
+    await closeServer(server);
     rmSync(root, { force: true, recursive: true });
   }
-});
+}, 30_000);
 
 test("an operator command gets its arguments, a fixed environment and no say in why it failed", async () => {
   expect(
