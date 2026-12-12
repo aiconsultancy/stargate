@@ -38,9 +38,11 @@ settings. Pi mail uses the existing mail routes, without a direct notification.
 
 The gateway reuses the installed release metadata and `CHANGELOG.md`. Versioned
 bullet summaries newer than the last confirmed notice are included, with a link
-to the target release notes. `Unreleased` bullets belong to the installed
-version. A checkout has no release version and cannot provide a release link.
-Older changes absent from the shipped changelog are not invented.
+to the target release notes. Each change is the first source line of a
+top-level `- ` item, cut to 300 characters, and a notice lists at most 10.
+`Unreleased` bullets belong to the installed version. A checkout has no
+release version and cannot provide a release link. Older changes absent from
+the shipped changelog are not invented.
 
 The crew plugin's registered tool listing supplies Stargate tool names and
 hashes of their descriptions and schemas. Added, removed and changed names are
