@@ -791,6 +791,22 @@ describe("architecture baseline refresh", () => {
     ).toContain("Receipt output must be outside");
     expect(await readFile(join(root, BASELINE), "utf8")).toBe(before);
   });
+
+  test("reports a root given through a symbolic link with the link resolved", async () => {
+    const { root, base } = await fixture();
+    const link = `${root}-link`;
+    temporary.push(link);
+    await symlink(root, link);
+
+    const outside = await mkdtemp(
+      join(tmpdir(), "stargate-architecture-receipt-"),
+    );
+
+    temporary.push(outside);
+    const output = join(outside, "receipt.json");
+    expect(run(link, base, "--output", output).status).toBe(0);
+    expect(JSON.parse(await readFile(output, "utf8"))).toMatchObject({ root });
+  });
 });
 
 describe("named architecture closure additions", () => {

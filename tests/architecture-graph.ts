@@ -592,6 +592,8 @@ async function projectFiles(root: string, directories?: readonly string[]) {
   ).flat();
 }
 
+// Callers resolve root with realpath once, at each public entry point.
+// Bun.resolveSync returns real paths, and inside() compares them with root.
 async function resolveLocal(
   root: string,
   from: string,
@@ -666,6 +668,7 @@ async function resolveLocal(
   return portable(relative(root, target));
 }
 
+// Takes a root already resolved with realpath, as resolveLocal does.
 async function resolveSource(
   root: string,
   from: string,
