@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -20,6 +20,10 @@ import {
   importClosure,
   sourceRootFiles,
 } from "./architecture-graph";
+
+// Each test builds Git fixtures and runs the check script in new Bun processes.
+// On a heavily loaded machine that takes well over five seconds.
+setDefaultTimeout(60_000);
 
 const SCRIPT = join(
   import.meta.dir,

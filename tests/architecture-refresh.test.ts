@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmod,
@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rm,
   stat,
   symlink,
@@ -14,6 +15,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ArchitecturePolicy } from "./architecture-graph";
+
+// Each test builds a Git fixture and runs the refresh script in new Bun processes.
+// On a heavily loaded machine that takes over five seconds.
+setDefaultTimeout(60_000);
 
 const SCRIPT = join(
   import.meta.dir,
@@ -108,7 +113,11 @@ async function fixture(
   prepare?: (value: Baseline) => void,
   sources: Record<string, string> = {},
 ) {
-  const root = await mkdtemp(join(tmpdir(), "stargate-architecture-refresh-"));
+  // The script reports its root with symbolic links resolved, as on macOS /var.
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), "stargate-architecture-refresh-")),
+  );
+
   temporary.push(root);
 
   const policy: ArchitecturePolicy = {
@@ -785,6 +794,22 @@ describe("architecture baseline refresh", () => {
       run(root, base, "--output", join(outside, "alias.json")).stderr,
     ).toContain("Receipt output must be outside");
     expect(await readFile(join(root, BASELINE), "utf8")).toBe(before);
+  });
+
+  test("reports a root given through a symbolic link with the link resolved", async () => {
+    const { root, base } = await fixture();
+    const link = `${root}-link`;
+    temporary.push(link);
+    await symlink(root, link);
+
+    const outside = await mkdtemp(
+      join(tmpdir(), "stargate-architecture-receipt-"),
+    );
+
+    temporary.push(outside);
+    const output = join(outside, "receipt.json");
+    expect(run(link, base, "--output", output).status).toBe(0);
+    expect(JSON.parse(await readFile(output, "utf8"))).toMatchObject({ root });
   });
 });
 

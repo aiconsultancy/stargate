@@ -472,9 +472,12 @@ function documentedPaths(markdown: string) {
 }
 
 export async function documentationViolations(
-  root: string,
+  directory: string,
   documents: Record<string, string>,
 ): Promise<string[]> {
+  // Bun resolves module paths through symbolic links, such as macOS's /var.
+  // Resolve the root the same way, as buildGraph does.
+  const root = await realpath(directory);
   const failures: string[] = [];
 
   for (const [document, markdown] of Object.entries(documents)) {
@@ -589,6 +592,8 @@ async function projectFiles(root: string, directories?: readonly string[]) {
   ).flat();
 }
 
+// Callers resolve root with realpath once, at each public entry point.
+// Bun.resolveSync returns real paths, and inside() compares them with root.
 async function resolveLocal(
   root: string,
   from: string,
@@ -663,6 +668,7 @@ async function resolveLocal(
   return portable(relative(root, target));
 }
 
+// Takes a root already resolved with realpath, as resolveLocal does.
 async function resolveSource(
   root: string,
   from: string,

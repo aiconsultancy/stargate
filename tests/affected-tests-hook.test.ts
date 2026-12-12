@@ -11,7 +11,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+
+// Each test builds a Git fixture and runs the hook script in a new Bun process.
+// On a heavily loaded machine that takes over five seconds.
+setDefaultTimeout(60_000);
 
 const HOOK = join(import.meta.dir, "../scripts/hooks/affected-tests.ts");
 

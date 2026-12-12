@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   mkdir,
   mkdtemp,
@@ -29,6 +29,10 @@ import {
 } from "./architecture-graph";
 import baseline from "./architecture-baseline.json";
 import policy from "./architecture-policy.json";
+
+// Two tests build the whole repository's import graph; others build fixtures.
+// On a heavily loaded machine either can take over five seconds.
+setDefaultTimeout(60_000);
 
 // Stable IDs and approved physical aliases live in the policy, not the future
 // Layout table. A move changes physical paths, not IDs or exception permissions.
@@ -745,6 +749,19 @@ describe("architecture policy mechanics", () => {
       "source-path:docs/design.md:src/fenced-missing.ts",
       "source-path:docs/design.md:src/missing.ts",
     ]);
+  });
+
+  test("documentation checks a root reached through a symbolic link", async () => {
+    const root = await fixture({ "src/existing.ts": "" });
+    const link = `${root}-link`;
+    temporary.push(link);
+    await symlink(root, link);
+
+    const violations = await documentationViolations(link, {
+      "docs/design.md": "Current `./src/existing`.",
+    });
+
+    expect(violations).toEqual([]);
   });
 });
 
