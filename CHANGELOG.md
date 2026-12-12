@@ -4,20 +4,21 @@
 
 ### Feature flags
 
-- New flag: `backend.quotaNoticeAfterMs` enables OpenCode usage-limit notices
-  for Slack and Teams. The default is off.
-- New flag: `access.replyToDeniedRequests` enables fixed permission replies
-  for Slack and Teams. The default is off.
-- New flag: `projectChatAccess` uses an external API for typed project requests
-  in configured Slack and Teams direct conversations. The default is off.
-- New flag: Teams `access.projectOnly` uses project chat as the registration's
-  only authority for requests. The default is off.
-- New setting: Teams project chat routes with `conversationKind: "groupChat"`
-  use the project's API permissions for verified @mentions and send replies to
-  the requesting member. Existing routes keep their direct-chat behaviour.
-- New setting: Teams project chat routes with `handler: "agent"` let verified
-  Contributors and Viewers use the registration's agent in the group. The
-  setting is off by default.
+- New flags: four, each off by default.
+  - `backend.quotaNoticeAfterMs` enables OpenCode usage-limit notices for
+    Slack and Teams.
+  - `access.replyToDeniedRequests` enables fixed permission replies for Slack
+    and Teams.
+  - `projectChatAccess` uses an external API for typed project requests in
+    configured Slack and Teams direct conversations.
+  - Teams `access.projectOnly` uses project chat as the registration's only
+    authority for requests.
+- New settings: two, for Teams project chat routes.
+  - `conversationKind: "groupChat"` uses the project's API permissions for
+    verified @mentions and sends replies to the requesting member. Existing
+    routes keep their direct-chat behaviour.
+  - `handler: "agent"` lets verified Contributors and Viewers use the
+    registration's agent in the group. It is off by default.
 - Default changes: none.
 - Enabled by default: none.
 
@@ -52,6 +53,16 @@
 - Agent dispatch pauses pick-up requests and offers while an issue waits
   on a person. Assignment handoffs stay paused across restarts and
   reassignments. A fleet operator can resume an unchanged assignment.
+
+## 0.56.0
+
+### Feature flags
+
+- New flags: none.
+- Default changes: none.
+- Enabled by default: none.
+
+### Changes
 
 - The shared officer file tool can read issue attachments through a configured
   tracker reader for Slack, Teams and IRC file replies.
