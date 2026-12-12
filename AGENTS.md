@@ -238,7 +238,8 @@ the release turns on by default.
 Main pushes run Checks only; they never publish a release. The manual Release
 workflow defaults to a read-only preview (`dry_run=true`). Publication requires
 `dry_run=false` on a `main` commit whose **Quality checks** passed; there is no
-separate release approval gate. Before dispatching a release, update
-`CHANGELOG.md`'s Unreleased Feature flags section: new flags with defaults,
-default changes, and flags enabled by default. Use explicit `none` entries when
-no flags change.
+separate release approval gate. Keep `CHANGELOG.md`'s Unreleased Feature
+flags section current with every change: new flags with defaults, default
+changes, and flags enabled by default. Use explicit `none` entries when no
+flags change. **Quality checks** refuse a section the release script would
+refuse.

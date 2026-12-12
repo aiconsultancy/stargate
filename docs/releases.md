@@ -75,8 +75,11 @@ old value and new value. List flags enabled by default in this release,
 or write `none`. Keep the section current for the complete unreleased range;
 after publication, move it under the released version and start a fresh
 Unreleased section. The version script refuses missing or incomplete flag
-sections. Published notes include commit subjects since the last tag and
-this flag section. Default changes require their own code/configuration
+sections, and **Quality checks** run the same check on every change, so a
+fresh Unreleased section starts with the three decisions set to `none`.
+Update notices show agents only the first line of each top-level item, so
+name every new flag and its default on that line. Published notes include
+commit subjects since the last tag and this flag section. Default changes require their own code/configuration
 change; approving a release does not toggle a host's settings.
 
 ## Preview and publish a release
