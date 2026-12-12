@@ -1,8 +1,14 @@
-import { chmod, lstat, mkdir, realpath, stat } from "node:fs/promises";
-import { basename, dirname, resolve } from "node:path";
+import { chmod, mkdir, stat } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import { atomicWrite } from "../../automation/maintenance/nightly/files";
+import {
+  openSnapshotLeaf,
+  publishPinnedFile,
+  requireQuotaSnapshotSupport,
+  withSnapshotPath,
+} from "./collector-snapshot";
 import {
   type GuardState,
   type QuotaBalanceSnapshot,
@@ -39,6 +45,36 @@ function allowMissing(error: NodeJS.ErrnoException) {
   }
 }
 
+const separateStateFile = "Usage guard requires a separate regular state file";
+
+async function readPinnedState(path: string) {
+  const file = await openSnapshotLeaf(path).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ELOOP") {
+        throw new Error(separateStateFile);
+      }
+
+      allowMissing(error);
+    },
+  );
+
+  if (!file) {
+    return;
+  }
+
+  try {
+    const info = await file.stat();
+
+    if (!info.isFile() || info.nlink > 1) {
+      throw new Error(separateStateFile);
+    }
+
+    return { state: await readUsageGuard(file), mode: info.mode };
+  } finally {
+    await file.close();
+  }
+}
+
 export class UsageGuard {
   private readonly messages = new Map<string, string>();
 
@@ -51,45 +87,41 @@ export class UsageGuard {
     private readonly now = Date.now,
   ) {}
 
-  private async checkStateFile() {
-    const { snapshotFile, stateFile } = this.config;
-
-    if (!snapshotFile) {
-      return;
-    }
-
-    const directory = await realpath(dirname(stateFile)).catch(allowMissing);
-
-    const statePath = resolve(
-      directory ?? dirname(stateFile),
-      basename(stateFile),
-    );
-
-    const info = await lstat(statePath).catch(allowMissing);
-
-    if (
-      resolve(stateFile) === snapshotFile ||
-      statePath === snapshotFile ||
-      (info && (!info.isFile() || info.nlink > 1))
-    ) {
-      throw new Error("Usage guard requires a separate regular state file");
-    }
-  }
-
-  private async save(state: GuardState) {
-    await this.checkStateFile();
-    await atomicWrite(
-      this.config.stateFile,
-      JSON.stringify(state) + "\n",
-      0o644,
-    );
-  }
-
   private warn(key: string, message: string, fields: Record<string, string>) {
     if (this.messages.get(key) !== message) {
       this.messages.set(key, message);
       this.log.warn(fields, message);
     }
+  }
+
+  private async checkStateDirectory(directory: string, path = directory) {
+    if (((await stat(path)).mode & 0o001) === 0) {
+      this.warn(
+        "permissions",
+        "Usage guard state directory must be traversable by crew engine users",
+        { directory },
+      );
+    }
+  }
+
+  private async prepareDirectState() {
+    const { stateFile } = this.config;
+    const directory = resolve(dirname(stateFile));
+    const created = await mkdir(directory, { recursive: true, mode: 0o755 });
+
+    if (created) {
+      for (let path = directory; ; path = dirname(path)) {
+        await chmod(path, 0o755);
+
+        if (path === created) {
+          break;
+        }
+      }
+    } else {
+      await this.checkStateDirectory(directory);
+    }
+
+    return (await stat(stateFile).catch(allowMissing))?.mode;
   }
 
   public async tick(signal: AbortSignal) {
@@ -110,12 +142,57 @@ export class UsageGuard {
     }
 
     signal.throwIfAborted();
-    await this.checkStateFile();
 
+    const { snapshotFile, stateFile } = this.config;
+
+    if (!snapshotFile) {
+      await this.updatePolicy(snapshot, signal);
+
+      return;
+    }
+
+    requireQuotaSnapshotSupport();
+    const statePath = resolve(stateFile);
+    const owner = process.getuid?.();
+
+    if (statePath === snapshotFile || owner === undefined) {
+      throw new Error(separateStateFile);
+    }
+
+    await withSnapshotPath(
+      statePath,
+      owner,
+      async (path) => {
+        await this.checkStateDirectory(dirname(statePath), dirname(path));
+        await this.updatePolicy(snapshot, signal, path);
+      },
+      true,
+    );
+  }
+
+  private async updatePolicy(
+    snapshot: QuotaBalanceSnapshot,
+    signal: AbortSignal,
+    pinnedPath?: string,
+  ) {
+    const { stateFile } = this.config;
     const now = this.now();
-    const before = await readUsageGuard(this.config.stateFile);
+    const stored = pinnedPath ? await readPinnedState(pinnedPath) : undefined;
+
+    const before = pinnedPath
+      ? (stored?.state ?? {})
+      : await readUsageGuard(stateFile);
+
     const after: Record<string, Receipt> = {};
     const observed = new Set<string>();
+
+    const save = (state: GuardState) => {
+      const contents = JSON.stringify(state) + "\n";
+
+      return pinnedPath
+        ? publishPinnedFile(pinnedPath, contents)
+        : atomicWrite(stateFile, contents, 0o644);
+    };
 
     for (const [provider, settings] of Object.entries(this.config.providers)) {
       const previous = Object.hasOwn(before, provider)
@@ -206,26 +283,8 @@ export class UsageGuard {
     }
 
     signal.throwIfAborted();
-    const directory = resolve(dirname(this.config.stateFile));
-    const created = await mkdir(directory, { recursive: true, mode: 0o755 });
 
-    if (created) {
-      for (let path = directory; ; path = dirname(path)) {
-        await chmod(path, 0o755);
-
-        if (path === created) {
-          break;
-        }
-      }
-    } else if (!((await stat(directory)).mode & 0o001)) {
-      this.warn(
-        "permissions",
-        "Usage guard state directory must be traversable by crew engine users",
-        { directory },
-      );
-    }
-
-    const mode = (await stat(this.config.stateFile).catch(allowMissing))?.mode;
+    const mode = pinnedPath ? stored?.mode : await this.prepareDirectState();
 
     // Publish all cutoffs before touching IRC. Simultaneous crossings cannot
     // Wait on an offline captain before taking effect.
@@ -233,14 +292,14 @@ export class UsageGuard {
       JSON.stringify(before) !== JSON.stringify(after) ||
       (mode !== undefined && (mode & 0o777) !== 0o644)
     ) {
-      await this.save(after);
+      await save(after);
     }
 
     for (const provider of observed) {
       const receipt = after[provider];
 
       if (receipt?.notice) {
-        await this.notify(provider, receipt, after, signal);
+        await this.notify(provider, receipt, () => save(after), signal);
       }
     }
   }
@@ -248,7 +307,7 @@ export class UsageGuard {
   private async notify(
     provider: string,
     receipt: Receipt,
-    state: GuardState,
+    save: () => Promise<void>,
     signal: AbortSignal,
   ) {
     if (!receipt.notice) {
@@ -306,14 +365,14 @@ export class UsageGuard {
       signal.throwIfAborted();
       this.messages.delete(key);
       receipt.attempted = [...receipt.attempted, account];
-      await this.save(state);
+      await save();
 
       try {
         if ((await send()) === "retry") {
           receipt.attempted = receipt.attempted.filter(
             (item) => item !== account,
           );
-          await this.save(state);
+          await save();
           this.warn(key, "Usage guard notice was not sent; will retry", fields);
         }
       } catch {

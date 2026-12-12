@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { open, readFile } from "node:fs/promises";
+import { type BigIntStats, constants } from "node:fs";
+import { type FileHandle, open, readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { Option, Schema } from "effect";
 import type { Logger } from "pino";
@@ -528,7 +528,7 @@ export async function readPluginQuota(
   }
 
   const matches = [];
-  const counts = new Map<string, number>();
+  const groups = new Map<string, { count: number; last: number }>();
 
   for (const file of credentials) {
     const discovered = file.provider ?? file.type;
@@ -553,14 +553,20 @@ export async function readPluginQuota(
     }
 
     matches.push({ file, provider, base });
-    counts.set(provider, (counts.get(provider) ?? 0) + 1);
+    groups.set(provider, {
+      count: (groups.get(provider)?.count ?? 0) + 1,
+      last: matches.length,
+    });
   }
 
   // Budget whole providers before polling. A partial set can clear a pause.
   const overflow = new Set<string>();
   let remaining = maxPluginAccounts;
 
-  for (const [provider, count] of counts) {
+  // Providers completed within the old first-20 window keep their slots.
+  for (const [provider, { count }] of [...groups].toSorted(
+    ([, a], [, b]) => a.last - b.last,
+  )) {
     if (count > remaining) {
       log?.warn(
         { provider, count, limit: maxPluginAccounts },
@@ -645,6 +651,8 @@ export async function readPluginQuota(
   return accounts;
 }
 
+export type QuotaFileIdentity = Pick<BigIntStats, "dev" | "ino">;
+
 /** One opt-in reader per host binding. No URL/auth/reset controls reach callers. */
 export class QuotaReader {
   private readonly config: typeof quotaConfigSchema.Type | undefined;
@@ -656,6 +664,7 @@ export class QuotaReader {
     private readonly monitoredProviders: readonly Provider[] = providers,
     private readonly allowedPluginProviders?: readonly string[],
     private readonly log?: Pick<Logger, "warn">,
+    private readonly onKeyOpened?: (identity: QuotaFileIdentity) => void,
   ) {
     this.config =
       config === undefined
@@ -942,13 +951,15 @@ export class QuotaReader {
     );
 
     try {
-      const stat = await file.stat();
+      const stat = await file.stat({ bigint: true });
+
+      this.onKeyOpened?.(stat);
 
       if (
         !stat.isFile() ||
-        (stat.mode & 0o077) !== 0 ||
-        stat.uid !== process.getuid?.() ||
-        stat.size > 4096
+        (stat.mode & 0o077n) !== 0n ||
+        Number(stat.uid) !== process.getuid?.() ||
+        stat.size > 4096n
       ) {
         throw new Error("Private quota key required");
       }
@@ -1111,8 +1122,10 @@ const decodeLegacyQuotaPolicy = Schema.decodeUnknownSync(
 
 export type GuardState = typeof guardStateSchema.Type;
 
-export async function readUsageGuard(path: string): Promise<GuardState> {
-  const raw = await readFile(path, "utf8").catch(
+export async function readUsageGuard(
+  input: string | FileHandle,
+): Promise<GuardState> {
+  const raw = await readFile(input, "utf8").catch(
     (error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") {
         return null;

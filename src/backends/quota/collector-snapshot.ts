@@ -3,6 +3,7 @@ import { accessSync, constants, statfsSync } from "node:fs";
 import {
   type FileHandle,
   lstat,
+  mkdir,
   open,
   realpath,
   rename,
@@ -17,6 +18,7 @@ import {
   settingsStruct,
 } from "../../config/settings-schema";
 import {
+  type QuotaFileIdentity,
   QuotaReader,
   maxPluginAccounts,
   pluginQuotaProviderSchema,
@@ -94,10 +96,37 @@ export function requireQuotaSnapshotSupport() {
   );
 }
 
-async function withSnapshotPath<T>(
+const directoryFlags =
+  constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY;
+
+async function openSnapshotDirectory(path: string, create: boolean) {
+  try {
+    return { file: await open(path, directoryFlags), created: false };
+  } catch (error) {
+    if (!create || (error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+
+  const created = await mkdir(path, { mode: 0o755 }).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") {
+        throw error;
+      }
+
+      return false;
+    },
+  );
+
+  return { file: await open(path, directoryFlags), created };
+}
+
+export async function withSnapshotPath<T>(
   path: string,
   owner: number,
   use: (verifiedPath: string) => Promise<T>,
+  createParents = false,
 ): Promise<T> {
   if (!isAbsolute(path) || resolve(path) !== path || path === dirname(path)) {
     throw new QuotaSnapshotReadError("Invalid quota snapshot path");
@@ -112,39 +141,39 @@ async function withSnapshotPath<T>(
 
   const root = ancestors.pop() ?? "/";
 
-  const flags =
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY;
-
-  let parent: FileHandle = await open(root, flags);
+  let parent: FileHandle = await open(root, directoryFlags);
 
   try {
-    const verify = async (dir: string) => {
+    const verify = async () => {
       const info = await parent.stat();
-
-      const pinnedStickyAncestor =
-        dir !== directory && (info.mode & 0o1000) !== 0;
 
       if (
         !info.isDirectory() ||
         (info.uid !== 0 && info.uid !== owner) ||
-        ((info.mode & 0o022) !== 0 && !pinnedStickyAncestor)
+        (info.mode & 0o022) !== 0
       ) {
         throw new QuotaSnapshotReadError("Untrusted quota snapshot directory");
       }
     };
 
-    await verify(root);
+    await verify();
 
     for (const dir of ancestors.toReversed()) {
       const previous = parent;
 
       // Resolve each component from its open, verified parent.
-      parent = await open(
+      const { file, created } = await openSnapshotDirectory(
         `/proc/self/fd/${previous.fd}/${basename(dir)}`,
-        flags,
+        createParents,
       );
+
+      parent = file;
       await previous.close();
-      await verify(dir);
+      await verify();
+
+      if (created) {
+        await parent.chmod(0o755);
+      }
     }
 
     // Keep the output directory open throughout the read or publication.
@@ -154,7 +183,7 @@ async function withSnapshotPath<T>(
   }
 }
 
-function missingFile(error: NodeJS.ErrnoException) {
+function missingFile(error: NodeJS.ErrnoException): undefined {
   if (error.code !== "ENOENT") {
     throw error;
   }
@@ -186,6 +215,13 @@ async function assertSeparateSnapshotPath(snapshot: string, other: string) {
   }
 }
 
+export function openSnapshotLeaf(path: string) {
+  return open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+}
+
 async function readVerifiedSnapshot(
   path: string,
   owner: number,
@@ -193,10 +229,7 @@ async function readVerifiedSnapshot(
 ) {
   signal.throwIfAborted();
 
-  const file = await open(
-    path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const file = await openSnapshotLeaf(path);
 
   try {
     const info = await file.stat();
@@ -286,13 +319,13 @@ export async function readQuotaSnapshotFile(
   }
 }
 
-async function publishSnapshot(
+export async function publishPinnedFile(
   path: string,
   contents: string,
-  signal: AbortSignal,
-  checkDestination: () => Promise<void>,
+  signal?: AbortSignal,
+  checkDestination?: () => Promise<void>,
 ) {
-  signal.throwIfAborted();
+  signal?.throwIfAborted();
 
   const temporary = `${path}.${randomUUID()}.tmp`;
   const file = await open(temporary, "wx", 0o600);
@@ -306,8 +339,8 @@ async function publishSnapshot(
       await file.close();
     }
 
-    await checkDestination();
-    signal.throwIfAborted();
+    await checkDestination?.();
+    signal?.throwIfAborted();
     await rename(temporary, path);
   } finally {
     await unlink(temporary).catch(() => {});
@@ -317,7 +350,7 @@ async function publishSnapshot(
 export async function collectUsageSnapshot(
   config: typeof usageCollectorSchema.Type | undefined,
   signal: AbortSignal,
-  configPath?: string,
+  input?: { path: string; identity: QuotaFileIdentity },
 ) {
   if (
     !config?.enabled ||
@@ -343,26 +376,26 @@ export async function collectUsageSnapshot(
 
     const protectedFiles = [proxy.managementKeyFile];
 
-    if (configPath) {
-      protectedFiles.push(configPath);
+    if (input) {
+      protectedFiles.push(input.path);
     }
 
     for (const file of protectedFiles) {
       await assertSeparateSnapshotPath(snapshotFile, file);
     }
 
-    const protectedStats = () =>
-      Promise.all(
+    // Reject existing aliases before polling, then retain the opened inputs.
+    const protectedEntries: (QuotaFileIdentity | undefined)[] =
+      await Promise.all(
         protectedFiles.map((file) =>
           stat(file, { bigint: true }).catch(missingFile),
         ),
       );
 
-    const original = await protectedStats();
+    protectedEntries.push(input?.identity);
 
     await withSnapshotPath(snapshotFile, owner, async (path) => {
       const checkDestination = async () => {
-        const protectedEntries = [...original, ...(await protectedStats())];
         const previous = await lstat(path, { bigint: true }).catch(missingFile);
 
         if (!previous) {
@@ -397,6 +430,9 @@ export async function collectUsageSnapshot(
         providers,
         pluginProviders ?? [],
         console,
+        (identity) => {
+          protectedEntries.push(identity);
+        },
       );
 
       const balances = projectBalances(await reader.read(signal));
@@ -406,7 +442,7 @@ export async function collectUsageSnapshot(
         throw new Error("Quota snapshot exceeds its size limit");
       }
 
-      await publishSnapshot(path, contents, signal, checkDestination);
+      await publishPinnedFile(path, contents, signal, checkDestination);
     });
   } catch (error) {
     signal.throwIfAborted();

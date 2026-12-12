@@ -221,12 +221,12 @@ file, including paths that refer to the same file through a bind mount.
 The collector user must be able to write to the output directory.
 The gateway needs access to read and traverse the
 directories and to read the output file. Use real directories owned by root
-or the collector user. Keep group and other write access off, including
-access granted by ACLs. The reader and collector pin directories with file
-descriptors through procfs. This allows sticky ancestors such as `/tmp`
-above the output directory. The guard checks the opened file's owner, mode,
-type and link count. It rejects symlinks, files with multiple hard links,
-invalid JSON and files over 128 KiB.
+or the collector user. Every directory in the path must deny group and
+other write access, including access granted by ACLs. This also applies to
+sticky directories such as `/tmp`. The reader and collector pin directories
+with file descriptors through procfs. The guard checks the opened file's
+owner, mode, type and link count. It rejects symlinks, files with multiple
+hard links, invalid JSON and files over 128 KiB.
 
 The guard checks each provider's observation times. The default maximum
 age is two minutes. Set `snapshotMaxAgeMs` between 1,000 and 3,600,000
@@ -237,7 +237,10 @@ When configured, `nativeCodexFile` supplies the native Codex balance even
 when the snapshot is missing or invalid.
 
 Keep the policy destination separate from the snapshot and use a regular
-file at `stateFile`. The guard refuses to write through a symlink at that path.
+file at `stateFile`. In snapshot mode, use real directories owned by root
+or the gateway user, with group and other write access off throughout the
+path. The guard pins the state directory and publishes by replacing the
+state file entry. It opens existing state with symlink following disabled.
 
 #### Example systemd units
 

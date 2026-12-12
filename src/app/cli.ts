@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { type BigIntStats, constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -798,12 +798,28 @@ async function runUsageCollector(
 
   let config: typeof usageCollectorConfigSchema.Type;
   let resolvedConfigPath: string;
+  let identity: BigIntStats;
 
   try {
     resolvedConfigPath = await realpath(configPath);
-    config = Schema.decodeUnknownSync(usageCollectorConfigSchema)(
-      await Bun.file(resolvedConfigPath).json(),
+
+    const file = await open(
+      resolvedConfigPath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
+
+    try {
+      identity = await file.stat({ bigint: true });
+
+      if (!identity.isFile()) {
+        throw new Error("Usage collector configuration must be a regular file");
+      }
+
+      const raw: unknown = JSON.parse(await file.readFile("utf8"));
+      config = Schema.decodeUnknownSync(usageCollectorConfigSchema)(raw);
+    } finally {
+      await file.close();
+    }
   } catch {
     throw new Error("Cannot read a valid usage collector configuration.");
   }
@@ -811,7 +827,7 @@ async function runUsageCollector(
   await collectUsageSnapshot(
     config.usageCollector,
     AbortSignal.timeout(10_000),
-    resolvedConfigPath,
+    { path: resolvedConfigPath, identity },
   );
   console.log("Usage snapshot published.");
 
