@@ -4,12 +4,22 @@
 
 ### Feature flags
 
-- New flags: none.
+- New flags: `usageGuard.snapshotFile` and `usageCollector.enabled`, each off by default.
+  - On Linux, `usageGuard.snapshotFile` lets the guard use verified local quota
+    observations while continuing to evaluate configured native Codex receipts.
+  - `usageCollector.enabled` lets `stargate usage collect` publish observations
+    under the proxy user on Linux. Set it in the standalone collector file with the
+    provider selection and optional plugin ID allow-list.
+    See [collector setup](docs/usage.md#collect-quota-under-the-proxy-user).
 - Default changes: none.
 - Enabled by default: none.
 
 ### Changes
 
+- Keep native Codex quota evaluation running when the guard rejects a snapshot.
+  The collector protects its configuration and management key from path and file
+  aliases. Direct and collector reads mark plugin balances unavailable when
+  the provider's full account set would exceed the 20-account polling limit.
 - Within one MCP server, officer preview calls for the same name run in arrival order.
   A withdrawal can no longer reach the broker before an earlier publish of
   that preview. Waiting calls hold no execution slot, are limited to 8 per

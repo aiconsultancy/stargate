@@ -1,7 +1,11 @@
 import type { Effect } from "effect";
 import type { Logger } from "pino";
+import {
+  readQuotaSnapshotFile,
+  requireQuotaSnapshotSupport,
+} from "../backends/quota/collector-snapshot";
 import { QuotaReader, type quotaConfigSchema } from "../backends/quota/quota";
-import { UsageGuard } from "../backends/quota/usage-guard";
+import { type BalanceReader, UsageGuard } from "../backends/quota/usage-guard";
 import {
   QuotaWatch,
   type UsageGuardConfig,
@@ -33,7 +37,7 @@ export function startUsageGuard(options: {
     | "budget"
     | "privmsg"
   >;
-  reader: Pick<QuotaReader, "read">;
+  reader: BalanceReader;
   allowed: () => boolean;
   log: Logger;
 }): UsageGuard {
@@ -163,6 +167,10 @@ export function quotaWorkers(
   log: Logger,
   add: (worker: { key: string; work: Effect.Effect<void> }) => void,
 ) {
+  if (config.usageGuard?.enabled && config.usageGuard.snapshotFile) {
+    requireQuotaSnapshotSupport();
+  }
+
   const readers = new Map<string, QuotaReader>();
 
   const readerFor = (
@@ -173,7 +181,7 @@ export function quotaWorkers(
     let reader = readers.get(key);
 
     if (!reader) {
-      reader = new QuotaReader(proxy, Date.now, providers);
+      reader = new QuotaReader(proxy, Date.now, providers, undefined, log);
       readers.set(key, reader);
     }
 
@@ -233,7 +241,7 @@ export function quotaWorkers(
     ) {
       const guard = config.usageGuard;
 
-      if (!guard?.enabled || !guard.sender || !guard.proxy) {
+      if (!guard?.enabled || !guard.sender) {
         return;
       }
 
@@ -253,11 +261,25 @@ export function quotaWorkers(
           (provider !== "codex" || !guard.nativeCodexFile),
       );
 
+      const { snapshotFile, snapshotOwnerUid } = guard;
+      let reader: BalanceReader;
+
+      if (snapshotFile && snapshotOwnerUid !== undefined) {
+        reader = {
+          read: (signal) =>
+            readQuotaSnapshotFile(snapshotFile, snapshotOwnerUid, signal),
+        };
+      } else if (guard.proxy) {
+        reader = readerFor(guard.proxy, providers);
+      } else {
+        throw new Error("Usage guard balance source is missing");
+      }
+
       const watch = startUsageGuard({
         config: guard,
         registrations: config.irc ?? [],
         client,
-        reader: readerFor(guard.proxy, providers),
+        reader,
         allowed,
         log: guardLog,
       });

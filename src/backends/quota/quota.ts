@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { open, readFile } from "node:fs/promises";
+import { type BigIntStats, constants } from "node:fs";
+import { type FileHandle, open, readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { Option, Schema } from "effect";
+import type { Logger } from "pino";
 import { isLoopbackAddress } from "../../lib/loopback";
 import {
   settingsEmail,
@@ -55,9 +56,9 @@ export const quotaConfigSchema = settingsStruct({
   ),
 });
 
-const providerSchema = Schema.Literals(["claude", "codex"]);
+export const quotaProviderSchema = Schema.Literals(["claude", "codex"]);
 
-type Provider = typeof providerSchema.Type;
+type Provider = typeof quotaProviderSchema.Type;
 
 const providers: readonly Provider[] = ["claude", "codex"];
 
@@ -83,7 +84,7 @@ const remainingPercent = Schema.Finite.check(
   Schema.isLessThanOrEqualTo(100),
 );
 
-const pluginProvider = Schema.String.check(
+export const pluginQuotaProviderSchema = Schema.String.check(
   settingsPattern(/^[a-z0-9][a-z0-9._-]{0,63}$/),
 );
 
@@ -100,7 +101,7 @@ const pluginPlan = Schema.String.check(
 const pluginWindowName = Schema.String.check(Schema.isMaxCodePoints(64));
 
 const pluginAccount = settingsStruct({
-  provider: pluginProvider,
+  provider: pluginQuotaProviderSchema,
   label: pluginLabel,
   status: Schema.Literals(["ok", "unavailable"]),
   observedAt: timestamp,
@@ -116,7 +117,7 @@ const pluginAccount = settingsStruct({
   ).check(Schema.isMaxLength(16)),
 });
 
-const maxPluginAccounts = 20;
+export const maxPluginAccounts = 20;
 const decodePluginAccount = Schema.decodeUnknownSync(pluginAccount);
 
 const scopeSchema = Schema.Literals([
@@ -140,7 +141,7 @@ const windowSchema = settingsStruct({
 const windowList = Schema.mutable(Schema.Array(windowSchema));
 
 const accountFields = {
-  provider: providerSchema,
+  provider: quotaProviderSchema,
   account: Schema.String.check(settingsPattern(/^(claude|codex)-[1-9][0-9]?$/)),
   status: Schema.Literals(["ok", "unavailable"]),
   observedAt: Schema.NullOr(timestamp),
@@ -166,6 +167,43 @@ export const quotaSnapshotSchema = settingsStruct({
 });
 
 export type QuotaSnapshot = typeof quotaSnapshotSchema.Type;
+
+const pluginBalanceWindows = Schema.Array(
+  Schema.Struct({ remainingPercent, resetAt: Schema.NullOr(timestamp) }),
+).check(Schema.isMaxLength(16));
+
+// File observations carry only fields used to decide crew availability.
+export const quotaBalanceSnapshotSchema = Schema.Struct({
+  accounts: Schema.Array(
+    Schema.Struct({
+      provider: accountFields.provider,
+      status: accountFields.status,
+      observedAt: accountFields.observedAt,
+      windows: Schema.Array(
+        windowSchema.mapFields(
+          ({ scope, active, remainingPercent, resetAt }) => ({
+            scope,
+            active,
+            remainingPercent,
+            resetAt,
+          }),
+        ),
+      ).check(Schema.isMaxLength(16)),
+    }),
+  ).check(Schema.isMaxLength(10)),
+  pluginAccounts: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        provider: pluginQuotaProviderSchema,
+        status: accountFields.status,
+        observedAt: timestamp,
+        windows: pluginBalanceWindows,
+      }),
+    ).check(Schema.isMaxLength(maxPluginAccounts)),
+  ),
+});
+
+export type QuotaBalanceSnapshot = typeof quotaBalanceSnapshotSchema.Type;
 
 /** Private cron transport only. Never return identities through quota tools. */
 const observedAccount = settingsStruct({
@@ -371,7 +409,7 @@ const decodeCredentials = Schema.decodeUnknownSync(
   }),
 );
 
-const decodeProvider = Schema.decodeUnknownOption(providerSchema);
+const decodeProvider = Schema.decodeUnknownOption(quotaProviderSchema);
 
 const decodeAuthIndex = Schema.decodeUnknownOption(
   Schema.Union([
@@ -421,10 +459,10 @@ const decodePluginDiscovery = Schema.decodeUnknownSync(
 
 const decodePluginProvider = Schema.decodeUnknownOption(
   Schema.Struct({
-    provider: pluginProvider,
+    provider: pluginQuotaProviderSchema,
     display_name: pluginLabel,
     supported_providers: Schema.optional(
-      Schema.Array(pluginProvider).check(Schema.isMaxLength(100)),
+      Schema.Array(pluginQuotaProviderSchema).check(Schema.isMaxLength(100)),
     ),
   }),
 );
@@ -458,7 +496,13 @@ export async function readPluginQuota(
   credentials: readonly QuotaCredential[],
   signal: AbortSignal,
   now: () => number,
+  allowedProviders?: readonly string[],
+  log?: Pick<Logger, "warn">,
 ): Promise<(typeof pluginAccount.Type)[]> {
+  if (allowedProviders?.length === 0) {
+    return [];
+  }
+
   const discovery = decodePluginDiscovery(
     await request("/v0/management/quota/providers", signal),
   );
@@ -483,15 +527,15 @@ export async function readPluginQuota(
     }
   }
 
-  const accounts: (typeof pluginAccount.Type)[] = [];
-  const labelled = new Map<string, number>();
+  const matches = [];
+  const groups = new Map<string, { count: number; last: number }>();
 
   for (const file of credentials) {
-    if (accounts.length === maxPluginAccounts) {
-      break;
-    }
+    const discovered = file.provider ?? file.type;
 
-    const provider = file.provider ?? file.type;
+    const provider = allowedProviders
+      ? allowedProviders.find((id) => id === discovered)
+      : discovered;
 
     if (
       file.disabled ||
@@ -505,6 +549,43 @@ export async function readPluginQuota(
     const base = supported.get(provider) ?? aliases.get(provider);
 
     if (!base) {
+      continue;
+    }
+
+    matches.push({ file, provider, base });
+    groups.set(provider, {
+      count: (groups.get(provider)?.count ?? 0) + 1,
+      last: matches.length,
+    });
+  }
+
+  // Budget whole providers before polling. A partial set can clear a pause.
+  const overflow = new Set<string>();
+  let remaining = maxPluginAccounts;
+
+  // Providers completed within the old first-20 window keep their slots.
+  for (const [provider, { count }] of [...groups].toSorted(
+    ([, a], [, b]) => a.last - b.last,
+  )) {
+    if (count > remaining) {
+      log?.warn(
+        { provider, count, limit: maxPluginAccounts },
+        "Plugin quota account limit exceeded; provider balances unavailable",
+      );
+      overflow.add(provider);
+    } else {
+      remaining -= count;
+    }
+  }
+
+  const accounts: (typeof pluginAccount.Type)[] = [];
+  const labelled = new Map<string, number>();
+
+  for (const { file, provider, base } of matches) {
+    const unavailable = overflow.has(provider);
+
+    // Include one unavailable row when there is room after complete providers.
+    if (unavailable && (remaining === 0 || labelled.has(provider))) {
       continue;
     }
 
@@ -525,6 +606,12 @@ export async function readPluginQuota(
       plan: null,
       windows: [],
     });
+
+    if (unavailable) {
+      accounts.push(account);
+      remaining--;
+      continue;
+    }
 
     const authIndex = decodeAuthIndex(file.auth_index);
 
@@ -564,6 +651,8 @@ export async function readPluginQuota(
   return accounts;
 }
 
+export type QuotaFileIdentity = Pick<BigIntStats, "dev" | "ino">;
+
 /** One opt-in reader per host binding. No URL/auth/reset controls reach callers. */
 export class QuotaReader {
   private readonly config: typeof quotaConfigSchema.Type | undefined;
@@ -572,7 +661,10 @@ export class QuotaReader {
   public constructor(
     config?: typeof quotaConfigSchema.Encoded,
     private readonly now = Date.now,
-    private readonly monitoredProviders = providers,
+    private readonly monitoredProviders: readonly Provider[] = providers,
+    private readonly allowedPluginProviders?: readonly string[],
+    private readonly log?: Pick<Logger, "warn">,
+    private readonly onKeyOpened?: (identity: QuotaFileIdentity) => void,
   ) {
     this.config =
       config === undefined
@@ -714,7 +806,7 @@ export class QuotaReader {
 
       // Sequential, bounded reads avoid bursting subscription status endpoints.
       for (const file of active) {
-        const provider = Schema.decodeUnknownSync(providerSchema)(
+        const provider = Schema.decodeUnknownSync(quotaProviderSchema)(
           file.provider ?? file.type,
         );
 
@@ -825,6 +917,8 @@ export class QuotaReader {
           credentials.files,
           AbortSignal.any([signal, AbortSignal.timeout(2000)]),
           this.now,
+          this.allowedPluginProviders,
+          this.log,
         );
       } catch {
         caller.throwIfAborted();
@@ -857,13 +951,15 @@ export class QuotaReader {
     );
 
     try {
-      const stat = await file.stat();
+      const stat = await file.stat({ bigint: true });
+
+      this.onKeyOpened?.(stat);
 
       if (
         !stat.isFile() ||
-        (stat.mode & 0o077) !== 0 ||
-        stat.uid !== process.getuid?.() ||
-        stat.size > 4096
+        (stat.mode & 0o077n) !== 0n ||
+        Number(stat.uid) !== process.getuid?.() ||
+        stat.size > 4096n
       ) {
         throw new Error("Private quota key required");
       }
@@ -1026,8 +1122,10 @@ const decodeLegacyQuotaPolicy = Schema.decodeUnknownSync(
 
 export type GuardState = typeof guardStateSchema.Type;
 
-export async function readUsageGuard(path: string): Promise<GuardState> {
-  const raw = await readFile(path, "utf8").catch(
+export async function readUsageGuard(
+  input: string | FileHandle,
+): Promise<GuardState> {
+  const raw = await readFile(input, "utf8").catch(
     (error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") {
         return null;

@@ -259,11 +259,40 @@ access](api.md#private-unix-mode).
 ## Usage guard
 
 Set `usageGuard.enabled` to turn on the rear admiral's per-ship quota notices
-and crew cutoffs. Set the sender registration, quota proxy and state file.
+and crew cutoffs. Set the sender registration, state file and one quota source.
 The default limits are 20% warning and 10% cutoff for Claude and Codex.
 The crew plugin reads the shared state through its `usageGuardFile` option.
 See [Fleet usage guard](usage.md#fleet-usage-guard) for the provider, model and
 message settings.
+
+| Setting                       | Purpose                                                                                                                                   |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `usageGuard.proxy`            | Read quota directly from the loopback proxy.                                                                                              |
+| `usageGuard.snapshotFile`     | Linux only. Read a local observation file. Omit `proxy` and use an absolute, normalised path separate from `stateFile`. Unset by default. |
+| `usageGuard.snapshotOwnerUid` | Required with `snapshotFile`. Numeric Unix UID that must own the file.                                                                    |
+| `usageGuard.snapshotMaxAgeMs` | Maximum observation age with `snapshotFile`. Defaults to 120,000 ms.                                                                      |
+
+Snapshot mode requires `/proc/self/fd`. An enabled gateway rejects snapshot
+mode at startup when this requirement is unmet. Use a regular policy file
+for `stateFile`; the guard refuses symlinks at that location in snapshot mode.
+
+### Usage collector
+
+`stargate usage collect --config PATH` reads a standalone JSON file with a
+top-level `usageCollector` section. Supply these settings under that section.
+Run the command as the proxy user on Linux with `/proc/self/fd` available.
+See the [collector setup and timer example](usage.md#collect-quota-under-the-proxy-user).
+
+| Setting           | Purpose                                                                                                                                         |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`         | Set to `true` to collect. Defaults to `false`.                                                                                                  |
+| `proxy`           | Loopback quota reader settings with `baseURL`, `managementKeyFile` and optional `accounts`.                                                     |
+| `snapshotFile`    | Absolute, normalised output path. The collector rejects paths that identify its config or management key.                                       |
+| `providers`       | Required list of distinct built-in providers, `"claude"` or `"codex"`. Use an empty list only with a nonempty `pluginProviders` list.           |
+| `pluginProviders` | Optional allow-list of up to 20 distinct plugin IDs. Reserved IDs `claude` and `codex` go in `providers`. Omit the list to skip plugin polling. |
+
+Both direct and collector reads have a 20-account plugin limit. A provider's
+balances become unavailable when its full account set would exceed the limit.
 
 ## Agent dispatch
 

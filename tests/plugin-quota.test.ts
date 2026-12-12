@@ -183,22 +183,86 @@ test("readPluginQuota reports a failed fetch as unavailable, not fatal", async (
   });
 });
 
-test("readPluginQuota stops at twenty accounts", async () => {
-  const many: QuotaCredential[] = Array.from({ length: 30 }, (_, i) => ({
+test("plugin quota preflights whole providers and never polls an overflowing provider", async () => {
+  const many: QuotaCredential[] = Array.from({ length: 21 }, (_, i) => ({
     provider: "opencode-go",
     auth_index: `key-${i}`,
   }));
 
+  const requests: string[] = [];
+  const warnings: string[] = [];
+
+  const request: QuotaRequest = async (path, _signal, body) => {
+    if (path === "/v0/management/quota/providers") {
+      return discoveryResponse([
+        { provider: "opencode-go", display_name: "OpenCode Go" },
+        { provider: "example-provider", display_name: "Example Provider" },
+      ]);
+    }
+
+    requests.push(body?.auth_index ?? "");
+
+    return fetchResponse();
+  };
+
   const accounts = await readPluginQuota(
-    passThrough,
-    many,
+    request,
+    [...many, { provider: "example-provider", auth_index: "example-index" }],
+    new AbortController().signal,
+    () => now,
+    undefined,
+    {
+      warn: (_fields: unknown, message?: string) =>
+        warnings.push(message ?? ""),
+    },
+  );
+
+  expect(requests).toEqual(["example-index"]);
+  expect(warnings).toEqual([
+    "Plugin quota account limit exceeded; provider balances unavailable",
+  ]);
+  expect(accounts).toEqual([
+    expect.objectContaining({
+      provider: "opencode-go",
+      status: "unavailable",
+      windows: [],
+    }),
+    expect.objectContaining({ provider: "example-provider", status: "ok" }),
+  ]);
+});
+
+test("direct quota keeps the complete provider when the first 20 credentials are interleaved", async () => {
+  const credentials = Array.from({ length: 21 }, (_, index) => ({
+    provider: index === 1 || index === 19 ? "example-provider" : "opencode-go",
+    auth_index: `key-${index}`,
+  }));
+
+  const polled: string[] = [];
+
+  const accounts = await readPluginQuota(
+    async (path, _signal, body) => {
+      if (path === "/v0/management/quota/providers") {
+        return discoveryResponse([
+          { provider: "opencode-go", display_name: "OpenCode Go" },
+          { provider: "example-provider", display_name: "Example Provider" },
+        ]);
+      }
+
+      polled.push(body?.auth_index ?? "");
+
+      return fetchResponse();
+    },
+    credentials,
     new AbortController().signal,
     () => now,
   );
 
-  expect(accounts).toHaveLength(20);
-  expect(accounts[0]?.label).toBe("OpenCode Go");
-  expect(accounts[1]?.label).toBe("OpenCode Go 2");
+  expect(polled).toEqual(["key-1", "key-19"]);
+  expect(accounts.map(({ provider, status }) => [provider, status])).toEqual([
+    ["opencode-go", "unavailable"],
+    ["example-provider", "ok"],
+    ["example-provider", "ok"],
+  ]);
 });
 
 test.each(["working", "invalid ID", "timeout"])(

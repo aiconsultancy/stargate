@@ -664,7 +664,6 @@ const configFields = settingsStruct({
   maintenance: Schema.optional(maintenanceSchema),
   /** Read subscription quota and announce changes to crew availability. */
   quotaWatch: Schema.optional(quotaWatchSchema),
-  /** Rear admiral ship notices and crew quota cutoffs; off by default. */
   usageGuard: Schema.optional(usageGuardSchema),
   /** Rear admiral agent dispatch from Subspace issues; off by default. */
   agentDispatch: Schema.optional(agentDispatchSchema),
