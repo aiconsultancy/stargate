@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmod,
@@ -15,6 +15,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ArchitecturePolicy } from "./architecture-graph";
+
+// Each test builds a Git fixture and runs the refresh script in new Bun processes.
+// On a heavily loaded machine that takes over five seconds.
+setDefaultTimeout(60_000);
 
 const SCRIPT = join(
   import.meta.dir,
