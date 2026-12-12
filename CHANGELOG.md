@@ -13,10 +13,10 @@
     configured Slack and Teams direct conversations.
   - Teams `access.projectOnly` uses project chat as the registration's only
     authority for requests.
-- New settings: Teams project chat routes accept `conversationKind: "groupChat"` and `handler: "agent"`.
+- New settings: Teams project chat routes accept `conversationKind: "groupChat"` and `handler: "agent"`, leaving existing routes unchanged.
   - Routes with `conversationKind: "groupChat"` use the project's API
-    permissions for verified bot mentions and send replies to the requesting
-    member. Existing routes keep their direct-chat behaviour.
+    permissions for verified mentions of the bot and send replies to the
+    requesting member. Existing routes keep their direct-chat behaviour.
   - Routes with `handler: "agent"` let verified Contributors and Viewers use
     the registration's agent in the group. The setting is off by default.
 - Default changes: none.
