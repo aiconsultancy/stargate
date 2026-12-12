@@ -1,11 +1,16 @@
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, realpath } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { Result, Schema } from "effect";
 import { configuredApiToken } from "../observability/dashboard/api/v1/operator-token";
 import { checkCodexConfiguration } from "../backends/codex/preflight";
 import { loadConfig } from "../config";
+import {
+  assertSeparateSnapshotPath,
+  collectUsageSnapshot,
+  usageCollectorConfigSchema,
+} from "../backends/quota/collector-snapshot";
 import { teamSchema } from "../coordination/crew/team";
 import {
   cronOperationSchema,
@@ -45,6 +50,7 @@ Commands:
   crew init         Install an OpenCode captain/crew profile
   cron              List, add, run, remove, or report cronjobs
   config check      Validate config, Slack token and IRC credential references
+  usage collect     Publish one provider quota snapshot
   api token         Print the Fleet API bearer token
   fleet request     Read the Fleet API through an officer's own socket
   subspace          Optional officer keys and Subspace API signing proxy
@@ -144,6 +150,9 @@ environment and <config>.env, IRC caFile, and private IRC client PEM files.
 --schema-only  Check JSON/schema without requiring any credentials
 See docs/configuration.md for Teams project chat route settings.
 Does not contact Slack or IRC, or check provider credentials.`,
+  usage: `Usage: stargate usage collect [--config PATH]\n${common}
+Reads a standalone usageCollector configuration and publishes one balance snapshot.
+Run as the proxy user with usageCollector.enabled set to true.`,
   api: `Usage: stargate api token [--config PATH] [--rotate]\n${common}
 Print the Fleet API bearer token to stdout, creating it if missing.
 --rotate  Replace the token. Restart Stargate to use it.`,
@@ -311,36 +320,7 @@ export async function runCli(args: string[]): Promise<CliResult> {
 
   const configPath = resolve(v.config ?? "stargate.json");
 
-  const botOptions = [
-    "id",
-    "app-id",
-    "app-token-env",
-    "bot-token-env",
-    "allowed-users",
-    "allowed-channels",
-    "denied-users",
-    "denied-channels",
-    "backend",
-    "directory",
-    "url",
-    "provider",
-    "model",
-    "agent",
-    "session-id",
-    "mention-only",
-  ];
-
-  const allowed = new Set([
-    "config",
-    ...(command === "api" ? ["rotate"] : []),
-    ...commandOptions(command, p[1], botOptions),
-  ]);
-
-  if (Object.keys(v).some((key) => !allowed.has(key))) {
-    throw new Error(
-      "Option is not supported by this command. Use command --help.",
-    );
-  }
+  checkCommandOptions(command, p[1], v);
 
   if (command === "status") {
     if (p.length !== 1 || !v.bot?.trim()) {
@@ -356,6 +336,10 @@ export async function runCli(args: string[]): Promise<CliResult> {
 
   if (command === "start" && p.length <= 1) {
     return { command: "start", configPath };
+  }
+
+  if (command === "usage") {
+    return runUsageCollector(p.slice(1), configPath);
   }
 
   if (command === "maintenance") {
@@ -780,22 +764,88 @@ async function readCronFile(path: string): Promise<unknown> {
   }
 }
 
+const botOptions = [
+  "id",
+  "app-id",
+  "app-token-env",
+  "bot-token-env",
+  "allowed-users",
+  "allowed-channels",
+  "denied-users",
+  "denied-channels",
+  "backend",
+  "directory",
+  "url",
+  "provider",
+  "model",
+  "agent",
+  "session-id",
+  "mention-only",
+];
+
 const subspaceOptions: Record<string, readonly string[]> = {
   enrol: ["name", "rotate"],
   mcp: ["socket"],
   request: ["socket", "method", "input"],
 };
 
-function commandOptions(
-  command: string | undefined,
+async function runUsageCollector(
+  args: string[],
+  configPath: string,
+): Promise<CliResult> {
+  if (args[0] !== "collect" || args.length !== 1) {
+    throw new Error("Use usage --help.");
+  }
+
+  let config: typeof usageCollectorConfigSchema.Type;
+  let resolvedConfigPath: string;
+
+  try {
+    resolvedConfigPath = await realpath(configPath);
+    config = Schema.decodeUnknownSync(usageCollectorConfigSchema)(
+      await Bun.file(resolvedConfigPath).json(),
+    );
+  } catch {
+    throw new Error("Cannot read a valid usage collector configuration.");
+  }
+
+  const collector = config.usageCollector;
+
+  if (collector?.enabled && collector.snapshotFile) {
+    await assertSeparateSnapshotPath(
+      collector.snapshotFile,
+      resolvedConfigPath,
+    );
+  }
+
+  await collectUsageSnapshot(collector, AbortSignal.timeout(10_000));
+  console.log("Usage snapshot published.");
+
+  return { command: "exit" };
+}
+
+function checkCommandOptions(
+  command: string,
   sub: string | undefined,
-  botOptions: readonly string[],
+  values: ReturnType<typeof parseCli>["values"],
 ) {
+  const allowed = new Set(["config", ...commandOptions(command, sub)]);
+
+  if (Object.keys(values).some((key) => !allowed.has(key))) {
+    throw new Error(
+      "Option is not supported by this command. Use command --help.",
+    );
+  }
+}
+
+function commandOptions(command: string, sub: string | undefined) {
   switch (command) {
     case "bot":
       return sub === "provision"
         ? ["plan", "apply", "journal", "record-app", "json"]
         : botOptions;
+    case "api":
+      return ["rotate"];
     case "status":
       return ["bot", "log", "json"];
     case "cron":

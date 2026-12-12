@@ -4,7 +4,13 @@
 
 ### Feature flags
 
-- New flags: none.
+- New flags: `usageGuard.snapshotFile` and `usageCollector.enabled`, each off by default.
+  - `usageGuard.snapshotFile` lets the guard use verified local quota
+    observations while continuing to evaluate configured native Codex receipts.
+  - `usageCollector.enabled` lets `stargate usage collect` publish observations
+    under the proxy user. Set it in the standalone collector file with the
+    provider selection and optional plugin ID allow-list.
+    See [collector setup](docs/usage.md#collect-quota-under-the-proxy-user).
 - Default changes: none.
 - Enabled by default: none.
 

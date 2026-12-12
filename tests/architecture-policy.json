@@ -1612,11 +1612,13 @@
       "files": [
         "src/quota-watch.ts",
         "src/quota.ts",
+        "src/backends/quota/collector-snapshot.ts",
         "src/backends/quota/usage-guard.ts"
       ],
       "public": [
         "src/quota-watch.ts",
         "src/quota.ts",
+        "src/backends/quota/collector-snapshot.ts",
         "src/backends/quota/usage-guard.ts"
       ],
       "neighbours": ["config", "lib", "maintenance"]

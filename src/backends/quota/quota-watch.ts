@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
-import { dirname, isAbsolute } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
 import type { Logger } from "pino";
@@ -9,10 +9,12 @@ import {
   readOptional,
 } from "../../automation/maintenance/nightly/files";
 import {
+  type QuotaBalanceSnapshot,
   type QuotaReader,
   type QuotaSnapshot,
   defaultUsageGuardModels,
   quotaConfigSchema,
+  quotaProviderSchema,
 } from "./quota";
 import {
   settingsCheck,
@@ -24,7 +26,6 @@ import {
 } from "../../config/settings-schema";
 
 const providers = ["claude", "codex"] as const;
-const providerSchema = Schema.Literals(providers);
 
 const absolutePath = Schema.String.check(
   settingsRefine((path) => isAbsolute(path) && !path.includes("\0"), {
@@ -32,11 +33,17 @@ const absolutePath = Schema.String.check(
   }),
 );
 
+export const snapshotPath = absolutePath.check(
+  settingsRefine((path) => resolve(path) === path, {
+    message: "Use an absolute, normalised snapshot path",
+  }),
+);
+
 export const quotaWatchSchema = settingsStruct({
   proxy: quotaConfigSchema,
   stateFile: absolutePath,
   nativeCodexFile: Schema.optional(absolutePath),
-  providers: Schema.mutable(Schema.Array(providerSchema))
+  providers: Schema.mutable(Schema.Array(quotaProviderSchema))
     .check(Schema.isMinLength(1))
     .check(Schema.isMaxLength(2))
     .check(
@@ -110,6 +117,13 @@ export const usageGuardSchema = settingsStruct({
     Schema.String.check(settingsPattern(/^[a-z0-9][a-z0-9_-]{0,63}$/)),
   ),
   proxy: Schema.optional(quotaConfigSchema),
+  snapshotFile: Schema.optional(snapshotPath),
+  snapshotOwnerUid: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4_294_967_294 })),
+  ),
+  snapshotMaxAgeMs: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 3_600_000 })),
+  ),
   nativeCodexFile: Schema.optional(absolutePath),
   stateFile: Schema.optional(absolutePath),
   captains: Schema.optional(
@@ -147,14 +161,38 @@ export const usageGuardSchema = settingsStruct({
     if (
       guard.enabled &&
       (!guard.sender ||
-        !guard.proxy ||
+        (!guard.proxy && !guard.snapshotFile) ||
         !guard.stateFile ||
         Object.keys(guard.providers).length === 0)
     ) {
       context.addIssue({
         code: "custom",
         message:
-          "Enabled usageGuard requires sender, proxy, stateFile and at least one provider",
+          "Enabled usageGuard requires sender, stateFile, a balance source and at least one provider",
+      });
+    }
+
+    if (guard.snapshotFile) {
+      if (
+        guard.proxy ||
+        guard.snapshotOwnerUid === undefined ||
+        (guard.stateFile && resolve(guard.stateFile) === guard.snapshotFile)
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["snapshotFile"],
+          message:
+            "Use snapshotOwnerUid and a separate stateFile with snapshotFile, and omit proxy",
+        });
+      }
+    } else if (
+      guard.snapshotOwnerUid !== undefined ||
+      guard.snapshotMaxAgeMs !== undefined
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["snapshotFile"],
+        message: "Snapshot owner and age settings require snapshotFile",
       });
     }
 
@@ -215,8 +253,8 @@ const decodeNativeQuota = Schema.decodeUnknownSync(
   }),
 );
 
-function fresh(observedAt: number, now: number) {
-  return observedAt <= now && now - observedAt < pollMs;
+function fresh(observedAt: number, now: number, maxAgeMs = pollMs) {
+  return observedAt <= now && now - observedAt < maxAgeMs;
 }
 
 function policy(remaining: number, observedAt: number): Observation {
@@ -292,6 +330,7 @@ function readAccounts(
     }[];
   }[],
   now: number,
+  maxAgeMs: number | undefined,
 ): Reading {
   if (accounts.length === 0) {
     return { status: "unavailable" };
@@ -311,7 +350,7 @@ function readAccounts(
       return { status: "unavailable" };
     }
 
-    if (!fresh(seen, now)) {
+    if (!fresh(seen, now, maxAgeMs)) {
       return { status: "stale" };
     }
 
@@ -351,10 +390,11 @@ function readAccounts(
 }
 
 export async function quotaReading(
-  snapshot: QuotaSnapshot,
+  snapshot: QuotaBalanceSnapshot,
   provider: string,
   nativeCodexFile: string | undefined,
   now: number,
+  maxAgeMs?: number,
 ): Promise<Reading> {
   if (provider === "codex" && nativeCodexFile) {
     return nativeCodexReading(nativeCodexFile, now);
@@ -364,6 +404,7 @@ export async function quotaReading(
     return readAccounts(
       snapshot.pluginAccounts?.filter((row) => row.provider === provider) ?? [],
       now,
+      maxAgeMs,
     );
   }
 
@@ -378,6 +419,7 @@ export async function quotaReading(
         ),
       })),
     now,
+    maxAgeMs,
   );
 }
 

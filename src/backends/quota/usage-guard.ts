@@ -3,8 +3,20 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import { atomicWrite } from "../../automation/maintenance/nightly/files";
-import { type GuardState, type QuotaReader, readUsageGuard } from "./quota";
+import {
+  QuotaSnapshotReadError,
+  assertSeparateSnapshotPath,
+} from "./collector-snapshot";
+import {
+  type GuardState,
+  type QuotaBalanceSnapshot,
+  readUsageGuard,
+} from "./quota";
 import { type UsageGuardConfig, quotaReading } from "./quota-watch";
+
+export type BalanceReader = {
+  read(signal: AbortSignal): Promise<QuotaBalanceSnapshot>;
+};
 
 type Receipt = GuardState[string];
 
@@ -30,7 +42,7 @@ export class UsageGuard {
 
   public constructor(
     private readonly config: UsageGuardConfig & { stateFile: string },
-    private readonly reader: Pick<QuotaReader, "read">,
+    private readonly reader: BalanceReader,
     private readonly targets: readonly Target[],
     private readonly prepare: Prepare,
     private readonly log: Pick<Logger, "warn">,
@@ -53,7 +65,24 @@ export class UsageGuard {
   }
 
   public async tick(signal: AbortSignal) {
-    const snapshot = await this.reader.read(signal);
+    signal.throwIfAborted();
+
+    const snapshotFile = this.config.snapshotFile;
+
+    if (snapshotFile) {
+      await assertSeparateSnapshotPath(snapshotFile, this.config.stateFile);
+    }
+
+    const snapshot = await this.reader.read(signal).catch((error: unknown) => {
+      signal.throwIfAborted();
+
+      if (snapshotFile && error instanceof QuotaSnapshotReadError) {
+        return { accounts: [] };
+      }
+
+      throw error;
+    });
+
     const now = this.now();
     const before = await readUsageGuard(this.config.stateFile);
     const after: Record<string, Receipt> = {};
@@ -69,6 +98,7 @@ export class UsageGuard {
         provider,
         this.config.nativeCodexFile,
         now,
+        this.config.snapshotMaxAgeMs,
       );
 
       if (reading.status !== "ok") {

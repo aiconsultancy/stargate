@@ -160,6 +160,117 @@ worker if OpenCode supplies only a server default. During a cutoff the
 guard holds starts whose model cannot be identified. Officer turns and
 model use outside the crew plugin follow their own controls.
 
+### Collect quota under the proxy user
+
+Use snapshot mode when the model proxy and the gateway run as different
+Unix users. Run `stargate usage collect` as the proxy user with a standalone
+configuration file readable by that user. The proxy management key stays
+with the collector. Keep the key file private and use the same loopback
+origin and optional `proxy.accounts` selectors as in direct mode.
+
+```json
+{
+  "usageCollector": {
+    "enabled": true,
+    "providers": ["claude", "codex"],
+    "proxy": {
+      "baseURL": "http://127.0.0.1:8317",
+      "managementKeyFile": "/etc/example-proxy/management.key"
+    },
+    "snapshotFile": "/run/stargate-usage/balances.json"
+  }
+}
+```
+
+In the gateway configuration, use `snapshotFile` in place of
+`usageGuard.proxy`. Set `snapshotOwnerUid` to the numeric UID of the proxy
+user. Keep `stateFile` at its separate, gateway-owned location.
+
+```json
+{
+  "usageGuard": {
+    "enabled": true,
+    "sender": "example-admiral",
+    "snapshotFile": "/run/stargate-usage/balances.json",
+    "snapshotOwnerUid": 1001,
+    "snapshotMaxAgeMs": 120000,
+    "stateFile": "/var/lib/example-gateway/policy.json"
+  }
+}
+```
+
+Set `providers` to the built-in providers this collector polls. Omit
+`"codex"` from the list when the guard reads a native Codex receipt. To
+collect balances from quota plugins, list their exact IDs in
+`pluginProviders`. The collector polls only the listed plugin IDs. Use
+`"providers": []` for plugin-only collection.
+
+Both features are opt-in. The collector writes one observation file with
+mode 0644, using a temporary file in the same directory and an atomic
+replacement. It includes configured provider IDs, observation times,
+balance windows and availability status. The file omits credentials,
+account identifiers, display labels and response bodies. When the proxy
+reports a failure the collector publishes unavailable data. A successful
+command means the file was published.
+
+Use an absolute, normalised output path separate from the collector
+configuration and management key. The collector user must be able to write
+to the output directory. The gateway needs access to read and traverse the
+directories and to read the output file. Use real directories owned by root
+or the collector user. Keep group and other write access off, including
+access granted by ACLs. On Linux, directory descriptors through procfs
+allow sticky ancestors such as `/tmp` above the output directory. The guard
+checks the opened file's owner, mode, type and link count. It rejects
+symlinks, files with multiple hard links, invalid JSON and files over 128
+KiB.
+
+The guard checks each provider's observation times. The default maximum
+age is two minutes. Set `snapshotMaxAgeMs` between 1,000 and 3,600,000
+milliseconds to match a different collection interval. Missing, invalid,
+stale or future-dated readings cannot clear a pause or generate a resume
+for the affected provider. The guard also checks for expired quota windows.
+When configured, `nativeCodexFile` supplies the native Codex balance even
+when the snapshot is missing or invalid.
+
+#### Example systemd units
+
+Adjust the service user, executable and config path for your host.
+The one-shot service runs under the proxy account, and the runtime directory
+persists between timer runs.
+
+`stargate-usage-collect.service`
+
+```ini
+[Unit]
+Description=Collect Stargate provider quota
+
+[Service]
+Type=oneshot
+User=example-proxy
+RuntimeDirectory=stargate-usage
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=15s
+ExecStart=/usr/local/bin/stargate usage collect --config /etc/stargate/usage-collector.json
+```
+
+`stargate-usage-collect.timer`
+
+```ini
+[Unit]
+Description=Refresh Stargate provider quota every minute
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=1min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+```
+
+The operator installs and enables the timer.
+
 ## Crew quota notices
 
 A gateway can poll the same quota reader every two minutes and post changes
