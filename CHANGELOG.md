@@ -4,6 +4,22 @@
 
 ### Feature flags
 
+- New flags: none.
+- Default changes: none.
+- Enabled by default: none.
+
+### Changes
+
+- Officer preview calls for the same preview name run in arrival order, so a
+  withdrawal can no longer reach the broker before an earlier publish of that
+  preview. Waiting calls hold no execution slot, are limited to 8 per preview
+  and 64 in total, and can be cancelled before they start. See
+  [attachments](docs/attachments.md).
+
+## 0.57.0
+
+### Feature flags
+
 - New flags: `backend.quotaNoticeAfterMs`, `access.replyToDeniedRequests`, `projectChatAccess` and Teams `access.projectOnly`, each off by default.
   - `backend.quotaNoticeAfterMs` enables OpenCode usage-limit notices for
     Slack and Teams.
