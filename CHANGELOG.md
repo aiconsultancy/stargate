@@ -22,9 +22,11 @@
   a private Unix socket. Configure the crew history connector to use that socket
   for `stargate_history`, task result recovery and reconciliation inspection.
   The socket supports native automation session IDs and returns fixed error
-  bodies. Stargate checks that a history listener does not share a configured
-  engine origin with another registration and that socket groups stay separate
-  across officers. The operator keeps each engine group exclusive.
+  bodies. Stargate compares the listener's configured engine origin with other
+  IRC registrations and their crew, and with Slack and Teams registrations and
+  their participant backends. The listener's own ship crew may share its engine.
+  Stargate checks socket group separation across officers. The operator keeps
+  each engine group exclusive.
   See [history socket setup](docs/fleet-tools.md#enable-the-history-socket).
 - Keep native Codex quota evaluation running when the guard rejects a snapshot.
   The collector protects its configuration and management key from path and file

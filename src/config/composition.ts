@@ -14,6 +14,7 @@ import { crewActivitySchema } from "../chat/activity/activity";
 import { apiV1ConfigSchema } from "../observability/dashboard/api/v1/config";
 import { validateFleetPermissions } from "../coordination/fleet/permissions";
 import { fleetPolicySchema } from "../coordination/fleet/fleet-policy";
+import { historyConfigCheck } from "../coordination/fleet/protocol";
 import {
   createIrcConfig,
   ircAccount,
@@ -46,7 +47,6 @@ import {
   dispatchSeconds,
   dispatchTargetIssue,
   envName,
-  historyConfigCheck,
   incidentMonitoringFields,
   officerFleetSocketName,
   officerFleetSocketPath,

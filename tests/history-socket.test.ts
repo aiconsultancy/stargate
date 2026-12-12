@@ -1339,6 +1339,105 @@ test("history checks OpenCode engine origins bound to Slack and Teams officers",
   }
 });
 
+test("history allows the owning ship's crew and refuses another ship's crew on its engine", () => {
+  const decode = Schema.decodeUnknownSync(configSchema);
+
+  const primary = registration("primary", {
+    enabled: true,
+    scope: "own-engine",
+    socketPath: "/run/stargate/primary/history.sock",
+  });
+
+  const secondary = registration("secondary");
+
+  const crew = {
+    id: "worker",
+    account: "worker",
+    passwordEnv: "WORKER_PASSWORD",
+    backend: {
+      type: "opencode",
+      url: primary.backend.url,
+      directory: "/workspace",
+    },
+  };
+
+  const otherShip = {
+    ...secondary,
+    backend: { ...secondary.backend, url: "http://127.0.0.1:4097" },
+    crew: [{ ...crew, channels: secondary.channels }],
+  };
+
+  expect(() => decode({ irc: [primary, otherShip] })).toThrow(
+    "needs its own OpenCode engine",
+  );
+  expect(
+    decode({
+      irc: [{ ...primary, crew: [{ ...crew, channels: primary.channels }] }],
+    }).irc[0]?.fleetControl?.history?.enabled,
+  ).toBe(true);
+  expect(
+    decode({ irc: [registration("primary", { enabled: false }), otherShip] })
+      .irc[0]?.fleetControl?.history?.enabled,
+  ).toBe(false);
+});
+
+test("history refuses loopback aliases used by Slack and Teams participant engines", () => {
+  const decode = Schema.decodeUnknownSync(configSchema);
+
+  const primary = registration("primary", {
+    enabled: true,
+    scope: "own-engine",
+    socketPath: "/run/stargate/primary/history.sock",
+  });
+
+  const slack = bot("secondary");
+  const backend = { ...slack.backend, url: "http://127.0.0.1:4097" };
+  const participant = { url: "http://[::1]:4096", directory: "/workspace" };
+
+  const configs = [
+    {
+      bots: [
+        {
+          ...slack,
+          backend,
+          participants: {
+            users: ["U456"],
+            channels: ["C456"],
+            backend: participant,
+          },
+        },
+      ],
+    },
+    {
+      teams: [
+        {
+          id: "secondary",
+          botClientId: "00000000-0000-4000-8000-000000000001",
+          tenantId: "00000000-0000-4000-8000-000000000002",
+          socketPath: "/run/stargate/secondary/teams.sock",
+          access: { users: ["00000000-0000-4000-8000-000000000003"] },
+          backend,
+          participants: {
+            users: ["00000000-0000-4000-8000-000000000004"],
+            channels: ["19:chat@thread.v2"],
+            backend: participant,
+          },
+        },
+      ],
+    },
+  ];
+
+  for (const config of configs) {
+    expect(() => decode({ ...config, irc: [primary] })).toThrow(
+      "needs its own OpenCode engine",
+    );
+    expect(
+      decode({ ...config, irc: [registration("primary", { enabled: false })] })
+        .irc[0]?.fleetControl?.history?.enabled,
+    ).toBe(false);
+  }
+});
+
 test("a private dashboard does not reserve a startup lock", () => {
   const decode = Schema.decodeUnknownSync(configSchema);
   const dataDirectory = "/run/stargate";
@@ -1418,6 +1517,51 @@ test("a relative data directory reserves the private dashboard next to its confi
     join(parent, dataDirectory),
   );
   expect((await readConfiguration(file)).dataDirectory).toBe(dataDirectory);
+});
+
+test("history reserves the operator Fleet API socket and lock beside the config file", async () => {
+  const { parent } = await socketDirectory();
+  const file = join(parent, "config.json");
+  const dataDirectory = "data";
+
+  for (const name of ["api.sock", "api.sock.lock"]) {
+    const socketPath = join(parent, dataDirectory, name);
+    const history = { enabled: true, scope: "own-engine", socketPath };
+    const api = { listen: "unix" };
+    const config = { dataDirectory, api };
+
+    await writeFile(
+      file,
+      JSON.stringify({
+        ...config,
+        irc: [registration("primary", history)],
+      }),
+    );
+    await expect(loadConfig(file)).rejects.toThrow("startup lock");
+
+    await writeFile(
+      file,
+      JSON.stringify({
+        ...config,
+        api: { listen: ":8000" },
+        irc: [registration("primary", history)],
+      }),
+    );
+    expect(
+      (await loadConfig(file)).irc[0]?.fleetControl?.history?.enabled,
+    ).toBe(true);
+
+    await writeFile(
+      file,
+      JSON.stringify({
+        ...config,
+        irc: [registration("primary", { ...history, enabled: false })],
+      }),
+    );
+    expect(
+      (await loadConfig(file)).irc[0]?.fleetControl?.history?.enabled,
+    ).toBe(false);
+  }
 });
 
 test("configured officer socket paths and their startup locks share one reservation check", () => {

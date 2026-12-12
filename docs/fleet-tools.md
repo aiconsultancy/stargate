@@ -133,11 +133,13 @@ inside its `fleetControl` object.
 }
 ```
 
-Give each enabled registration an OpenCode engine that no other IRC, Slack or
-Teams registration uses, including registrations with history disabled. Stargate
-compares configured origins after normalising host case, trailing dots and
-loopback addresses. Where DNS or a proxy maps several origins to the same
-engine, configure only one of those origins.
+Give each enabled registration its own OpenCode engine. Its ship crew may share
+that engine. Stargate checks the engine's configured origin against all other
+IRC registrations and their crew, and against Slack and Teams registrations and
+their participant backends, even when those registrations have history disabled
+or unavailable. Stargate normalises host case, trailing dots and loopback
+addresses. Where DNS or a proxy maps several origins to the same engine,
+configure only one of those origins.
 
 Use an absolute, normalised socket path and leave its `<socketPath>.lock`
 path free of other listeners. Restart the gateway to apply this setting.

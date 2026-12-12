@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { canonicalHttpOrigin, isLoopbackHost } from "../lib/loopback";
+import { isLoopbackHost } from "../lib/loopback";
 import { fold } from "../transports/irc/protocol";
 import {
   Effect,
@@ -1013,13 +1013,7 @@ export function officerFleetSocketPath(path: string) {
   return join(dirname(path), officerFleetSocketName);
 }
 
-type BackendEndpoint = { type: string; url?: string | undefined };
-
-type EngineRegistration = { backend: BackendEndpoint };
-
-type History = { enabled: boolean; socketPath?: string | undefined };
-
-type DashboardSocketConfig = {
+export type DashboardSocketConfig = {
   dashboard?: boolean | undefined;
   dashboardSocket?: { path: string } | undefined;
   dataDirectory: string;
@@ -1034,78 +1028,6 @@ export function dashboardSocketPath(
     : undefined;
 }
 
-type HistoryRegistrations = DashboardSocketConfig & {
-  irc: readonly (EngineRegistration & {
-    fleetControl?:
-      | {
-          socketPath: string;
-          history?: History | undefined;
-        }
-      | undefined;
-  })[];
-  bots: readonly EngineRegistration[];
-  teams: readonly (EngineRegistration & { socketPath: string })[];
-  subspaceAgents?: SubspaceAgentsConfig | undefined;
-};
-
-export const historyConfigCheck = (baseDirectory?: string) =>
-  settingsCheck<HistoryRegistrations>((config, context) => {
-    const { bots, irc, teams, dashboardSocket, subspaceAgents } = config;
-
-    const enabled = irc.flatMap(({ fleetControl }, index) =>
-      fleetControl?.history?.enabled
-        ? [{ index, path: fleetControl.history.socketPath }]
-        : [],
-    );
-
-    if (enabled.length === 0) {
-      return;
-    }
-
-    const officers = subspaceAgents?.enabled ? subspaceAgents.officers : [];
-    const dashboardPath = dashboardSocketPath(config, baseDirectory);
-
-    const lockedPaths = [
-      ...irc.flatMap(({ fleetControl }) => fleetControl?.socketPath ?? []),
-      ...teams.map(({ socketPath }) => socketPath),
-      ...officers.flatMap(({ socketPath }) =>
-        socketPath ? [socketPath, officerFleetSocketPath(socketPath)] : [],
-      ),
-      ...(dashboardPath && dashboardSocket ? [dashboardPath] : []),
-      ...enabled.flatMap(({ path }) => path ?? []),
-    ];
-
-    const privatePath = dashboardSocket ? undefined : dashboardPath;
-    const sockets = new Set(privatePath ? [privatePath] : []);
-    const paths = lockedPaths.flatMap((path) => [path, `${path}.lock`]);
-
-    for (const path of paths) {
-      if (sockets.has(path)) {
-        context.addIssue({
-          code: "custom",
-          message: `Multiple configured sockets or startup locks use ${path}`,
-        });
-      }
-
-      sockets.add(path);
-    }
-
-    const engines = [...irc, ...bots, ...teams].map(({ backend }) =>
-      backend.type === "opencode" && backend.url
-        ? canonicalHttpOrigin(backend.url)
-        : undefined,
-    );
-
-    for (const { index } of enabled) {
-      const engine = engines[index];
-
-      if (engine && engines.indexOf(engine) !== engines.lastIndexOf(engine)) {
-        context.addIssue({
-          code: "custom",
-          path: ["irc", index, "fleetControl", "history"],
-          message:
-            "An IRC registration with a history socket needs its own OpenCode engine",
-        });
-      }
-    }
-  });
+export function operatorFleetSocketPath(dataDirectory: string) {
+  return join(dataDirectory, "api.sock");
+}
