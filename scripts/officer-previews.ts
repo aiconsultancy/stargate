@@ -1,11 +1,7 @@
 import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { DateTime, Result, Schema } from "effect";
-import {
-  decodeOfficerRequest,
-  officerProtocolVersion,
-  officerRequestLines,
-} from "./officer-stdio";
+import { serveOfficerTools } from "./officer-stdio";
 import {
   PreviewRefused,
   bundleSchema,
@@ -145,79 +141,22 @@ async function callTool(
 }
 
 async function serveMcp(socket: string, staging: string) {
-  for await (const line of officerRequestLines(8192)) {
-    const parsed = decodeOfficerRequest(line);
-
-    if (Result.isFailure(parsed)) {
-      console.log(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: null,
-          error: { code: -32_600, message: "Invalid request" },
-        }),
-      );
-      continue;
-    }
-
-    const { id, method, params } = parsed.success;
-
-    if (id === undefined) {
-      continue;
-    }
-
-    const reply = { jsonrpc: "2.0", id };
-
-    if (method === "initialize") {
-      console.log(
-        JSON.stringify({
-          ...reply,
-          result: {
-            protocolVersion: officerProtocolVersion(params?.protocolVersion),
-            capabilities: { tools: {} },
-            serverInfo: { name: "stargate_serve", version: "1" },
-          },
-        }),
-      );
-    } else if (method === "tools/list") {
-      console.log(JSON.stringify({ ...reply, result: { tools } }));
-    } else if (method === "ping") {
-      console.log(JSON.stringify({ ...reply, result: {} }));
-    } else if (
-      method === "tools/call" &&
-      (params?.name === "publish" ||
-        params?.name === "unpublish" ||
-        params?.name === "image")
-    ) {
-      let text: string;
-      let isError = false;
-
-      try {
-        text = JSON.stringify(
-          await callTool(socket, staging, params.name, params.arguments),
-        );
-      } catch (error) {
-        isError = true;
-        text =
+  await serveOfficerTools("stargate_serve", tools, async (name, args) => {
+    try {
+      return {
+        isError: false,
+        text: JSON.stringify(await callTool(socket, staging, name, args)),
+      };
+    } catch (error) {
+      return {
+        isError: true,
+        text:
           error instanceof PreviewRefused
             ? error.message
-            : "Could not read the staged mockup or reach the preview service. Check the staging directory and fleet service.";
-      }
-
-      console.log(
-        JSON.stringify({
-          ...reply,
-          result: { isError, content: [{ type: "text", text }] },
-        }),
-      );
-    } else {
-      console.log(
-        JSON.stringify({
-          ...reply,
-          error: { code: -32_601, message: "Method or tool not found" },
-        }),
-      );
+            : "Could not read the staged mockup or reach the preview service. Check the staging directory and fleet service.",
+      };
     }
-  }
+  });
 }
 
 function systemFailure(operation: string, error: unknown) {

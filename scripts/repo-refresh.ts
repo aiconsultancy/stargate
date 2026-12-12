@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { createConnection } from "node:net";
 import { TextDecoder, parseArgs } from "node:util";
 import { Result, Schema } from "effect";
+import { firstLine, lines, relayLine, runBounded } from "./officer-socket";
 
 const refreshTool = "refresh_origin";
 const readTool = "read_origin_file";
@@ -419,72 +419,19 @@ export async function execute(input: string) {
   return { repository: request.args.repository, ...result };
 }
 
-async function* lines(stream: AsyncIterable<unknown>, maximum: number) {
-  let pending = Buffer.alloc(0);
-
-  for await (const chunk of stream) {
-    if (!Buffer.isBuffer(chunk)) {
-      throw new Error("Use a byte stream.");
-    }
-
-    let start = 0;
-
-    while (start < chunk.length) {
-      const end = chunk.indexOf(10, start) + 1;
-      const piece = chunk.subarray(start, end === 0 ? chunk.length : end);
-
-      if (pending.length + piece.length > maximum) {
-        return;
-      }
-
-      pending = Buffer.concat([pending, piece]);
-
-      if (end === 0) {
-        break;
-      }
-
-      yield pending.toString("utf8");
-      pending = Buffer.alloc(0);
-      start = end;
-    }
-  }
-}
-
-export async function firstLine(
-  stream: AsyncIterable<unknown>,
-  maximum: number,
-) {
-  const input = lines(stream, maximum);
-
-  try {
-    const line = await input.next();
-
-    return line.done ? undefined : line.value;
-  } finally {
-    await input.return(undefined);
-  }
-}
-
 async function requestRelay(
   socket: string,
   payload: ReturnType<typeof operation>,
 ) {
-  const connection = createConnection(socket);
-
-  connection.setTimeout(105_000, () => {
-    connection.destroy(new Error("Repository refresh timed out."));
-  });
-
   try {
-    connection.write(`${JSON.stringify(payload)}\n`);
-
     return Schema.decodeUnknownSync(relayResponse)(
-      await firstLine(connection, 32_768),
+      await relayLine(socket, payload, {
+        milliseconds: 105_000,
+        maximum: 32_768,
+      }),
     );
   } catch {
     return unavailable;
-  } finally {
-    connection.destroy();
   }
 }
 
@@ -552,31 +499,13 @@ async function mcpReply(line: string, socket: string) {
 }
 
 async function mcp(socket: string) {
-  const requests = new Set<Promise<void>>();
+  await runBounded(lines(process.stdin, 32_768), 8, async (line) => {
+    const reply = await mcpReply(line, socket);
 
-  for await (const line of lines(process.stdin, 32_768)) {
-    const request = mcpReply(line, socket).then((reply) => {
-      if (reply) {
-        process.stdout.write(`${JSON.stringify(reply)}\n`);
-      }
-    });
-
-    requests.add(request);
-    request.then(
-      () => {
-        requests.delete(request);
-      },
-      () => {
-        requests.delete(request);
-      },
-    );
-
-    if (requests.size >= 8) {
-      await Promise.race(requests);
+    if (reply) {
+      process.stdout.write(`${JSON.stringify(reply)}\n`);
     }
-  }
-
-  await Promise.all(requests);
+  });
 }
 
 async function main() {
@@ -588,11 +517,7 @@ async function main() {
   if (positionals[0] === "serve" && positionals[1]?.startsWith("/")) {
     const { serveRepositorySocket } = await import("./repo-refresh-host");
 
-    await serveRepositorySocket(positionals.slice(1), {
-      firstLine,
-      operation,
-      execute,
-    });
+    await serveRepositorySocket(positionals.slice(1), { operation, execute });
 
     return;
   }

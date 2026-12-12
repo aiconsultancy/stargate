@@ -8,9 +8,14 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createConnection, createServer } from "node:net";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import {
+  askSocket,
+  closeServer,
+  socketActivation,
+} from "./socket-activation-fixture";
 
 const gitOptions = [
   "-c",
@@ -271,15 +276,7 @@ test("repository MCP relays only supported operations to the configured private 
     });
     expect(refused).toMatchObject({ id: 1, result: { isError: true } });
   } finally {
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => {
-        if (error) {
-          reject(new Error("Could not close fixture.", { cause: error }));
-        } else {
-          resolve();
-        }
-      });
-    });
+    await closeServer(server);
     rmSync(root, { force: true, recursive: true });
   }
 });
@@ -302,43 +299,13 @@ test.skipIf(process.platform !== "linux")(
 
     git(root, "update-ref", "refs/remotes/origin/main", commit);
 
-    const workers = new Set<Promise<number>>();
-
-    const server = createServer({ pauseOnConnect: true }, (peer) => {
-      const internal: unknown = Reflect.get(peer, "_handle");
-      const handle = internal as { fd?: number } | null;
-      const fd = handle?.fd;
-
-      if (fd === undefined) {
-        peer.destroy();
-
-        return;
-      }
-
-      const child = Bun.spawn(
-        [
-          process.execPath,
-          "--no-env-file",
-          "--no-install",
-          "scripts/repo-refresh.ts",
-          "serve",
-          "--",
-          process.execPath,
-          configuration,
-        ],
-        { stdin: fd, stdout: "ignore", stderr: "ignore" },
-      );
-
-      const worker = child.exited.finally(() => {
-        peer.destroy();
-      });
-
-      workers.add(worker);
-    });
-
-    await new Promise<void>((resolve) => {
-      server.listen(socket, resolve);
-    });
+    const activation = await socketActivation(socket, [
+      "scripts/repo-refresh.ts",
+      "serve",
+      "--",
+      process.execPath,
+      configuration,
+    ]);
 
     async function read(peerUid: number) {
       const policy = {
@@ -358,23 +325,14 @@ test.skipIf(process.platform !== "linux")(
              process.argv[4] !== "${uid}") process.exit(99);
         console.log(${JSON.stringify(JSON.stringify(policy))});\n`,
       );
-      const client = createConnection(socket);
-      const answer: Buffer[] = [];
 
-      client.write(
+      return askSocket(
+        socket,
         `${JSON.stringify({
           tool: "read_origin_file",
           args: { repository: "project", branch: "main", path: "proof.md" },
         })}\n`,
       );
-
-      for await (const chunk of client) {
-        if (Buffer.isBuffer(chunk)) {
-          answer.push(chunk);
-        }
-      }
-
-      return Buffer.concat(answer).toString("utf8");
     }
 
     try {
@@ -386,17 +344,9 @@ test.skipIf(process.platform !== "linux")(
         nextLine: null,
       });
       expect(await read(uid + 1)).toBe("");
-      expect(await Promise.all(workers)).toEqual([0, 0]);
+      expect(await activation.exited()).toEqual([0, 0]);
     } finally {
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error) {
-            reject(new Error("Could not close fixture.", { cause: error }));
-          } else {
-            resolve();
-          }
-        });
-      });
+      await activation.close();
       rmSync(root, { force: true, recursive: true });
     }
   },
