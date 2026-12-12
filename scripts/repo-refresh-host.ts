@@ -1,10 +1,10 @@
 import { dlopen } from "bun:ffi";
 import { execFile } from "node:child_process";
-import { constants, createWriteStream } from "node:fs";
+import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout } from "node:timers/promises";
 import { Schema } from "effect";
+import { peerUid, readAcceptedLine, writeAcceptedLine } from "./officer-socket";
 
 const policyResult = Schema.fromJsonString(
   Schema.Struct({
@@ -24,10 +24,6 @@ const envelope = Schema.fromJsonString(
 );
 
 type SocketDependencies = {
-  firstLine(
-    stream: AsyncIterable<unknown>,
-    maximum: number,
-  ): Promise<string | undefined>;
   operation(
     tool: unknown,
     args: unknown,
@@ -68,26 +64,6 @@ function readPolicy(
   });
 }
 
-async function writeSocket(value: unknown) {
-  const bytes = Buffer.from(`${JSON.stringify(value)}\n`);
-
-  if (bytes.length > 32_768) {
-    throw new Error("Repository response is too large.");
-  }
-
-  const socket = createWriteStream("/dev/null", { fd: 0, autoClose: false });
-
-  await new Promise<void>((resolve, reject) => {
-    socket.write(bytes, (error) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
-    });
-  });
-}
-
 export async function serveRepositorySocket(
   command: string[],
   dependencies: SocketDependencies,
@@ -97,43 +73,26 @@ export async function serveRepositorySocket(
   }
 
   const libc = dlopen("libc.so.6", {
-    getsockopt: { args: ["i32", "i32", "i32", "ptr", "ptr"], returns: "i32" },
     flock: { args: ["i32", "i32"], returns: "i32" },
   });
 
   try {
-    // Linux SO_PEERCRED returns pid, uid and gid of the connected officer.
-    const peer = new Uint32Array(3);
-    const length = new Uint32Array([peer.byteLength]);
+    // The officer connected to this accepted socket.
+    const uid = peerUid();
 
-    if (
-      libc.symbols.getsockopt(0, 1, 17, peer, length) !== 0 ||
-      length[0] !== peer.byteLength
-    ) {
+    if (uid === undefined) {
       return;
     }
 
-    const read = new AbortController();
-    const stdin = process.stdin.iterator({ destroyOnReturn: false });
-    let line: string | undefined;
-
-    try {
-      line = await Promise.race([
-        dependencies.firstLine(stdin, 4096),
-        setTimeout(5000, undefined, { signal: read.signal }),
-      ]);
-    } finally {
-      read.abort();
-    }
-
+    const line = await readAcceptedLine(4096, 5000);
     const { tool, args } = Schema.decodeUnknownSync(envelope)(line);
     const request = dependencies.operation(tool, args);
 
     const policy = Schema.decodeUnknownSync(policyResult)(
-      await readPolicy(command, tool, request.args.repository, peer[1] ?? -1),
+      await readPolicy(command, tool, request.args.repository, uid),
     );
 
-    if (policy.callerUid !== peer[1]) {
+    if (policy.callerUid !== uid) {
       return;
     }
 
@@ -171,15 +130,18 @@ export async function serveRepositorySocket(
         JSON.stringify({ ...policy, request }),
       );
 
-      await writeSocket(result);
+      await writeAcceptedLine(result, 32_768);
     } finally {
       await directory.close();
     }
   } catch {
-    await writeSocket({
-      error:
-        "Repository operation failed. Check the repository, branch and path or report it to the operator.",
-    }).catch(() => {});
+    await writeAcceptedLine(
+      {
+        error:
+          "Repository operation failed. Check the repository, branch and path or report it to the operator.",
+      },
+      32_768,
+    ).catch(() => {});
   } finally {
     libc.close();
     process.stdin.destroy();

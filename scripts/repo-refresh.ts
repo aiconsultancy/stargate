@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createConnection } from "node:net";
 import { TextDecoder, parseArgs } from "node:util";
 import { Result, Schema } from "effect";
+import { firstLine, lines } from "./officer-socket";
 
 const refreshTool = "refresh_origin";
 const readTool = "read_origin_file";
@@ -419,52 +420,6 @@ export async function execute(input: string) {
   return { repository: request.args.repository, ...result };
 }
 
-async function* lines(stream: AsyncIterable<unknown>, maximum: number) {
-  let pending = Buffer.alloc(0);
-
-  for await (const chunk of stream) {
-    if (!Buffer.isBuffer(chunk)) {
-      throw new Error("Use a byte stream.");
-    }
-
-    let start = 0;
-
-    while (start < chunk.length) {
-      const end = chunk.indexOf(10, start) + 1;
-      const piece = chunk.subarray(start, end === 0 ? chunk.length : end);
-
-      if (pending.length + piece.length > maximum) {
-        return;
-      }
-
-      pending = Buffer.concat([pending, piece]);
-
-      if (end === 0) {
-        break;
-      }
-
-      yield pending.toString("utf8");
-      pending = Buffer.alloc(0);
-      start = end;
-    }
-  }
-}
-
-export async function firstLine(
-  stream: AsyncIterable<unknown>,
-  maximum: number,
-) {
-  const input = lines(stream, maximum);
-
-  try {
-    const line = await input.next();
-
-    return line.done ? undefined : line.value;
-  } finally {
-    await input.return(undefined);
-  }
-}
-
 async function requestRelay(
   socket: string,
   payload: ReturnType<typeof operation>,
@@ -588,11 +543,7 @@ async function main() {
   if (positionals[0] === "serve" && positionals[1]?.startsWith("/")) {
     const { serveRepositorySocket } = await import("./repo-refresh-host");
 
-    await serveRepositorySocket(positionals.slice(1), {
-      firstLine,
-      operation,
-      execute,
-    });
+    await serveRepositorySocket(positionals.slice(1), { operation, execute });
 
     return;
   }
