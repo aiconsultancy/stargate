@@ -1,9 +1,19 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { once } from "node:events";
-import { chmod, chown, lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
+import {
+  chmod,
+  chown,
+  lstat,
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+} from "node:fs/promises";
 import { createServer } from "node:http";
-import { connect } from "node:net";
+import { Socket, connect } from "node:net";
 import { join } from "node:path";
+import type { MessageListInput } from "@opencode/client";
+import { ID, runSessionID } from "@opencode/schema/automation";
 import { Result, Schema } from "effect";
 import {
   nativeHistoryBytes,
@@ -13,11 +23,12 @@ import { configSchema } from "../src/config";
 import { observeExecution } from "../src/coordination/crew/execution/reconciliation";
 import { readTaskResult } from "../src/coordination/crew/execution/result";
 import { connectHistoryAPI } from "../src/coordination/crew/history/api";
+import { CrewHistory } from "../src/coordination/crew/history/history";
 import { crewMessageMetadataKey } from "../src/coordination/crew/message-protocol";
 import { teamSchema } from "../src/coordination/crew/team";
 import { openHistorySocket } from "../src/coordination/fleet/history-socket";
 import { flockCommand } from "../src/lib/unix-socket";
-import { ownership } from "./subspace-fixture";
+import { captain, ownership, section } from "./subspace-fixture";
 
 const root = "/api/session";
 
@@ -48,10 +59,17 @@ async function socketDirectory() {
   await mkdir(directory);
   await chmod(directory, 0o2750);
 
-  return { directory, path: join(directory, "history.sock"), parent };
+  const expectedGid = (await lstat(directory)).gid;
+
+  return {
+    directory,
+    path: join(directory, "history.sock"),
+    parent,
+    expectedGid,
+  };
 }
 
-async function fixture(signal?: AbortSignal) {
+async function fixture() {
   const paths = await socketDirectory();
   const calls: { method: string; url: string; headers: Headers }[] = [];
 
@@ -85,7 +103,7 @@ async function fixture(signal?: AbortSignal) {
       },
       { STARGATE_TEST_HISTORY_CREDENTIAL: "fixture-only" },
     ),
-    { ...ownership, ...(signal && { signal }) },
+    { ...ownership, expectedGid: paths.expectedGid },
   );
 
   cleanup.push(listener.close);
@@ -94,6 +112,7 @@ async function fixture(signal?: AbortSignal) {
     ...paths,
     calls,
     listener,
+    url: native.url.href,
     answer(handler: typeof respond) {
       respond = handler;
     },
@@ -224,7 +243,7 @@ test("page limits, filters, order and cursors reach the native client once per p
   expect(f.calls).toHaveLength(4);
 });
 
-test("target, parsed header and decoded value limits accept their exact boundaries", async () => {
+test("target, raw header and decoded value limits accept their exact boundaries", async () => {
   const f = await fixture();
   const prefix = `${root}?cursor=`;
 
@@ -235,19 +254,19 @@ test("target, parsed header and decoded value limits accept their exact boundari
     return prefix + "%61".repeat(escaped) + "a".repeat(total - escaped);
   };
 
-  const maxHeader = "a".repeat(
-    16 * 1024 - "Host".length - host.length - "X-Bound".length,
+  const padding = " ".repeat(
+    16 * 1024 - Buffer.byteLength(`Host: ${host}\r\nX-Bound: x\r\n\r\n`),
   );
 
   const multiByte = encodeURIComponent("é".repeat(100));
 
   for (const wire of [
-    request(encoded(8192)),
+    request(encoded(8192), "GET", `X-Bound: ${padding}x\r\n`),
     request(`${root}?cursor=${"a".repeat(4096)}`),
     request(`${root}?search=${multiByte}`),
     request(`${detail}/message?type=${multiByte}`),
     request(`${root}/ses_${"z".repeat(128)}`),
-    request(root, "GET", `X-Bound: ${maxHeader}\r\n`),
+    request(root, "GET", `X-Bound: ${padding}x\r\n`),
   ]) {
     expect((await exchange(f.path, wire)).status).toBe(200);
   }
@@ -263,7 +282,7 @@ test("target, parsed header and decoded value limits accept their exact boundari
   }
 
   expect(
-    (await exchange(f.path, request(root, "GET", `X-Bound: ${maxHeader}a\r\n`)))
+    (await exchange(f.path, request(root, "GET", `X-Bound: ${padding} x\r\n`)))
       .status,
   ).toBe(400);
   expect(f.calls).toHaveLength(6);
@@ -294,6 +313,10 @@ test("mutations, unlisted reads and malformed requests make no native calls", as
     `${root}\\active`,
     `${root}/./active`,
     `${root}/user-supplied`,
+    `${root}/ses_a.b`,
+    `${root}/ses_a%5fb`,
+    `${root}/ses_a\\b`,
+    `${root}/ses_a/b`,
     `${detail}/export`,
     `${detail}/inbox/msg_sample`,
     `${detail}/permission/permission_sample`,
@@ -366,8 +389,8 @@ test("redirects and bad or oversized responses have a fixed 502 body", async () 
         { headers: responseHeaders },
       ),
     () => Response.redirect(new URL("/other", f.calls[0]?.url)),
-    () => new Response("plain error", { status: 404 }),
-    () => new Response("malformed", { status: 400, headers: responseHeaders }),
+    () => new Response("plain error", { status: 418 }),
+    () => new Response("malformed", { status: 200, headers: responseHeaders }),
     () =>
       new Response(Uint8Array.of(34, 255, 34), { headers: responseHeaders }),
     () => new Response("{}", { status: 200 }),
@@ -378,19 +401,54 @@ test("redirects and bad or oversized responses have a fixed 502 body", async () 
     expect(response.body.toString()).toBe("{}");
   }
 
-  const error = {
-    _tag: "Session.NotFoundError",
-    data: { message: "Missing session" },
-  };
-
-  for (const status of [404, 429]) {
-    f.answer(() => Response.json(error, { status }));
+  for (const status of [400, 401, 403, 404, 429, 500, 503]) {
+    f.answer((incoming) =>
+      Response.json(
+        { message: incoming.headers.get("x-fixture-credential") },
+        { status },
+      ),
+    );
     const response = await exchange(f.path, request(detail));
-    expect(response.status).toBe(status);
-    expect(response.body.toString()).toBe(JSON.stringify(error));
+    expect(response.status).toBe(status < 500 ? status : 502);
+    expect(response.body.toString()).toBe("{}");
   }
 
-  expect(f.calls).toHaveLength(10);
+  expect(f.calls).toHaveLength(15);
+});
+
+test("the native reader returns the filled portion of one capped response buffer", async () => {
+  const content = ['{"data":', '{"id":"ses_sample"}}'];
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (const chunk of content) {
+              controller.enqueue(Buffer.from(chunk));
+            }
+
+            controller.close();
+          },
+        }),
+        { headers: { "content-type": "application/json" } },
+      ),
+  });
+
+  cleanup.push(() => server.stop(true));
+
+  const read = nativeHistoryReader({ url: server.url.href, headersEnv: {} });
+
+  const response = await read(
+    { kind: "session", sessionID: session.id },
+    AbortSignal.timeout(3000),
+  );
+
+  expect(response.status).toBe(200);
+  expect(response.body.buffer.byteLength).toBe(nativeHistoryBytes);
+  expect(Buffer.from(response.body).toString()).toBe(content.join(""));
 });
 
 test("the absolute deadline covers incomplete headers and stalled upstream reads", async () => {
@@ -415,7 +473,7 @@ test("the absolute deadline covers incomplete headers and stalled upstream reads
     throw new Error("Missing fixture address");
   }
 
-  const { path } = await socketDirectory();
+  const { path, expectedGid } = await socketDirectory();
 
   const listener = await openHistorySocket(
     path,
@@ -423,7 +481,7 @@ test("the absolute deadline covers incomplete headers and stalled upstream reads
       url: `http://127.0.0.1:${address.port}`,
       headersEnv: {},
     }),
-    ownership,
+    { ...ownership, expectedGid },
   );
 
   cleanup.push(listener.close);
@@ -450,8 +508,7 @@ test("the absolute deadline covers incomplete headers and stalled upstream reads
 }, 8000);
 
 test("a ninth connection receives 503 and disconnect and shutdown abort native work", async () => {
-  const stop = new AbortController();
-  const f = await fixture(stop.signal);
+  const f = await fixture();
   const started = Promise.withResolvers<void>();
   const cancellation = Promise.withResolvers<void>();
 
@@ -513,31 +570,103 @@ test("a ninth connection receives 503 and disconnect and shutdown abort native w
   await awaitingShutdown.connected;
   awaitingShutdown.socket.write(request(root));
   await pending.promise;
-  stop.abort();
   await Promise.all([f.listener.close(), shutdown.promise]);
   await expect(lstat(f.path)).rejects.toHaveProperty("code", "ENOENT");
 });
 
+test("an overload burst fills only two paused rejection slots and sheds the rest", async () => {
+  const { path, expectedGid } = await socketDirectory();
+
+  const listener = await openHistorySocket(
+    path,
+    () => {
+      throw new Error("Overload must not reach history");
+    },
+    { ...ownership, expectedGid },
+  );
+
+  cleanup.push(listener.close);
+
+  const active = Array.from({ length: 8 }, () => raw(path));
+  await Promise.all(active.map(({ connected }) => connected));
+
+  const rejected = new Set<Socket>();
+  const end = Socket.prototype.end;
+
+  const stallReplies = spyOn(Socket.prototype, "end").mockImplementation(
+    function (this: Socket, ...args: unknown[]) {
+      if (Buffer.isBuffer(args[0])) {
+        rejected.add(this);
+
+        return this;
+      }
+
+      return Reflect.apply(end, this, args) as Socket;
+    },
+  );
+
+  try {
+    const excess = Array.from({ length: 16 }, () => raw(path));
+    await Promise.allSettled(
+      excess.map(async ({ connected, socket }) => {
+        await connected;
+        socket.write(request(root));
+      }),
+    );
+
+    const replies = await Promise.all(excess.map(({ answer }) => answer));
+    const sent = replies.filter((reply) => reply.length > 0);
+
+    expect(sent).toHaveLength(2);
+    expect(
+      sent.every((reply) => reply.toString().startsWith("HTTP/1.1 503 ")),
+    ).toBe(true);
+    expect(
+      [...rejected].map((socket) => [socket.isPaused(), socket.bytesRead]),
+    ).toEqual([
+      [true, 0],
+      [true, 0],
+    ]);
+  } finally {
+    stallReplies.mockRestore();
+  }
+});
+
 test("history needs a protected setgid directory and uses the existing bind lifecycle", async () => {
-  const { directory, path, parent } = await socketDirectory();
+  const { directory, path, parent, expectedGid } = await socketDirectory();
   const read = async () => ({ status: 200, body: Buffer.from("{}") });
+  const options = { ...ownership, expectedGid };
 
   await expect(
-    openHistorySocket(join(parent, "missing", "history.sock"), read, ownership),
+    openHistorySocket(join(parent, "missing", "history.sock"), read, options),
   ).rejects.toThrow();
+  const link = join(parent, "linked");
+  await symlink(directory, link);
+  await expect(
+    openHistorySocket(join(link, "history.sock"), read, options),
+  ).rejects.toThrow("symlink");
+  await expect(
+    openHistorySocket(path, read, { ...options, expectedGid: expectedGid + 1 }),
+  ).rejects.toThrow("unexpected group");
+  await expect(
+    openHistorySocket(path, read, {
+      ...options,
+      uid: (process.getuid?.() ?? 0) + 1,
+    }),
+  ).rejects.toThrow(/not owned|not root or this user/);
+  await expect(lstat(`${path}.lock`)).rejects.toHaveProperty("code", "ENOENT");
+
   await chmod(directory, 0o700);
-  await expect(openHistorySocket(path, read, ownership)).rejects.toThrow(
-    "2750",
-  );
+  await expect(openHistorySocket(path, read, options)).rejects.toThrow("2750");
   await chmod(directory, 0o2750);
   await chmod(parent, 0o777);
-  await expect(openHistorySocket(path, read, ownership)).rejects.toThrow(
+  await expect(openHistorySocket(path, read, options)).rejects.toThrow(
     "ancestor",
   );
   await chmod(parent, 0o700);
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const listener = await openHistorySocket(path, read, ownership);
+    const listener = await openHistorySocket(path, read, options);
     cleanup.push(listener.close);
     const socket = await lstat(path);
     expect(socket.mode & 0o777).toBe(0o660);
@@ -564,7 +693,7 @@ test.skipIf(
       await chown(directory, 0, id);
       await chmod(directory, 0o2750);
 
-      const listener = await openHistorySocket(path, read);
+      const listener = await openHistorySocket(path, read, { expectedGid: id });
       cleanup.push(listener.close);
       sockets.push(path);
       expect((await lstat(path)).gid).toBe(id);
@@ -594,10 +723,20 @@ test.skipIf(
     }
 
     const { directory, path } = await socketDirectory();
+    await chown(directory, 28_401, 28_401);
+    await chmod(directory, 0o2750);
+    await expect(
+      openHistorySocket(path, read, { expectedGid: 28_401 }),
+    ).rejects.toThrow("not owned by this user");
+    await expect(lstat(`${path}.lock`)).rejects.toHaveProperty(
+      "code",
+      "ENOENT",
+    );
     await chown(directory, 0, 28_401);
     await chmod(directory, 0o2750);
     await expect(
       openHistorySocket(path, read, {
+        expectedGid: 28_401,
         lockCommand(lockPath, seconds) {
           const lock = flockCommand(lockPath, seconds);
 
@@ -605,7 +744,7 @@ test.skipIf(
             command: "sh",
             args: [
               "-ec",
-              'chmod g-s "$1"; shift; exec "$@"',
+              'chgrp 28402 "$1"; chmod 2750 "$1"; shift; exec "$@"',
               "test-lock",
               directory,
               lock.command,
@@ -614,21 +753,159 @@ test.skipIf(
           };
         },
       }),
-    ).rejects.toThrow("did not inherit its directory group");
+    ).rejects.toThrow("unexpected group");
     await expect(lstat(path)).rejects.toHaveProperty("code", "ENOENT");
   },
 );
 
-test("the crew socket connector verifies session identity and exposes only the seven reads", async () => {
-  const f = await fixture();
-
-  const team = Schema.decodeUnknownSync(teamSchema)({
+function historyTeam(historyAPI: unknown) {
+  return Schema.decodeUnknownSync(teamSchema)({
     captain: { id: "operator" },
     crew: [
       { id: "worker", role: "Implementation", permissionProfile: "coding" },
     ],
-    historyAPI: { socketPath: f.path },
+    historyAPI,
   });
+}
+
+test("the socket round-trips an SDK automation ID from list through detail and messages", async () => {
+  const f = await fixture();
+
+  const automation = {
+    ...session,
+    id: runSessionID(ID.create(), 42),
+    title: "Periodic report",
+  };
+
+  const automationPath = `${root}/${automation.id}`;
+
+  f.answer((incoming) => {
+    switch (new URL(incoming.url).pathname) {
+      case root:
+        return Response.json({ data: [automation], cursor: {} });
+      case detail:
+        return Response.json({ data: session });
+      case automationPath:
+        return Response.json({ data: automation });
+      case `${automationPath}/message`:
+        return Response.json({
+          data: [
+            {
+              id: "msg_automation",
+              type: "user",
+              time: { created: 1 },
+              text: "Periodic report",
+            },
+          ],
+          cursor: {},
+        });
+      default:
+        return Response.json({}, { status: 404 });
+    }
+  });
+
+  const signal = AbortSignal.timeout(3000);
+
+  const client = await connectHistoryAPI(
+    historyTeam({ socketPath: f.path }),
+    session,
+    signal,
+  );
+
+  const history = new CrewHistory({
+    sessions: client.session,
+    messages: client.message,
+    visible: () => true,
+  });
+
+  const listed = await history.run({ op: "sessions" }, signal);
+  expect(listed).toMatchObject({ sessions: [{ id: automation.id }] });
+
+  const records = await history.run(
+    { op: "messages", sessionID: automation.id },
+    signal,
+  );
+
+  expect(records).toMatchObject({ messages: [{ text: "Periodic report" }] });
+  expect(f.calls.map(({ url }) => new URL(url).pathname)).toEqual([
+    detail,
+    root,
+    automationPath,
+    `${automationPath}/message`,
+  ]);
+});
+
+test("socket-only UTF-8 limits report the offending input without sending it", async () => {
+  const f = await fixture();
+  f.answer((incoming) =>
+    Response.json(
+      new URL(incoming.url).pathname === detail
+        ? { data: session }
+        : { data: [], cursor: {} },
+    ),
+  );
+  const signal = AbortSignal.timeout(3000);
+
+  const client = await connectHistoryAPI(
+    historyTeam({ socketPath: f.path }),
+    session,
+    signal,
+  );
+
+  const history = new CrewHistory({
+    sessions: client.session,
+    messages: client.message,
+    visible: () => true,
+  });
+
+  const query = "é".repeat(101);
+  const cursor = "é".repeat(2049);
+
+  await expect(history.run({ op: "sessions", query }, signal)).rejects.toThrow(
+    "History socket search exceeds 200 UTF-8 bytes.",
+  );
+  await expect(history.run({ op: "sessions", cursor }, signal)).rejects.toThrow(
+    "History socket cursor exceeds 4096 UTF-8 bytes.",
+  );
+  await expect(
+    client.message.list({ sessionID: session.id, cursor }, { signal }),
+  ).rejects.toThrow("History socket cursor exceeds 4096 UTF-8 bytes.");
+  await expect(
+    client.message.list(
+      {
+        sessionID: session.id,
+        type: query as NonNullable<MessageListInput["type"]>,
+      },
+      { signal },
+    ),
+  ).rejects.toThrow("History socket type exceeds 200 UTF-8 bytes.");
+  expect(f.calls).toHaveLength(1);
+
+  const direct = await connectHistoryAPI(
+    historyTeam({ url: f.url }),
+    session,
+    signal,
+  );
+
+  const directHistory = new CrewHistory({
+    sessions: direct.session,
+    messages: direct.message,
+    visible: () => true,
+  });
+
+  await directHistory.run({ op: "sessions", query }, signal);
+  await directHistory.run({ op: "sessions", cursor }, signal);
+  expect(
+    f.calls.map(({ url }) => new URL(url).searchParams.get("search")).at(-2),
+  ).toBe(query);
+  expect(
+    f.calls.map(({ url }) => new URL(url).searchParams.get("cursor")).at(-1),
+  ).toBe(cursor);
+});
+
+test("the crew socket connector verifies session identity and exposes only the seven reads", async () => {
+  const f = await fixture();
+  const team = historyTeam({ socketPath: f.path });
 
   const task = {
     id: "task_sample",
@@ -651,6 +928,24 @@ test("the crew socket connector verifies session identity and exposes only the s
   };
 
   const cursor = "native:second+/=";
+
+  const answer = {
+    id: "msg_answer",
+    type: "assistant",
+    agent: task.crewID,
+    finish: "stop",
+    time: { created: 2, completed: 3 },
+    content: [{ type: "text", text: "Recovered answer" }],
+  };
+
+  const input = {
+    id: task.inputID,
+    type: "user",
+    time: { created: 1 },
+    text: `Stargate task envelope: ${JSON.stringify(envelope)}`,
+    metadata: { [crewMessageMetadataKey]: envelope },
+  };
+
   let repeat = false;
 
   f.answer((incoming) => {
@@ -664,16 +959,7 @@ test("the crew socket connector verifies session identity and exposes only the s
       case `${detail}/message`:
         if (!url.searchParams.has("cursor") || repeat) {
           return Response.json({
-            data: [
-              {
-                id: "msg_answer",
-                type: "assistant",
-                agent: task.crewID,
-                finish: "stop",
-                time: { created: 2, completed: 3 },
-                content: [{ type: "text", text: "Recovered answer" }],
-              },
-            ],
+            data: [answer],
             cursor: { next: cursor },
           });
         }
@@ -681,15 +967,7 @@ test("the crew socket connector verifies session identity and exposes only the s
         expect(url.searchParams.get("cursor")).toBe(cursor);
 
         return Response.json({
-          data: [
-            {
-              id: task.inputID,
-              type: "user",
-              time: { created: 1 },
-              text: `Stargate task envelope: ${JSON.stringify(envelope)}`,
-              metadata: { [crewMessageMetadataKey]: envelope },
-            },
-          ],
+          data: [input],
           cursor: {},
         });
       default:
@@ -728,7 +1006,52 @@ test("the crew socket connector verifies session identity and exposes only the s
       signal,
     ),
   ).rejects.toThrow("same OpenCode server and caller session");
-});
+
+  const pageCursor = (page: number) => `opaque page ${page}+=/é`;
+
+  const expectedCursors = Array.from({ length: 100 }, (_, i) =>
+    i === 0 ? null : pageCursor(i + 1),
+  );
+
+  const filler = Array.from({ length: 100 }, (_, i) => ({
+    id: `msg_filler_${i}`,
+    type: "skill",
+    time: { created: 2 },
+  }));
+
+  const pageSignal = AbortSignal.timeout(10_000);
+
+  for (const inputPage of [100, 101]) {
+    const seen: (string | null)[] = [];
+    f.answer((incoming) => {
+      const { searchParams } = new URL(incoming.url);
+      expect(searchParams.get("limit")).toBe("100");
+      seen.push(searchParams.get("cursor"));
+      const page = seen.length;
+      const data = [...filler];
+
+      if (page === 1) {
+        data[0] = answer;
+      }
+
+      if (page === inputPage) {
+        data[99] = input;
+      }
+
+      return Response.json({ data, cursor: { next: pageCursor(page + 1) } });
+    });
+
+    const result = readTaskResult(client, task, pageSignal);
+
+    if (inputPage === 100) {
+      expect(await result).toBe("Recovered answer");
+    } else {
+      await expect(result).rejects.toThrow("100 pages, up to 10,000 records");
+    }
+
+    expect(seen).toEqual(expectedCursors);
+  }
+}, 15_000);
 
 function registration(id: string, history?: unknown) {
   return {
@@ -844,5 +1167,102 @@ test("history is opt-in and configuration rejects invalid bindings and collision
       dashboard: true,
       dashboardSocket: { path, groupAccess: true },
     }),
-  ).toThrow("history socket path");
+  ).toThrow("startup lock");
+});
+
+test("history needs a unique engine across enabled, disabled and unconfigured history bindings", () => {
+  const decode = Schema.decodeUnknownSync(configSchema);
+
+  const primary = registration("primary", {
+    enabled: true,
+    scope: "own-engine",
+    socketPath: "/run/stargate/primary/history.sock",
+  });
+
+  const sibling = registration("secondary", { enabled: false });
+  const { fleetControl: _unused, ...unconfigured } = sibling;
+
+  for (const binding of [sibling, unconfigured]) {
+    for (const url of [
+      "http://localhost:4096",
+      "http://LOCALHOST.:4096",
+      "http://127.32.0.2:4096",
+      "http://[::1]:4096",
+    ]) {
+      const shared = { ...binding, backend: { ...binding.backend, url } };
+      expect(() => decode({ irc: [shared, primary] })).toThrow(
+        "needs its own OpenCode engine",
+      );
+      expect(() => decode({ irc: [primary, shared] })).toThrow(
+        "needs its own OpenCode engine",
+      );
+    }
+  }
+
+  expect(() =>
+    decode({
+      irc: [
+        {
+          ...primary,
+          backend: { ...primary.backend, url: "https://Engine.Example.:443" },
+        },
+        {
+          ...sibling,
+          backend: { ...sibling.backend, url: "https://engine.example" },
+        },
+      ],
+    }),
+  ).toThrow("needs its own OpenCode engine");
+  expect(decode({ irc: [registration("primary"), sibling] }).irc).toHaveLength(
+    2,
+  );
+});
+
+test("configured officer socket paths and their startup locks share one reservation check", () => {
+  const decode = Schema.decodeUnknownSync(configSchema);
+  const path = "/run/stargate/primary/history.sock";
+
+  const make = (socketPath: string) =>
+    registration("primary", {
+      enabled: true,
+      scope: "own-engine",
+      socketPath,
+    });
+
+  for (const [history, other] of [
+    [path, `${path}.lock`],
+    [`${path}.lock`, path],
+  ] as const) {
+    const primary = make(history);
+    const dashboard = { path: other, groupAccess: true };
+
+    const control = {
+      ...primary,
+      fleetControl: { ...primary.fleetControl, socketPath: other },
+    };
+
+    expect(() =>
+      decode({ irc: [primary], dashboard: true, dashboardSocket: dashboard }),
+    ).toThrow("startup lock");
+    expect(() => decode({ irc: [control] })).toThrow("startup lock");
+
+    const subspaceAgents = section("https://subspace.example", [
+      captain("primary", { socketPath: other }),
+    ]);
+
+    expect(() => decode({ irc: [primary], subspaceAgents })).toThrow(
+      "startup lock",
+    );
+  }
+
+  const subspaceAgents = section("https://subspace.example", [
+    captain("primary", { socketPath: "/run/stargate/primary/subspace.sock" }),
+  ]);
+
+  expect(() =>
+    decode({
+      irc: [make("/run/stargate/primary/fleet-api.sock.lock")],
+      subspaceAgents,
+    }),
+  ).toThrow("startup lock");
 });

@@ -223,16 +223,30 @@ function teamsSharingPin(
   return registrations.filter(({ config }) => sharesOpenCodePin(config, irc));
 }
 
-function fleetFollowUps(
+function fleetBackendActions(
   store: Store,
   relatedTeams: readonly TeamsRegistration[],
   ircKey: string,
   backend: AgentBackend,
   pin: string,
-): Pick<FleetControlOptions, "deferResult" | "timer" | "origin" | "authorize"> {
+): Pick<
+  FleetControlOptions,
+  "deferResult" | "timer" | "origin" | "authorize" | "nativeReviews"
+> {
   const sourceKeys = [ircKey, ...relatedTeams.map((team) => team.key)];
 
   return {
+    ...(backend.startReview &&
+      backend.readReview && {
+        nativeReviews: {
+          startReview: (binding, signal) =>
+            backend.startReview?.(binding, signal) ??
+            Promise.reject(new Error("Review backend unavailable")),
+          readReview: (binding, signal) =>
+            backend.readReview?.(binding, signal) ??
+            Promise.reject(new Error("Review backend unavailable")),
+        },
+      }),
     origin: (source) =>
       source.origin && sourceKeys.includes(source.origin.botKey)
         ? fleetOrigin(store, pin, source)
@@ -349,6 +363,8 @@ export type RuntimeDependencies = {
   ): Promise<AgentBackend>;
   /** IRC ship connections; tests shorten the timings. */
   irc?: typeof IrcShip.create;
+  /** Tests can observe history socket acquisition and release. */
+  historySocket?: typeof openHistorySocket;
   /** Short test-only outage/observation timings; never a host flag. */
   connectionTiming?: { outageMs: number; pollMs: number };
   /** Host maintenance drain. Absent in tests, so nothing touches host state. */
@@ -575,25 +591,48 @@ function ircTransportStatus(
     });
 }
 
+function fleetControlStatus(irc: IrcConfig, ship: IrcShip) {
+  return {
+    account: irc.account,
+    connected: ship.registrations.map((registration) => ({
+      id: registration.id,
+      channels: irc.channels.filter((channel) =>
+        registration.client.inChannel(channel),
+      ),
+    })),
+  };
+}
+
 async function prepareRuntimeDirectory(config: ServeConfig) {
-  const historySockets = (config.irc ?? []).flatMap(({ id, fleetControl }) => {
-    const history = fleetControl?.history;
+  const subspace = config.subspaceAgents;
 
-    if (!history?.enabled) {
-      return [];
-    }
+  const bindings = (config.irc ?? []).flatMap(
+    ({ id, backend, fleetControl }) => {
+      if (!fleetControl || backend.type !== "opencode" || !backend.sessionID) {
+        return [];
+      }
 
-    const officer = config.subspaceAgents?.officers.find(
-      (entry) => entry.registration === id,
-    );
+      const officer = subspace?.enabled
+        ? subspace.officers.find((entry) => entry.registration === id)?.name
+        : undefined;
 
-    return [
-      {
-        officer: officer?.name ?? `IRC registration ${id}`,
-        socketPath: history.socketPath,
-      },
-    ];
-  });
+      return [
+        {
+          officer: officer ?? `IRC registration ${id}`,
+          socketPath: fleetControl.socketPath,
+          history: fleetControl.history,
+        },
+      ];
+    },
+  );
+
+  const historySockets = bindings.flatMap(({ officer, socketPath, history }) =>
+    history?.enabled
+      ? [{ officer, socketPath: history.socketPath, controlPath: socketPath }]
+      : [],
+  );
+
+  const historyGroups = new Map<string, number>();
 
   if (historySockets.length > 0) {
     const dashboardPath =
@@ -602,17 +641,38 @@ async function prepareRuntimeDirectory(config: ServeConfig) {
 
     if (
       config.dashboard &&
-      historySockets.some(({ socketPath }) => socketPath === dashboardPath)
+      historySockets.some(
+        ({ socketPath }) =>
+          [socketPath, `${socketPath}.lock`].includes(dashboardPath) ||
+          socketPath === `${dashboardPath}.lock`,
+      )
     ) {
       throw new Error(
         "The history socket path is already in use by the dashboard socket",
       );
     }
 
-    officerDirectories([
-      ...officerFleetSockets(config.subspaceAgents),
+    const directories = officerDirectories([
+      // The Fleet API and Subspace sockets share the same directory.
+      ...officerFleetSockets(subspace),
+      ...bindings,
       ...historySockets,
     ]);
+
+    for (const { officer, socketPath, controlPath } of historySockets) {
+      const expectedGid = directories.get(controlPath)?.gid;
+
+      if (
+        expectedGid === undefined ||
+        directories.get(socketPath)?.gid !== expectedGid
+      ) {
+        throw new Error(
+          `${officer}'s history socket directory must use its Fleet Control directory's group`,
+        );
+      }
+
+      historyGroups.set(socketPath, expectedGid);
+    }
   }
 
   if (config.dashboardSocket) {
@@ -630,12 +690,16 @@ async function prepareRuntimeDirectory(config: ServeConfig) {
 
   await mkdir(config.dataDirectory, { recursive: true, mode: 0o700 });
   await chmod(config.dataDirectory, 0o700);
+
+  return historyGroups;
 }
 
 function bindRegistrationHistory(
   registration: IrcConfig,
+  historyGroups: ReadonlyMap<string, number>,
   log: Logger,
   shutdown: AbortSignal,
+  open = openHistorySocket,
 ) {
   const history = registration.fleetControl?.history;
   const backend = registration.backend;
@@ -644,9 +708,16 @@ function bindRegistrationHistory(
     return Effect.void;
   }
 
+  const expectedGid = historyGroups.get(history.socketPath);
+
+  if (expectedGid === undefined) {
+    throw new Error("Missing history socket group");
+  }
+
   return Effect.acquireRelease(
     Effect.promise(() =>
-      openHistorySocket(history.socketPath, nativeHistoryReader(backend), {
+      open(history.socketPath, nativeHistoryReader(backend), {
+        expectedGid,
         signal: shutdown,
       }),
     ),
@@ -678,7 +749,10 @@ export function serve(
 
   const program = Effect.scoped(
     Effect.gen(function* () {
-      yield* Effect.promise(() => prepareRuntimeDirectory(config));
+      const historyGroups = yield* Effect.promise(() =>
+        prepareRuntimeDirectory(config),
+      );
+
       const lock = join(config.dataDirectory, "instance.sqlite");
       yield* Effect.acquireRelease(
         Effect.sync(() => lockInstance(lock)),
@@ -1255,7 +1329,7 @@ export function serve(
                 sessionID: pin,
                 account: irc.account,
                 permissions,
-                ...fleetFollowUps(
+                ...fleetBackendActions(
                   store,
                   relatedTeams,
                   primary.key,
@@ -1264,17 +1338,6 @@ export function serve(
                 ),
                 allowDispatch:
                   irc.fleetPolicy?.capabilities.includes("dispatch") === true,
-                ...(entry.resource.backend.startReview &&
-                  entry.resource.backend.readReview && {
-                    nativeReviews: {
-                      startReview: (binding, signal) =>
-                        entry.resource.backend.startReview?.(binding, signal) ??
-                        Promise.reject(new Error("Review backend unavailable")),
-                      readReview: (binding, signal) =>
-                        entry.resource.backend.readReview?.(binding, signal) ??
-                        Promise.reject(new Error("Review backend unavailable")),
-                    },
-                  }),
                 send: async (target, text, signal) => {
                   await sendFleetAssignment(
                     primary.client,
@@ -1302,19 +1365,21 @@ export function serve(
                     () => open,
                     signal,
                   ),
-                status: () => ({
-                  account: irc.account,
-                  connected: ship.registrations.map((registration) => ({
-                    id: registration.id,
-                    channels: irc.channels.filter((channel) =>
-                      registration.client.inChannel(channel),
-                    ),
-                  })),
-                }),
+                status: () => fleetControlStatus(irc, ship),
               }),
             ),
             (control) => release(log, "Fleet control", () => control.close()),
-          ).pipe(Effect.tap(() => bindRegistrationHistory(irc, log, shutdown)));
+          ).pipe(
+            Effect.tap(() =>
+              bindRegistrationHistory(
+                irc,
+                historyGroups,
+                log,
+                shutdown,
+                dependencies.historySocket,
+              ),
+            ),
+          );
 
           ship.sourceRecorder = (source) => {
             control.recordSource(source);

@@ -22,6 +22,7 @@ export type NativeHistoryRead =
 export type NativeHistoryResponse = { status: number; body: Uint8Array };
 
 export const nativeHistoryBytes = 16 * 1024 * 1024;
+const upstreamErrors = new Set([400, 401, 403, 404, 429]);
 
 async function boundedJSON(response: Response, signal: AbortSignal) {
   const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
@@ -37,7 +38,7 @@ async function boundedJSON(response: Response, signal: AbortSignal) {
   }
 
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
+  const body = Buffer.allocUnsafe(nativeHistoryBytes);
   let size = 0;
 
   try {
@@ -46,16 +47,15 @@ async function boundedJSON(response: Response, signal: AbortSignal) {
       const chunk = await reader.read();
 
       if (chunk.done) {
-        return Buffer.concat(chunks, size);
+        return body.subarray(0, size);
       }
 
-      size += chunk.value.byteLength;
-
-      if (size > nativeHistoryBytes) {
+      if (size + chunk.value.byteLength > body.length) {
         throw new Error("Native history response exceeds its byte limit");
       }
 
-      chunks.push(chunk.value);
+      body.set(chunk.value, size);
+      size += chunk.value.byteLength;
     }
   } finally {
     await reader.cancel().catch(() => {});
@@ -128,6 +128,16 @@ export function nativeHistoryReader(
             redirect: "error",
           });
 
+          if (response.status !== 200) {
+            const status = upstreamErrors.has(response.status)
+              ? response.status
+              : 502;
+
+            native = { status, body: Buffer.from("{}") };
+            await response.body?.cancel();
+            throw new Error("OpenCode history read failed");
+          }
+
           const body = await boundedJSON(response, signal);
 
           if (!isUtf8(body)) {
@@ -136,10 +146,15 @@ export function nativeHistoryReader(
 
           native = { status: response.status, body };
 
-          return new Response(body, {
-            status: response.status,
-            headers: { "content-type": "application/json" },
-          });
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(body);
+                controller.close();
+              },
+            }),
+            { headers: { "content-type": "application/json" } },
+          );
         },
         { preconnect: fetch.preconnect },
       ),
@@ -157,13 +172,9 @@ export function nativeHistoryReader(
         throw new Error("Unusable native history page");
       }
     } catch (error) {
-      // The SDK only decodes declared errors. Check JSON for every native
-      // Error status and retain the original envelope and discriminator.
-      if (!native || native.status < 400) {
+      if (!native || native.status === 200) {
         throw error;
       }
-
-      JSON.parse(new TextDecoder().decode(native.body));
     }
 
     signal.throwIfAborted();

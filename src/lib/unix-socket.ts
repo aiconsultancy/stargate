@@ -63,6 +63,8 @@ const sameFile = (a: SocketIdentity, b: SocketIdentity) =>
 export type Ownership = {
   /** Private API opt-in. Existing group sockets retain mode 0660. */
   mode?: 0o600;
+  /** Extra directory checks before taking the startup lock and before bind. */
+  verifyDirectory?: (stats: Stats) => void;
   uid?: number;
   umask?: number;
   connectTo?: (path: string) => Socket;
@@ -187,6 +189,8 @@ export function checkPrivateDirectory(
   if (options.mode === 0o600 && (stats.mode & 0o7777) !== 0o700) {
     throw new Error(`private socket directory ${dir} must have mode 0700`);
   }
+
+  options.verifyDirectory?.(stats);
 }
 
 type SocketPathStats = Pick<
@@ -620,6 +624,10 @@ async function checkAndBind(
     options.mode === 0o600
       ? resolve(dirname(path), `.${randomBytes(3).toString("hex")}`)
       : path;
+
+  if (options.verifyDirectory) {
+    checkPrivateDirectory(dirname(path), options);
+  }
 
   const mode = options.mode ?? SOCKET_MODE;
   await listenNow(

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { isLoopbackHost } from "../lib/loopback";
+import { canonicalHttpOrigin, isLoopbackHost } from "../lib/loopback";
 import { fold } from "../transports/irc/protocol";
 import {
   Effect,
@@ -1048,53 +1048,51 @@ export const historyConfigCheck = settingsCheck<
         ? join(dataDirectory, "dashboard.sock")
         : undefined);
 
-    const sockets = new Set(
-      [
-        ...irc.flatMap(({ fleetControl }) => fleetControl?.socketPath ?? []),
-        ...teams.map(({ socketPath }) => socketPath),
-        ...officers.flatMap(({ socketPath }) =>
-          socketPath ? [socketPath, officerFleetSocketPath(socketPath)] : [],
-        ),
-        ...(dashboardPath ? [dashboardPath] : []),
-      ].map((path) => resolve(path)),
-    );
+    const paths = [
+      ...irc.flatMap(({ fleetControl }) => fleetControl?.socketPath ?? []),
+      ...teams.map(({ socketPath }) => socketPath),
+      ...officers.flatMap(({ socketPath }) =>
+        socketPath ? [socketPath, officerFleetSocketPath(socketPath)] : [],
+      ),
+      ...(dashboardPath ? [dashboardPath] : []),
+      ...irc.flatMap(({ fleetControl }) =>
+        fleetControl?.history?.enabled
+          ? (fleetControl.history.socketPath ?? [])
+          : [],
+      ),
+    ];
 
-    const engines = new Set<string>();
+    const sockets = new Set<string>();
 
-    for (const [index, { fleetControl, backend }] of irc.entries()) {
-      const history = fleetControl?.history;
-
-      if (!history?.enabled || !history.socketPath) {
-        continue;
-      }
-
-      const path = ["irc", index, "fleetControl", "history"];
-
-      if (sockets.has(history.socketPath)) {
+    for (const path of paths.flatMap((socket) => [socket, `${socket}.lock`])) {
+      if (sockets.has(path)) {
         context.addIssue({
           code: "custom",
-          path: [...path, "socketPath"],
-          message:
-            "The history socket path is already in use by another configured socket",
+          message: `Multiple configured sockets or startup locks use ${path}`,
         });
       }
 
-      sockets.add(history.socketPath);
+      sockets.add(path);
+    }
 
-      // Fleet Control already requires a pinned OpenCode registration.
-      if (backend.type === "opencode" && backend.url) {
-        const engine = new URL(backend.url).origin;
+    const engines = irc.map(({ backend }) =>
+      backend.type === "opencode" && backend.url
+        ? canonicalHttpOrigin(backend.url)
+        : undefined,
+    );
 
-        if (engines.has(engine)) {
-          context.addIssue({
-            code: "custom",
-            path,
-            message:
-              "Only one history socket can be enabled for an OpenCode engine",
-          });
-        }
-
-        engines.add(engine);
+    for (const [index, engine] of engines.entries()) {
+      if (
+        engine &&
+        irc[index]?.fleetControl?.history?.enabled &&
+        engines.indexOf(engine) !== engines.lastIndexOf(engine)
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["irc", index, "fleetControl", "history"],
+          message:
+            "An IRC registration with a history socket needs its own OpenCode engine",
+        });
       }
     }
   },

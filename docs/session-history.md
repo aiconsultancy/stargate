@@ -52,25 +52,37 @@ The socket accepts HTTP/1.x with `Host: history.invalid` and one request per
 connection. Its seven GET routes are `/api/session`, `/api/session/active`,
 `/api/session/<id>`, and that session path with `/message`, `/inbox`, `/form`
 or `/permission` appended. Session IDs have a `ses_` prefix followed by 1
-to 128 ASCII letters or digits. Each read returns one native JSON response,
-including any native cursor. Session lists accept `limit`, `cursor`,
-`order` and `search`. Message lists accept `limit`, `cursor`, `order`
-and `type`. The other routes take no query parameters.
+to 128 ASCII letters, digits, underscores or hyphens. Each successful read
+returns one native JSON response, including any native cursor.
+Session lists accept `limit`, `cursor`, `order` and `search`. Message lists
+accept `limit`, `cursor`, `order` and `type`. The other routes take no query
+parameters.
 
 The request target can contain up to 8,192 printable ASCII characters.
-Parsed headers are limited to 16 KiB. Requests carry no body. A query can
-contain up to four distinct, non-empty values. Cursors can contain up to
-4,096 UTF-8 bytes after decoding, and other values up to 200 bytes. Order
-is `asc` or `desc`. Page limits are 1 to 100 and default to 100.
+Raw headers after the request line are limited to 16 KiB, including
+whitespace, line endings and the terminating blank line. Requests carry no
+body. A query can contain up to four distinct, non-empty values. Cursors can
+contain up to 4,096 UTF-8 bytes after decoding, and other values up to 200
+bytes. Order is `asc` or `desc`. Page limits are 1 to 100 and default to 100.
+The socket connector reports an input error for an oversized `search`,
+`type` or `cursor` before sending that request.
 
 The socket has eight concurrent handler slots and a five-second deadline from
 connection acceptance. It returns 400 for malformed requests, 404 for
 unlisted GET targets or invalid queries, and 405 for other methods. A full
-listener attempts to return 503. It returns 502 with a fixed JSON body for
-upstream failures, redirects, non-JSON responses, responses over 16 MiB or
-pages with more items than requested. Native JSON errors retain their status
-and body. The gateway cancels the upstream read on expiry, disconnect or
-shutdown. Expiry can close the connection without an HTTP response.
+listener has two slots to send 503 replies. It closes each connection
+after the reply flushes or after 100 ms. When both slots are busy, additional
+connections close immediately.
+
+Error replies use the gateway-generated JSON body `{}` when the method
+allows a body. The gateway preserves upstream error statuses 400, 401, 403,
+404 and 429. Other upstream
+statuses, redirects, failed reads, invalid successful JSON responses and
+pages with more items than requested return 502. A successful response is
+limited to 16 MiB. The eight slots can buffer up to 128 MiB of raw upstream
+response data per listener, plus transport and SDK decoding overhead. The
+gateway cancels the upstream read on expiry, disconnect or shutdown.
+Expiry can close the connection without an HTTP response.
 
 ## Find a conversation
 

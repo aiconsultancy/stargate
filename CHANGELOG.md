@@ -21,6 +21,9 @@
 - An IRC registration with Fleet Control can serve bounded OpenCode history over
   a private Unix socket. Configure the crew history connector to use that socket
   for `stargate_history`, task result recovery and reconciliation inspection.
+  The socket supports native automation session IDs and returns fixed error
+  bodies. Stargate checks that the listener has its own engine and that socket
+  groups stay separate across officers.
   See [history socket setup](docs/fleet-tools.md#enable-the-history-socket).
 - Keep native Codex quota evaluation running when the guard rejects a snapshot.
   The collector protects its configuration and management key from path and file

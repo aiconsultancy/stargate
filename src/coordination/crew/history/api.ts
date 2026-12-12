@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { OpenCode, type OpenCodeClient } from "@opencode/client";
 import { Service } from "@opencode/client/service";
 import type { CrewSession } from "../execution/engine";
-import type { HistorySession } from "./history";
+import { HistoryError, type HistorySession } from "./history";
 import { CrewError, type Peer } from "../execution/state";
 import type { Team } from "../team";
 
@@ -111,6 +111,18 @@ async function directClient(config: HistoryURL | undefined) {
   return OpenCode.make({ baseUrl: endpoint.url, headers });
 }
 
+function checkSocketValue(
+  field: "search" | "type" | "cursor",
+  value: string | undefined,
+  limit: number,
+) {
+  if (value !== undefined && Buffer.byteLength(value) > limit) {
+    throw new HistoryError(
+      `History socket ${field} exceeds ${limit} UTF-8 bytes.`,
+    );
+  }
+}
+
 function socketClient(socketPath: string) {
   const { session, message, permission } = OpenCode.make({
     baseUrl: "http://history.invalid",
@@ -124,12 +136,24 @@ function socketClient(socketPath: string) {
   return {
     session: {
       get: session.get,
-      list: session.list,
+      list: (async (input, options) => {
+        checkSocketValue("search", input?.search, 200);
+        checkSocketValue("cursor", input?.cursor, 4096);
+
+        return session.list(input, options);
+      }) satisfies typeof session.list,
       active: session.active,
       inbox: { list: session.inbox.list },
       form: { list: session.form.list },
     },
-    message: { list: message.list },
+    message: {
+      list: (async (input, options) => {
+        checkSocketValue("type", input.type, 200);
+        checkSocketValue("cursor", input.cursor, 4096);
+
+        return message.list(input, options);
+      }) satisfies typeof message.list,
+    },
     permission: { list: permission.list },
   };
 }

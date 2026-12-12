@@ -1,6 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { watch } from "node:fs";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  stat,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
@@ -25,8 +34,14 @@ import { handleSlackRequest } from "../src/transports/slack/slack";
 import type { ConnectionState } from "../src/transports/slack/slack-connection";
 import { openStore } from "../src/app/open-store";
 import { scopedUpdate } from "../src/automation/maintenance/update-notice";
+import { openHistorySocket } from "../src/coordination/fleet/history-socket";
+import {
+  flockCommand,
+  setDefaultLockCommandForTests,
+} from "../src/lib/unix-socket";
 import { bot, event, identity } from "./fixtures";
 import { FakeIrcServer, lineOf, until } from "./irc-fixture";
+import { ownership } from "./subspace-fixture";
 
 const silent = pino({ level: "silent" });
 const diskIntegrationTimeoutMs = 30_000;
@@ -947,6 +962,254 @@ test(
   },
   diskIntegrationTimeoutMs,
 );
+
+function historyRegistration(
+  id: string,
+  port: number,
+  socketPath: string,
+  statePath: string,
+  history: unknown,
+) {
+  return Schema.decodeUnknownSync(ircSchema)({
+    id,
+    account: id,
+    server: { host: "127.0.0.1", port, tls: false },
+    passwordEnv: "OFFICER_PASSWORD",
+    channels: [`#${id}`],
+    fleetPolicy: {
+      role: "captain",
+      humanAccounts: ["operator"],
+      agentAccounts: ["worker"],
+      assignedCheckout: "/workspace",
+      capabilities: ["read_code"],
+    },
+    fleetControl: {
+      socketPath,
+      statePath,
+      targets: [
+        {
+          id: "worker",
+          account: "worker",
+          channel: "#worker",
+          sessionID: "ses_worker",
+        },
+      ],
+      history,
+    },
+    backend: {
+      type: "opencode",
+      url: "http://127.0.0.1:4096",
+      directory: "/workspace",
+      sessionID: `ses_${id}`,
+    },
+  });
+}
+
+test("runtime refuses a history group shared with another officer's Fleet Control directory", async () => {
+  const parent = await directory();
+
+  try {
+    const owner = join(parent, "owner");
+    const other = join(parent, "other");
+
+    for (const dir of [owner, other]) {
+      await mkdir(dir);
+      await chmod(dir, 0o2750);
+    }
+
+    const enabled = historyRegistration(
+      "enabled",
+      6667,
+      join(owner, "control.sock"),
+      join(parent, "one.sqlite"),
+      {
+        enabled: true,
+        scope: "own-engine",
+        socketPath: join(owner, "history.sock"),
+      },
+    );
+
+    const controlOnly = historyRegistration(
+      "control",
+      6667,
+      join(other, "control.sock"),
+      join(parent, "two.sqlite"),
+      undefined,
+    );
+
+    const { dependencies } = harness();
+    const dataDirectory = join(parent, "data");
+    await expect(
+      Effect.runPromise(
+        serve(
+          { dataDirectory, bots: [], irc: [enabled, controlOnly] },
+          silent,
+          new AbortController().signal,
+          dependencies,
+        ),
+      ),
+    ).rejects.toThrow(
+      "IRC registration enabled and IRC registration control share a group",
+    );
+    await expect(lstat(dataDirectory)).rejects.toHaveProperty("code", "ENOENT");
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("runtime leaves inactive history paths untouched and closes history before Fleet Control", async () => {
+  const parent = await realpath(
+    await mkdtemp(join("/tmp", "stargate-history-runtime-")),
+  );
+
+  const stop = new AbortController();
+
+  const fake = new FakeIrcServer({
+    accounts: {
+      enabled: "fixture-pass",
+      disabled: "fixture-pass",
+      other: "fixture-pass",
+    },
+  }).start();
+
+  const owner = join(parent, "owner");
+  const unsupportedPath = join(parent, "unsupported", "history.sock");
+  const disabledPath = join(parent, "disabled", "history.sock");
+  const historyPath = join(owner, "history.sock");
+  const controlPath = join(owner, "control.sock");
+  const disabledControlDir = join(parent, "control");
+  const bindEvents: string[] = [];
+  const stats = spyOn(fs, "lstatSync");
+  let running: Promise<unknown> | undefined;
+
+  if (ownership.lockCommand) {
+    setDefaultLockCommandForTests(ownership.lockCommand);
+  }
+
+  try {
+    await mkdir(owner);
+    await chmod(owner, 0o2750);
+    await mkdir(disabledControlDir, { mode: 0o700 });
+    const group = (await lstat(owner)).gid;
+
+    const irc = [
+      historyRegistration(
+        "enabled",
+        fake.port,
+        controlPath,
+        join(parent, "one.sqlite"),
+        {
+          enabled: true,
+          scope: "own-engine",
+          socketPath: historyPath,
+        },
+      ),
+      historyRegistration(
+        "disabled",
+        fake.port,
+        join(disabledControlDir, "control.sock"),
+        join(parent, "two.sqlite"),
+        {
+          enabled: false,
+          socketPath: disabledPath,
+        },
+      ),
+      {
+        ...historyRegistration(
+          "other",
+          fake.port,
+          join(parent, "missing", "control.sock"),
+          join(parent, "three.sqlite"),
+          {
+            enabled: true,
+            scope: "own-engine",
+            socketPath: unsupportedPath,
+          },
+        ),
+        // Programmatic serve callers can bypass the configuration schema.
+        backend: {
+          type: "module" as const,
+          module: "/fixture.ts",
+          options: {},
+        },
+      },
+    ];
+
+    const { dependencies } = harness();
+    const dataDirectory = join(parent, "data");
+    running = Effect.runPromise(
+      serve({ dataDirectory, bots: [], irc }, silent, stop.signal, {
+        ...dependencies,
+        irc: (config, store, log) =>
+          IrcShip.create(config, store, log, {
+            env: { OFFICER_PASSWORD: "fixture-pass" },
+          }),
+        async historySocket(path, _read, options) {
+          expect(path).toBe(historyPath);
+          expect(options.expectedGid).toBe(group);
+          expect((await lstat(controlPath)).isSocket()).toBe(true);
+
+          const listener = await openHistorySocket(
+            path,
+            async () => ({
+              status: 200,
+              body: Buffer.from("{}"),
+            }),
+            options,
+          );
+
+          bindEvents.push("bound");
+
+          return {
+            async close() {
+              await listener.close();
+
+              if ((await lstat(controlPath)).isSocket()) {
+                bindEvents.push("history closed before Fleet Control");
+              }
+            },
+          };
+        },
+      }),
+    );
+
+    const ready = until(
+      () => fs.existsSync(join(dataDirectory, "ready.json")),
+      4000,
+      "runtime readiness",
+    );
+
+    await Promise.race([ready, running]);
+
+    expect(bindEvents).toEqual(["bound"]);
+    expect((await lstat(historyPath)).isSocket()).toBe(true);
+
+    const inactivePaths = stats.mock.calls
+      .map(([path]) => String(path))
+      .filter(
+        (path) =>
+          path.startsWith(join(parent, "disabled")) ||
+          path.startsWith(join(parent, "unsupported")),
+      );
+
+    expect(inactivePaths).toEqual([]);
+    stop.abort();
+    await running;
+    expect(bindEvents).toEqual([
+      "bound",
+      "history closed before Fleet Control",
+    ]);
+    await expect(lstat(historyPath)).rejects.toHaveProperty("code", "ENOENT");
+    await expect(lstat(controlPath)).rejects.toHaveProperty("code", "ENOENT");
+  } finally {
+    stop.abort();
+    fake.stop();
+    stats.mockRestore();
+    setDefaultLockCommandForTests(flockCommand);
+    await running?.catch(() => {});
+    await rm(parent, { recursive: true, force: true });
+  }
+});
 
 test("the dashboard socket serves the fleet and is removed on shutdown", async () => {
   const dataDirectory = await directory();

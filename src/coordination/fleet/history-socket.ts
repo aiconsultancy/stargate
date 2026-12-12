@@ -1,7 +1,6 @@
 import { lstatSync } from "node:fs";
 import { STATUS_CODES } from "node:http";
 import { type Socket, createServer } from "node:net";
-import { dirname } from "node:path";
 import { Option, Schema } from "effect";
 import {
   type NativeHistoryRead,
@@ -18,17 +17,19 @@ import {
 const host = "history.invalid";
 const deadlineMs = 5000;
 const handlerSlots = 8;
+const rejectionSlots = 2;
+const rejectionDeadlineMs = 100;
 const maxTarget = 8192;
 const maxHeaders = 16 * 1024;
 
-// Allow HTTP framing and whitespace in addition to the parsed header budget.
-const maxFraming = maxTarget + 5 * maxHeaders;
+// Space for the request-line method, version and framing.
+const maxRequest = maxTarget + maxHeaders + 1024;
 const token = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
 const requestLine = new RegExp(`^(${token}) ([^ ]+) HTTP/1\\.[01]$`);
 const headerLine = new RegExp(`^(${token}):([\\t\\x20-\\x7e\\x80-\\xff]*)$`);
 
 const sessionPath =
-  /^\/api\/session\/(ses_[A-Za-z0-9]{1,128})(?:\/(message|inbox|form|permission))?$/;
+  /^\/api\/session\/(ses_[A-Za-z0-9_-]{1,128})(?:\/(message|inbox|form|permission))?$/;
 
 const queryValue = (max: number) =>
   Schema.String.check(
@@ -152,7 +153,6 @@ function readRequest(header: string, extraBytes: boolean) {
   }
 
   const [, method, target] = parsed;
-  let size = 0;
   let hosts = 0;
   let lengths = 0;
   let hasBody = extraBytes;
@@ -167,8 +167,6 @@ function readRequest(header: string, extraBytes: boolean) {
     const name = match[1].toLowerCase();
     const value = match[2].replace(/^[\t ]+|[\t ]+$/g, "");
 
-    size += name.length + value.length;
-
     if (name === "host") {
       hosts += value === host ? 1 : 2;
     } else if (name === "content-length") {
@@ -177,10 +175,6 @@ function readRequest(header: string, extraBytes: boolean) {
     } else if (name === "transfer-encoding") {
       hasBody = true;
     }
-  }
-
-  if (size > maxHeaders) {
-    return { status: 400 } as const;
   }
 
   if (method !== "GET") {
@@ -215,38 +209,49 @@ function reply(
   }
 }
 
+type HistorySocketOptions = Ownership & { expectedGid: number };
+
 export async function openHistorySocket(
   path: string,
   read: (
     request: NativeHistoryRead,
     signal: AbortSignal,
   ) => Promise<NativeHistoryResponse>,
-  options: Ownership = {},
+  options: HistorySocketOptions,
 ) {
-  const directory = lstatSync(dirname(path));
-  const mode = directory.mode & 0o7777;
-
-  // Darwin inherits the directory group without a setgid directory bit.
-  if (mode !== 0o2750 && !(process.platform === "darwin" && mode === 0o750)) {
-    throw new Error("History socket directory must have mode 2750");
-  }
-
   const sockets = new Set<Socket>();
+  const rejections = new Set<Socket>();
   const handlers = new Set<Promise<void>>();
   let accepting = false;
 
-  const server = createServer((socket) => {
+  const server = createServer({ pauseOnConnect: true }, (socket) => {
     socket.on("error", () => {});
 
     if (!accepting || sockets.size >= handlerSlots) {
+      socket.pause();
+
+      if (!accepting || rejections.size >= rejectionSlots) {
+        socket.destroy();
+
+        return;
+      }
+
+      rejections.add(socket);
+
       const timer = setTimeout(() => {
         socket.destroy();
-      }, 100);
+      }, rejectionDeadlineMs);
 
+      socket.once("finish", () => {
+        // Let the runtime finish shutting down the write side before destroying.
+        setImmediate(() => {
+          socket.destroy();
+        });
+      });
       socket.once("close", () => {
         clearTimeout(timer);
+        rejections.delete(socket);
       });
-      socket.resume();
       reply(socket, 503);
 
       return;
@@ -292,7 +297,7 @@ export async function openHistorySocket(
         return;
       }
 
-      request ??= Buffer.alloc(maxFraming + 4);
+      request ??= Buffer.alloc(maxRequest);
       const previous = used;
       used += chunk.copy(request, used);
 
@@ -312,6 +317,15 @@ export async function openHistorySocket(
       }
 
       responding = true;
+
+      const lineEnd = request.indexOf("\r\n");
+      const headerBytes = end + 4 - (lineEnd + 2);
+
+      if (headerBytes > maxHeaders) {
+        reply(socket, 400);
+
+        return;
+      }
 
       const parsed = readRequest(
         request.toString("latin1", 0, end),
@@ -371,16 +385,39 @@ export async function openHistorySocket(
         handlers.delete(work);
       });
     });
+
+    socket.resume();
   });
 
-  const identity = await listenOnUnixSocket(server, path, options);
+  const identity = await listenOnUnixSocket(server, path, {
+    ...options,
+    verifyDirectory(directory) {
+      const mode = directory.mode & 0o7777;
+
+      // Darwin inherits the directory group without a setgid directory bit.
+      if (
+        mode !== 0o2750 &&
+        !(process.platform === "darwin" && mode === 0o750)
+      ) {
+        throw new Error("History socket directory must have mode 2750");
+      }
+
+      if (directory.gid !== options.expectedGid) {
+        throw new Error("History socket directory has an unexpected group");
+      }
+    },
+  });
+
   let closing: Promise<void> | undefined;
 
   const stop = async () => {
     accepting = false;
-    options.signal?.removeEventListener("abort", onAbort);
 
     for (const socket of sockets) {
+      socket.destroy();
+    }
+
+    for (const socket of rejections) {
       socket.destroy();
     }
 
@@ -395,18 +432,13 @@ export async function openHistorySocket(
 
   const close = () => (closing ??= stop());
 
-  const onAbort = () => {
-    void close().catch(() => {});
-  };
-
   try {
-    if (lstatSync(path).gid !== directory.gid) {
+    if (lstatSync(path).gid !== options.expectedGid) {
       throw new Error("History socket did not inherit its directory group");
     }
 
     options.signal?.throwIfAborted();
     accepting = true;
-    options.signal?.addEventListener("abort", onAbort, { once: true });
   } catch (error) {
     await close();
     throw error;

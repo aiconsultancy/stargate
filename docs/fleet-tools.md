@@ -133,20 +133,29 @@ inside its `fleetControl` object.
 }
 ```
 
-Give each enabled registration a separate OpenCode engine and an absolute,
-normalised socket path. Restart the gateway to apply this setting. Create the
-socket directory before startup. Give it to the gateway user and the engine's
-exclusive group, with mode `2750` on Linux. On macOS, mode `0750` is also
-supported because the socket inherits its directory's group without setgid.
-Keep ancestors protected and give the engine group permission to traverse
-them. The gateway creates the `0660` socket and checks its inherited group.
+Give each enabled registration an OpenCode engine that no other IRC
+registration uses, including registrations with history disabled. Stargate
+compares origins after normalising host case, trailing dots and loopback
+addresses. Stargate cannot detect DNS or proxy aliases for non-loopback hosts.
+Use a single name for each engine and never register aliases of the same
+engine as separate engines.
+
+Use an absolute, normalised socket path and leave its `<socketPath>.lock`
+path free of other listeners. Restart the gateway to apply this setting.
+Create a real socket directory owned by the gateway user before startup.
+Give it the same group as the registration's Fleet Control socket directory,
+with mode `2750` on Linux. On macOS, mode `0750` is also supported because
+the socket inherits its directory's group without setgid. Keep ancestors
+protected and give the engine group permission to traverse them. Stargate
+checks group isolation across officers' socket directories and verifies the
+group before binding and after creating the `0660` socket.
 
 `own-engine` gives access to every process under the engine's OS user,
-including the captain and crew. Other members of the engine group could
-also connect, so keep that group exclusive. The socket uses filesystem
-permissions for admission. The gateway uses the fixed OpenCode endpoint
-and credentials from the registration. The crew plugin still applies its
-configured history visibility rules.
+including the captain and crew. The operator must keep the engine group
+exclusive to that officer because every member can connect. The socket uses
+filesystem permissions for admission. The gateway uses the fixed OpenCode
+endpoint and credentials from the registration. The crew plugin still applies
+its configured history visibility rules.
 See [history connectors](session-history.md#connect-to-history).
 
 ### Evidence storage

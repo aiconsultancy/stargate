@@ -25,3 +25,22 @@ export function isLoopbackHost(hostname: string) {
     /^127\.\d+\.\d+\.\d+$/.test(hostname)
   );
 }
+
+/** For comparing engine bindings, all loopback hosts at one port are aliases. */
+export function canonicalHttpOrigin(value: string) {
+  const url = URL.parse(value);
+
+  if (!url) {
+    return;
+  }
+
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+
+  if (isLoopbackHost(host)) {
+    return `loopback:${url.port || (url.protocol === "https:" ? 443 : 80)}`;
+  }
+
+  url.hostname = host;
+
+  return url.origin;
+}
