@@ -78,7 +78,7 @@ test("release flag notes require explicit new flags, defaults and default-on dec
 });
 
 // Checks catch a malformed flag section when it merges, not when a release runs.
-test("the changelog's Unreleased section is ready to release", async () => {
+test("the changelog's Unreleased feature flags pass the release check", async () => {
   const changelog = await Bun.file(
     join(import.meta.dir, "..", "CHANGELOG.md"),
   ).text();
