@@ -26,19 +26,27 @@ const upstreamErrors = new Set([400, 401, 403, 404, 429]);
 
 async function boundedJSON(response: Response, signal: AbortSignal) {
   const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
-  const length = Number(response.headers.get("content-length"));
+  const declaredLength = response.headers.get("content-length");
+
+  const length =
+    declaredLength !== null && /^\d+$/.test(declaredLength)
+      ? Number(declaredLength)
+      : undefined;
 
   if (
     !response.body ||
     !/^application\/(?:json|[^\s;]+\+json)$/i.test(media ?? "") ||
-    length > nativeHistoryBytes
+    (length !== undefined && length > nativeHistoryBytes)
   ) {
     await response.body?.cancel();
     throw new Error("Unusable native history response");
   }
 
+  // Fetch may decompress the body, while the length still counts wire bytes.
+  const encoding = response.headers.get("content-encoding")?.toLowerCase();
+  const capacity = !encoding || encoding === "identity" ? length : undefined;
+  const body = Buffer.allocUnsafeSlow(capacity ?? nativeHistoryBytes);
   const reader = response.body.getReader();
-  const body = Buffer.allocUnsafe(nativeHistoryBytes);
   let size = 0;
 
   try {

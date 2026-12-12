@@ -219,7 +219,7 @@ export async function openHistorySocket(
   ) => Promise<NativeHistoryResponse>,
   options: HistorySocketOptions,
 ) {
-  const sockets = new Set<Socket>();
+  const sockets = new Map<Socket, AbortController>();
   const rejections = new Set<Socket>();
   const handlers = new Set<Promise<void>>();
   let accepting = false;
@@ -257,11 +257,11 @@ export async function openHistorySocket(
       return;
     }
 
-    sockets.add(socket);
+    const controller = new AbortController();
+    sockets.set(socket, controller);
     socket.once("finish", () => {
       socket.destroy();
     });
-    const controller = new AbortController();
     const expires = performance.now() + deadlineMs;
 
     const timer = setTimeout(() => {
@@ -412,8 +412,10 @@ export async function openHistorySocket(
 
   const stop = async () => {
     accepting = false;
+    options.signal?.removeEventListener("abort", onAbort);
 
-    for (const socket of sockets) {
+    for (const [socket, controller] of sockets) {
+      controller.abort();
       socket.destroy();
     }
 
@@ -432,12 +434,18 @@ export async function openHistorySocket(
 
   const close = () => (closing ??= stop());
 
+  const onAbort = () => {
+    // The scope finalizer awaits the same close and reports any failure.
+    void close().catch(() => {});
+  };
+
   try {
     if (lstatSync(path).gid !== options.expectedGid) {
       throw new Error("History socket did not inherit its directory group");
     }
 
     options.signal?.throwIfAborted();
+    options.signal?.addEventListener("abort", onAbort, { once: true });
     accepting = true;
   } catch (error) {
     await close();

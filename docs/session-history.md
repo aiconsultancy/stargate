@@ -76,13 +76,16 @@ connections close immediately.
 
 Error replies use the gateway-generated JSON body `{}` when the method
 allows a body. The gateway preserves upstream error statuses 400, 401, 403,
-404 and 429. Other upstream
-statuses, redirects, failed reads, invalid successful JSON responses and
-pages with more items than requested return 502. A successful response is
-limited to 16 MiB. The eight slots can buffer up to 128 MiB of raw upstream
-response data per listener, plus transport and SDK decoding overhead. The
-gateway cancels the upstream read on expiry, disconnect or shutdown.
-Expiry can close the connection without an HTTP response.
+404 and 429. Other upstream statuses, redirects, failed reads, invalid
+successful JSON responses and pages with more items than requested return 502. The response limit is 16 MiB. A valid `Content-Length` sizes the buffer
+for an uncompressed body. Otherwise the reader uses one capped buffer. The
+eight slots can buffer up to 128 MiB of upstream response data per listener,
+plus transport and SDK decoding overhead.
+
+The gateway cancels the upstream read on expiry or disconnect. When runtime
+shutdown begins, the history listener stops accepting connections and aborts
+in-flight upstream reads immediately. Expiry or shutdown can close a
+connection without an HTTP response.
 
 ## Find a conversation
 

@@ -70,6 +70,7 @@ import { waitingSchema } from "./waiting";
 import { type BackendConfig, backendSchema } from "../backends/config";
 
 export {
+  dashboardSocketPath,
   dispatchPrimaryApi,
   type SubspaceAgentsConfig,
   subspaceAgentsSchema,
@@ -1067,21 +1068,22 @@ const usageGuardConfigCheck = settingsCheck<typeof configFields.Type>(
   },
 );
 
-export const configSchema = configFields.check(
-  checkDispatchConfiguration,
-  configCheck(),
-  historyConfigCheck,
-  usageGuardConfigCheck,
-);
+export const configSchemaForPath = (
+  path?: string,
+  notificationReload = false,
+) =>
+  configFields.check(
+    checkDispatchConfiguration,
+    configCheck(notificationReload),
+    historyConfigCheck(path ? dirname(resolve(path)) : undefined),
+    usageGuardConfigCheck,
+  );
+
+export const configSchema = configSchemaForPath();
 
 /** Live access changes may revoke pending display work, never redirect it.
  * The reload planner still requires identical notification topology. */
-export const reloadConfigSchema = configFields.check(
-  checkDispatchConfiguration,
-  configCheck(true),
-  historyConfigCheck,
-  usageGuardConfigCheck,
-);
+export const reloadConfigSchema = configSchemaForPath(undefined, true);
 
 export type BotConfig = typeof botSchema.Type;
 
@@ -1089,7 +1091,11 @@ export type BotConfig = typeof botSchema.Type;
 export type Config = typeof configSchema.Type;
 
 export async function loadConfig(path: string) {
-  const config = decodeSettings(configSchema, await Bun.file(path).json());
+  const config = decodeSettings(
+    configSchemaForPath(path),
+    await Bun.file(path).json(),
+  );
+
   const dataDirectory = resolve(dirname(resolve(path)), config.dataDirectory);
 
   // Rejection, not a compatibility reader: never create a parallel empty store.

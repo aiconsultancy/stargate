@@ -28,7 +28,10 @@ import {
   type IrcConfig,
   secret,
 } from "../config";
-import { officerFleetSockets } from "../config/composition";
+import {
+  dashboardSocketPath,
+  officerFleetSockets,
+} from "../config/composition";
 import { officerDirectories } from "../observability/dashboard/api/v1/officers";
 import { ConfigReload, readReloadCandidate } from "./config-reload";
 import { FleetDecisionAudit, sharesOpenCodePin } from "./decision-audit";
@@ -603,7 +606,10 @@ function fleetControlStatus(irc: IrcConfig, ship: IrcShip) {
   };
 }
 
-async function prepareRuntimeDirectory(config: ServeConfig) {
+async function prepareRuntimeDirectory(
+  config: ServeConfig,
+  dashboardPath: string | undefined,
+) {
   const subspace = config.subspaceAgents;
 
   const bindings = (config.irc ?? []).flatMap(
@@ -635,16 +641,12 @@ async function prepareRuntimeDirectory(config: ServeConfig) {
   const historyGroups = new Map<string, number>();
 
   if (historySockets.length > 0) {
-    const dashboardPath =
-      config.dashboardSocket?.path ??
-      join(config.dataDirectory, "dashboard.sock");
-
     if (
-      config.dashboard &&
+      dashboardPath &&
       historySockets.some(
         ({ socketPath }) =>
           [socketPath, `${socketPath}.lock`].includes(dashboardPath) ||
-          socketPath === `${dashboardPath}.lock`,
+          (config.dashboardSocket && socketPath === `${dashboardPath}.lock`),
       )
     ) {
       throw new Error(
@@ -660,18 +662,19 @@ async function prepareRuntimeDirectory(config: ServeConfig) {
     ]);
 
     for (const { officer, socketPath, controlPath } of historySockets) {
-      const expectedGid = directories.get(controlPath)?.gid;
+      const control = directories.get(controlPath);
 
       if (
-        expectedGid === undefined ||
-        directories.get(socketPath)?.gid !== expectedGid
+        !control ||
+        (control.mode & 0o010) === 0 ||
+        directories.get(socketPath)?.gid !== control.gid
       ) {
         throw new Error(
-          `${officer}'s history socket directory must use its Fleet Control directory's group`,
+          `${officer}'s Fleet Control directory must allow group traversal and have the same group as its history socket directory`,
         );
       }
 
-      historyGroups.set(socketPath, expectedGid);
+      historyGroups.set(socketPath, control.gid);
     }
   }
 
@@ -744,13 +747,15 @@ export function serve(
 ) {
   let started = false;
 
+  const dashboardPath = dashboardSocketPath(config);
+
   const connectionTiming =
     dependencies.connectionTiming ?? defaultConnectionTiming;
 
   const program = Effect.scoped(
     Effect.gen(function* () {
       const historyGroups = yield* Effect.promise(() =>
-        prepareRuntimeDirectory(config),
+        prepareRuntimeDirectory(config, dashboardPath),
       );
 
       const lock = join(config.dataDirectory, "instance.sqlite");
@@ -1485,16 +1490,14 @@ export function serve(
         }
       }
 
-      if (config.dashboard) {
+      if (dashboardPath) {
         // Before the worker fork: a bind failure is an ordinary startup
         // Failure. Released after workers drain and before backends close.
         const viewers = new AbortController();
         yield* Effect.acquireRelease(
           Effect.promise(async () =>
             startDashboard({
-              socket:
-                config.dashboardSocket?.path ??
-                join(config.dataDirectory, "dashboard.sock"),
+              socket: dashboardPath,
               groupAccess: config.dashboardSocket?.groupAccess ?? false,
               source: dashboardSource(ships, store, cronStore),
               html: await Bun.file(

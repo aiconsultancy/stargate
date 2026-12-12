@@ -1013,58 +1013,73 @@ export function officerFleetSocketPath(path: string) {
   return join(dirname(path), officerFleetSocketName);
 }
 
-type HistoryRegistrations = {
-  irc: readonly {
+type BackendEndpoint = { type: string; url?: string | undefined };
+
+type EngineRegistration = { backend: BackendEndpoint };
+
+type History = { enabled: boolean; socketPath?: string | undefined };
+
+type DashboardSocketConfig = {
+  dashboard?: boolean | undefined;
+  dashboardSocket?: { path: string } | undefined;
+  dataDirectory: string;
+};
+
+export function dashboardSocketPath(
+  { dashboard, dashboardSocket, dataDirectory }: DashboardSocketConfig,
+  base = ".",
+) {
+  return dashboard
+    ? (dashboardSocket?.path ?? resolve(base, dataDirectory, "dashboard.sock"))
+    : undefined;
+}
+
+type HistoryRegistrations = DashboardSocketConfig & {
+  irc: readonly (EngineRegistration & {
     fleetControl?:
       | {
           socketPath: string;
-          history?:
-            | { enabled: boolean; socketPath?: string | undefined }
-            | undefined;
+          history?: History | undefined;
         }
       | undefined;
-    backend: { type: string; url?: string | undefined };
-  }[];
-  dashboard?: boolean | undefined;
-  dashboardSocket?: { path: string } | undefined;
+  })[];
+  bots: readonly EngineRegistration[];
+  teams: readonly (EngineRegistration & { socketPath: string })[];
+  subspaceAgents?: SubspaceAgentsConfig | undefined;
 };
 
-export const historyConfigCheck = settingsCheck<
-  HistoryRegistrations & {
-    teams: readonly { socketPath: string }[];
-    dataDirectory: string;
-    subspaceAgents?: SubspaceAgentsConfig | undefined;
-  }
->(
-  (
-    { irc, teams, dashboard, dashboardSocket, dataDirectory, subspaceAgents },
-    context,
-  ) => {
+export const historyConfigCheck = (baseDirectory?: string) =>
+  settingsCheck<HistoryRegistrations>((config, context) => {
+    const { bots, irc, teams, dashboardSocket, subspaceAgents } = config;
+
+    const enabled = irc.flatMap(({ fleetControl }, index) =>
+      fleetControl?.history?.enabled
+        ? [{ index, path: fleetControl.history.socketPath }]
+        : [],
+    );
+
+    if (enabled.length === 0) {
+      return;
+    }
+
     const officers = subspaceAgents?.enabled ? subspaceAgents.officers : [];
+    const dashboardPath = dashboardSocketPath(config, baseDirectory);
 
-    const dashboardPath =
-      dashboardSocket?.path ??
-      (dashboard && resolve(dataDirectory) === dataDirectory
-        ? join(dataDirectory, "dashboard.sock")
-        : undefined);
-
-    const paths = [
+    const lockedPaths = [
       ...irc.flatMap(({ fleetControl }) => fleetControl?.socketPath ?? []),
       ...teams.map(({ socketPath }) => socketPath),
       ...officers.flatMap(({ socketPath }) =>
         socketPath ? [socketPath, officerFleetSocketPath(socketPath)] : [],
       ),
-      ...(dashboardPath ? [dashboardPath] : []),
-      ...irc.flatMap(({ fleetControl }) =>
-        fleetControl?.history?.enabled
-          ? (fleetControl.history.socketPath ?? [])
-          : [],
-      ),
+      ...(dashboardPath && dashboardSocket ? [dashboardPath] : []),
+      ...enabled.flatMap(({ path }) => path ?? []),
     ];
 
-    const sockets = new Set<string>();
+    const privatePath = dashboardSocket ? undefined : dashboardPath;
+    const sockets = new Set(privatePath ? [privatePath] : []);
+    const paths = lockedPaths.flatMap((path) => [path, `${path}.lock`]);
 
-    for (const path of paths.flatMap((socket) => [socket, `${socket}.lock`])) {
+    for (const path of paths) {
       if (sockets.has(path)) {
         context.addIssue({
           code: "custom",
@@ -1075,18 +1090,16 @@ export const historyConfigCheck = settingsCheck<
       sockets.add(path);
     }
 
-    const engines = irc.map(({ backend }) =>
+    const engines = [...irc, ...bots, ...teams].map(({ backend }) =>
       backend.type === "opencode" && backend.url
         ? canonicalHttpOrigin(backend.url)
         : undefined,
     );
 
-    for (const [index, engine] of engines.entries()) {
-      if (
-        engine &&
-        irc[index]?.fleetControl?.history?.enabled &&
-        engines.indexOf(engine) !== engines.lastIndexOf(engine)
-      ) {
+    for (const { index } of enabled) {
+      const engine = engines[index];
+
+      if (engine && engines.indexOf(engine) !== engines.lastIndexOf(engine)) {
         context.addIssue({
           code: "custom",
           path: ["irc", index, "fleetControl", "history"],
@@ -1095,5 +1108,4 @@ export const historyConfigCheck = settingsCheck<
         });
       }
     }
-  },
-);
+  });

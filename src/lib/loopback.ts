@@ -36,7 +36,11 @@ export function canonicalHttpOrigin(value: string) {
 
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
 
-  if (isLoopbackHost(host)) {
+  // URL serialises mapped IPv4 addresses using two hexadecimal groups.
+  if (
+    isLoopbackHost(host) ||
+    /^\[::ffff:7f[\da-f]{2}:[\da-f]{1,4}\]$/.test(host)
+  ) {
     return `loopback:${url.port || (url.protocol === "https:" ? 443 : 80)}`;
   }
 

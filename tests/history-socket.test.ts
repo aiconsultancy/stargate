@@ -8,6 +8,7 @@ import {
   mkdtemp,
   rm,
   symlink,
+  writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { Socket, connect } from "node:net";
@@ -19,7 +20,8 @@ import {
   nativeHistoryBytes,
   nativeHistoryReader,
 } from "../src/backends/opencode/native-history";
-import { configSchema } from "../src/config";
+import { readConfiguration } from "../src/app/setup";
+import { configSchema, loadConfig } from "../src/config";
 import { observeExecution } from "../src/coordination/crew/execution/reconciliation";
 import { readTaskResult } from "../src/coordination/crew/execution/result";
 import { connectHistoryAPI } from "../src/coordination/crew/history/api";
@@ -28,6 +30,7 @@ import { crewMessageMetadataKey } from "../src/coordination/crew/message-protoco
 import { teamSchema } from "../src/coordination/crew/team";
 import { openHistorySocket } from "../src/coordination/fleet/history-socket";
 import { flockCommand } from "../src/lib/unix-socket";
+import { bot } from "./fixtures";
 import { captain, ownership, section } from "./subspace-fixture";
 
 const root = "/api/session";
@@ -69,7 +72,7 @@ async function socketDirectory() {
   };
 }
 
-async function fixture() {
+async function fixture(signal?: AbortSignal) {
   const paths = await socketDirectory();
   const calls: { method: string; url: string; headers: Headers }[] = [];
 
@@ -103,7 +106,7 @@ async function fixture() {
       },
       { STARGATE_TEST_HISTORY_CREDENTIAL: "fixture-only" },
     ),
-    { ...ownership, expectedGid: paths.expectedGid },
+    { ...ownership, expectedGid: paths.expectedGid, ...(signal && { signal }) },
   );
 
   cleanup.push(listener.close);
@@ -416,39 +419,102 @@ test("redirects and bad or oversized responses have a fixed 502 body", async () 
   expect(f.calls).toHaveLength(15);
 });
 
-test("the native reader returns the filled portion of one capped response buffer", async () => {
-  const content = ['{"data":', '{"id":"ses_sample"}}'];
+test("the native reader allocates the declared length or one capped buffer for chunked bodies", async () => {
+  const first = '{"data":';
+  const last = '{"id":"ses_sample"}}';
+  const length = Buffer.byteLength(first + last);
+  let declared = true;
+  let padding = "";
 
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: () =>
-      new Response(
-        new ReadableStream({
-          start(controller) {
-            for (const chunk of content) {
-              controller.enqueue(Buffer.from(chunk));
-            }
+  const server = createServer((_request, response) => {
+    response.setHeader("content-type", "application/json");
 
-            controller.close();
-          },
-        }),
-        { headers: { "content-type": "application/json" } },
-      ),
+    if (declared) {
+      response.setHeader("content-length", length);
+    }
+
+    // Writing before end makes Node send chunked framing without a length.
+    response.write(first);
+    response.end(padding + last);
   });
 
-  cleanup.push(() => server.stop(true));
+  server.listen(0, "127.0.0.1");
+  cleanup.push(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  await once(server, "listening");
+  const address = server.address();
 
-  const read = nativeHistoryReader({ url: server.url.href, headersEnv: {} });
+  if (!address || typeof address === "string") {
+    throw new Error("Missing fixture address");
+  }
 
-  const response = await read(
-    { kind: "session", sessionID: session.id },
-    AbortSignal.timeout(3000),
+  const read = nativeHistoryReader({
+    url: `http://127.0.0.1:${address.port}`,
+    headersEnv: {},
+  });
+
+  for (const includeLength of [true, false]) {
+    declared = includeLength;
+
+    const response = await read(
+      { kind: "session", sessionID: session.id },
+      AbortSignal.timeout(3000),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.body.buffer.byteLength).toBe(
+      declared ? length : nativeHistoryBytes,
+    );
+    expect(Buffer.from(response.body).toString()).toBe(first + last);
+  }
+
+  padding = " ".repeat(nativeHistoryBytes);
+  await expect(
+    read({ kind: "session", sessionID: session.id }, AbortSignal.timeout(3000)),
+  ).rejects.toThrow("Native history response exceeds its byte limit");
+});
+
+test("the native reader rejects an oversized declared length before pulling the body", async () => {
+  let pulled = false;
+  let cancelled = false;
+
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        pulled = true;
+        controller.enqueue(Buffer.from("{}"));
+        controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    },
+    { highWaterMark: 0 },
   );
 
-  expect(response.status).toBe(200);
-  expect(response.body.buffer.byteLength).toBe(nativeHistoryBytes);
-  expect(Buffer.from(response.body).toString()).toBe(content.join(""));
+  const fetchResponse = spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(body, {
+      headers: {
+        "content-type": "application/json",
+        "content-length": String(nativeHistoryBytes + 1),
+      },
+    }),
+  );
+
+  cleanup.push(() => fetchResponse.mockRestore());
+
+  const read = nativeHistoryReader({
+    url: "http://127.0.0.1:4096",
+    headersEnv: {},
+  });
+
+  await expect(
+    read({ kind: "session", sessionID: session.id }, AbortSignal.timeout(3000)),
+  ).rejects.toThrow("Unusable native history response");
+  expect(pulled).toBe(false);
+  expect(cancelled).toBe(true);
 });
 
 test("the absolute deadline covers incomplete headers and stalled upstream reads", async () => {
@@ -508,7 +574,8 @@ test("the absolute deadline covers incomplete headers and stalled upstream reads
 }, 8000);
 
 test("a ninth connection receives 503 and disconnect and shutdown abort native work", async () => {
-  const f = await fixture();
+  const stop = new AbortController();
+  const f = await fixture(stop.signal);
   const started = Promise.withResolvers<void>();
   const cancellation = Promise.withResolvers<void>();
 
@@ -570,7 +637,11 @@ test("a ninth connection receives 503 and disconnect and shutdown abort native w
   await awaitingShutdown.connected;
   awaitingShutdown.socket.write(request(root));
   await pending.promise;
-  await Promise.all([f.listener.close(), shutdown.promise]);
+  stop.abort();
+  await expect(once(connect(f.path), "connect")).rejects.toThrow();
+  expect(await awaitingShutdown.answer).toHaveLength(0);
+  await shutdown.promise;
+  await f.listener.close();
   await expect(lstat(f.path)).rejects.toHaveProperty("code", "ENOENT");
 });
 
@@ -1188,6 +1259,8 @@ test("history needs a unique engine across enabled, disabled and unconfigured hi
       "http://LOCALHOST.:4096",
       "http://127.32.0.2:4096",
       "http://[::1]:4096",
+      "http://[::ffff:127.0.0.1]:4096",
+      "http://[0:0:0:0:0:FFFF:7FFF:FFFF]:4096",
     ]) {
       const shared = { ...binding, backend: { ...binding.backend, url } };
       expect(() => decode({ irc: [shared, primary] })).toThrow(
@@ -1216,6 +1289,135 @@ test("history needs a unique engine across enabled, disabled and unconfigured hi
   expect(decode({ irc: [registration("primary"), sibling] }).irc).toHaveLength(
     2,
   );
+});
+
+test("history checks OpenCode engine origins bound to Slack and Teams officers", () => {
+  const decode = Schema.decodeUnknownSync(configSchema);
+
+  const primary = registration("primary", {
+    enabled: true,
+    scope: "own-engine",
+    socketPath: "/run/stargate/primary/history.sock",
+  });
+
+  const backend = primary.backend;
+  const secondary = "secondary";
+
+  const teams = {
+    id: secondary,
+    botClientId: "00000000-0000-4000-8000-000000000001",
+    tenantId: "00000000-0000-4000-8000-000000000002",
+    socketPath: "/run/stargate/secondary/teams.sock",
+    access: { users: ["00000000-0000-4000-8000-000000000003"] },
+  };
+
+  const subspaceAgents = section("https://subspace.example", [
+    captain("primary", { registration: "primary" }),
+    captain(secondary, { registration: secondary }),
+  ]);
+
+  for (const [channel, entry] of [
+    ["bots", bot(secondary)],
+    ["teams", teams],
+  ] as const) {
+    const config = { irc: [primary], subspaceAgents };
+
+    expect(() =>
+      decode({ ...config, [channel]: [{ ...entry, backend }] }),
+    ).toThrow("needs its own OpenCode engine");
+    expect(
+      decode({
+        ...config,
+        [channel]: [
+          {
+            ...entry,
+            backend: { ...backend, url: "http://[::ffff:128.0.0.1]:4096" },
+          },
+        ],
+      })[channel],
+    ).toHaveLength(1);
+  }
+});
+
+test("a private dashboard does not reserve a startup lock", () => {
+  const decode = Schema.decodeUnknownSync(configSchema);
+  const dataDirectory = "/run/stargate";
+
+  for (const enabled of [false, true]) {
+    const registered = registration("primary", {
+      enabled,
+      scope: "own-engine",
+      socketPath: "/run/stargate/primary/history.sock",
+    });
+
+    const irc = [
+      {
+        ...registered,
+        fleetControl: {
+          ...registered.fleetControl,
+          socketPath: `${dataDirectory}/dashboard.sock.lock`,
+        },
+      },
+    ];
+
+    expect(
+      decode({ dashboard: true, dataDirectory, irc }).irc[0]?.fleetControl
+        ?.history?.enabled,
+    ).toBe(enabled);
+  }
+});
+
+test("socket reservations are inert with history disabled", () => {
+  const decode = Schema.decodeUnknownSync(configSchema);
+  const registered = registration("primary", { enabled: false });
+
+  expect(
+    decode({
+      dashboard: true,
+      dashboardSocket: {
+        path: `${registered.fleetControl.socketPath}.lock`,
+        groupAccess: true,
+      },
+      irc: [registered],
+    }).irc[0]?.fleetControl?.history?.enabled,
+  ).toBe(false);
+});
+
+test("a relative data directory reserves the private dashboard next to its config file", async () => {
+  const { parent } = await socketDirectory();
+  const file = join(parent, "config.json");
+  const dataDirectory = "data";
+
+  const config = {
+    dashboard: true,
+    dataDirectory,
+    irc: [
+      registration("primary", {
+        enabled: true,
+        scope: "own-engine",
+        socketPath: join(parent, dataDirectory, "dashboard.sock"),
+      }),
+    ],
+  };
+
+  await writeFile(file, JSON.stringify(config));
+  await expect(loadConfig(file)).rejects.toThrow("startup lock");
+  await expect(readConfiguration(file)).rejects.toThrow();
+  await expect(readConfiguration(file, true)).rejects.toThrow();
+
+  const irc = [
+    registration("primary", {
+      enabled: true,
+      scope: "own-engine",
+      socketPath: join(process.cwd(), dataDirectory, "dashboard.sock"),
+    }),
+  ];
+
+  await writeFile(file, JSON.stringify({ ...config, irc }));
+  expect((await loadConfig(file)).dataDirectory).toBe(
+    join(parent, dataDirectory),
+  );
+  expect((await readConfiguration(file)).dataDirectory).toBe(dataDirectory);
 });
 
 test("configured officer socket paths and their startup locks share one reservation check", () => {

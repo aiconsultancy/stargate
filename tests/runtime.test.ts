@@ -11,7 +11,7 @@ import {
   stat,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { Effect, Schema } from "effect";
 import pino from "pino";
 import type { AgentBackend } from "../src/backends/backend";
@@ -1050,6 +1050,89 @@ test("runtime refuses a history group shared with another officer's Fleet Contro
       ),
     ).rejects.toThrow(
       "IRC registration enabled and IRC registration control share a group",
+    );
+    await expect(lstat(dataDirectory)).rejects.toHaveProperty("code", "ENOENT");
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("runtime refuses a history group taken from a private Fleet Control directory", async () => {
+  const parent = await directory();
+
+  try {
+    const control = join(parent, "control");
+    const history = join(parent, "history");
+    await mkdir(control, { mode: 0o700 });
+    await mkdir(history);
+    await chmod(history, 0o2750);
+    expect((await lstat(control)).gid).toBe((await lstat(history)).gid);
+
+    const registration = historyRegistration(
+      "primary",
+      6667,
+      join(control, "control.sock"),
+      join(parent, "state.sqlite"),
+      {
+        enabled: true,
+        scope: "own-engine",
+        socketPath: join(history, "history.sock"),
+      },
+    );
+
+    const { dependencies } = harness();
+    const dataDirectory = join(parent, "data");
+    await expect(
+      Effect.runPromise(
+        serve(
+          { dataDirectory, bots: [], irc: [registration] },
+          silent,
+          new AbortController().signal,
+          dependencies,
+        ),
+      ),
+    ).rejects.toThrow("Fleet Control directory must allow group traversal");
+    await expect(lstat(dataDirectory)).rejects.toHaveProperty("code", "ENOENT");
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("runtime finds the default dashboard socket when the data directory is relative", async () => {
+  const parent = await directory();
+
+  try {
+    const dataDirectory = join(parent, "data");
+
+    const registration = historyRegistration(
+      "primary",
+      6667,
+      join(parent, "control.sock"),
+      join(parent, "state.sqlite"),
+      {
+        enabled: true,
+        scope: "own-engine",
+        socketPath: join(dataDirectory, "dashboard.sock"),
+      },
+    );
+
+    const { dependencies } = harness();
+    await expect(
+      Effect.runPromise(
+        serve(
+          {
+            dataDirectory: relative(process.cwd(), dataDirectory),
+            dashboard: true,
+            bots: [],
+            irc: [registration],
+          },
+          silent,
+          new AbortController().signal,
+          dependencies,
+        ),
+      ),
+    ).rejects.toThrow(
+      "history socket path is already in use by the dashboard socket",
     );
     await expect(lstat(dataDirectory)).rejects.toHaveProperty("code", "ENOENT");
   } finally {

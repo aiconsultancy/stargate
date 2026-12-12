@@ -133,22 +133,23 @@ inside its `fleetControl` object.
 }
 ```
 
-Give each enabled registration an OpenCode engine that no other IRC
-registration uses, including registrations with history disabled. Stargate
-compares origins after normalising host case, trailing dots and loopback
-addresses. Stargate cannot detect DNS or proxy aliases for non-loopback hosts.
-Use a single name for each engine and never register aliases of the same
-engine as separate engines.
+Give each enabled registration an OpenCode engine that no other IRC, Slack or
+Teams registration uses, including registrations with history disabled. Stargate
+compares configured origins after normalising host case, trailing dots and
+loopback addresses. Where DNS or a proxy maps several origins to the same
+engine, configure only one of those origins.
 
 Use an absolute, normalised socket path and leave its `<socketPath>.lock`
 path free of other listeners. Restart the gateway to apply this setting.
 Create a real socket directory owned by the gateway user before startup.
-Give it the same group as the registration's Fleet Control socket directory,
-with mode `2750` on Linux. On macOS, mode `0750` is also supported because
-the socket inherits its directory's group without setgid. Keep ancestors
-protected and give the engine group permission to traverse them. Stargate
-checks group isolation across officers' socket directories and verifies the
-group before binding and after creating the `0660` socket.
+Give it the same group as the registration's Fleet Control socket directory.
+The Fleet Control directory must grant group traversal (`g+x`). Use mode
+`2750` for the history directory on Linux. On macOS, mode `0750` is also
+supported because the socket inherits its directory's group without setgid.
+Keep ancestors protected and give the engine group permission to traverse
+them. Stargate checks that separate officers' socket directories use separate
+groups and verifies the group before binding and after creating the `0660`
+socket.
 
 `own-engine` gives access to every process under the engine's OS user,
 including the captain and crew. The operator must keep the engine group
