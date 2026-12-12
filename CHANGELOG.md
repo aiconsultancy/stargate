@@ -4,7 +4,7 @@
 
 ### Feature flags
 
-- New flags: four, each off by default.
+- New flags: each off by default.
   - `backend.quotaNoticeAfterMs` enables OpenCode usage-limit notices for
     Slack and Teams.
   - `access.replyToDeniedRequests` enables fixed permission replies for Slack
@@ -13,12 +13,12 @@
     configured Slack and Teams direct conversations.
   - Teams `access.projectOnly` uses project chat as the registration's only
     authority for requests.
-- New settings: two, for Teams project chat routes.
-  - `conversationKind: "groupChat"` uses the project's API permissions for
-    verified @mentions and sends replies to the requesting member. Existing
-    routes keep their direct-chat behaviour.
-  - `handler: "agent"` lets verified Contributors and Viewers use the
-    registration's agent in the group. It is off by default.
+- New settings: for Teams project chat routes.
+  - Routes with `conversationKind: "groupChat"` use the project's API
+    permissions for verified bot mentions and send replies to the requesting
+    member. Existing routes keep their direct-chat behaviour.
+  - Routes with `handler: "agent"` let verified Contributors and Viewers use
+    the registration's agent in the group. The setting is off by default.
 - Default changes: none.
 - Enabled by default: none.
 
