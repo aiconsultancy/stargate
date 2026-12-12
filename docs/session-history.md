@@ -34,8 +34,8 @@ these forms.
 
 The socket serves every session held by the registration's pinned OpenCode
 engine, including sessions from any other registration, crew member or
-participant that uses the same engine. The crew plugin applies the configured
-`team.historyScope` when it reads through the socket. The operator controls
+participant that uses the same engine. `stargate_history` applies the configured
+`team.historyScope` to its results from either connector. The operator controls
 engine sharing. To keep officers' histories apart, assign each officer a
 separate OpenCode engine.
 
