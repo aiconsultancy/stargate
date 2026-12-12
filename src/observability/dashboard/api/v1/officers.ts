@@ -81,9 +81,9 @@ const fleetRoute = (path: string) =>
 
 /**
  * Each officer's socket directory, checked before anything listens: a real
- * directory that gives others no access, whose group (when it has access)
- * admits no other officer's directory. Ownership and safe ancestors are
- * checked again when the socket is bound.
+ * directory that gives others no access. Each group with access belongs to
+ * a single officer, who can have more than one socket. Ownership and safe
+ * ancestors are checked again when the socket is bound.
  */
 export function officerDirectories(sockets: readonly OfficerSocket[]) {
   const groups = new Map<number, string>();
@@ -109,7 +109,7 @@ export function officerDirectories(sockets: readonly OfficerSocket[]) {
     if ((stats.mode & 0o070) !== 0) {
       const other = groups.get(stats.gid);
 
-      if (other !== undefined) {
+      if (other !== undefined && other !== officer) {
         throw new OfficerSocketError(
           `The socket directories of ${other} and ${officer} share a group; give each officer's engine its own`,
         );

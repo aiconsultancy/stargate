@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isLoopbackHost } from "../lib/loopback";
 import { fold } from "../transports/irc/protocol";
 import {
@@ -299,6 +299,13 @@ const absolutePath = Schema.String.check(
 export const normalisedPath = absolutePath.check(
   settingsRefine((path) => resolve(path) === path, {
     message: "An absolute normalised path is required",
+  }),
+);
+
+export const normalisedSocketPath = normalisedPath.check(
+  settingsPattern(/^\/.+$/),
+  settingsRefine((path) => !path.includes("\0"), {
+    message: "Socket paths cannot contain NUL",
   }),
 );
 
@@ -998,4 +1005,97 @@ export const projectChatAccess = settingsStruct({
         "Specify one credential source, custom X- headers and unique conversation routes",
     },
   ),
+);
+
+export const officerFleetSocketName = "fleet-api.sock";
+
+export function officerFleetSocketPath(path: string) {
+  return join(dirname(path), officerFleetSocketName);
+}
+
+type HistoryRegistrations = {
+  irc: readonly {
+    fleetControl?:
+      | {
+          socketPath: string;
+          history?:
+            | { enabled: boolean; socketPath?: string | undefined }
+            | undefined;
+        }
+      | undefined;
+    backend: { type: string; url?: string | undefined };
+  }[];
+  dashboard?: boolean | undefined;
+  dashboardSocket?: { path: string } | undefined;
+};
+
+export const historyConfigCheck = settingsCheck<
+  HistoryRegistrations & {
+    teams: readonly { socketPath: string }[];
+    dataDirectory: string;
+    subspaceAgents?: SubspaceAgentsConfig | undefined;
+  }
+>(
+  (
+    { irc, teams, dashboard, dashboardSocket, dataDirectory, subspaceAgents },
+    context,
+  ) => {
+    const officers = subspaceAgents?.enabled ? subspaceAgents.officers : [];
+
+    const dashboardPath =
+      dashboardSocket?.path ??
+      (dashboard && resolve(dataDirectory) === dataDirectory
+        ? join(dataDirectory, "dashboard.sock")
+        : undefined);
+
+    const sockets = new Set(
+      [
+        ...irc.flatMap(({ fleetControl }) => fleetControl?.socketPath ?? []),
+        ...teams.map(({ socketPath }) => socketPath),
+        ...officers.flatMap(({ socketPath }) =>
+          socketPath ? [socketPath, officerFleetSocketPath(socketPath)] : [],
+        ),
+        ...(dashboardPath ? [dashboardPath] : []),
+      ].map((path) => resolve(path)),
+    );
+
+    const engines = new Set<string>();
+
+    for (const [index, { fleetControl, backend }] of irc.entries()) {
+      const history = fleetControl?.history;
+
+      if (!history?.enabled || !history.socketPath) {
+        continue;
+      }
+
+      const path = ["irc", index, "fleetControl", "history"];
+
+      if (sockets.has(history.socketPath)) {
+        context.addIssue({
+          code: "custom",
+          path: [...path, "socketPath"],
+          message:
+            "The history socket path is already in use by another configured socket",
+        });
+      }
+
+      sockets.add(history.socketPath);
+
+      // Fleet Control already requires a pinned OpenCode registration.
+      if (backend.type === "opencode" && backend.url) {
+        const engine = new URL(backend.url).origin;
+
+        if (engines.has(engine)) {
+          context.addIssue({
+            code: "custom",
+            path,
+            message:
+              "Only one history socket can be enabled for an OpenCode engine",
+          });
+        }
+
+        engines.add(engine);
+      }
+    }
+  },
 );

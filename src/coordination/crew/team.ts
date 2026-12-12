@@ -4,6 +4,7 @@ import { isLocalhost } from "../../lib/loopback";
 import { decodeSettings } from "../../config/settings-errors";
 import { crewTaskTextLimit } from "../../shared/crew-status";
 import {
+  normalisedSocketPath,
   settingsCheck,
   settingsPattern,
   settingsRecord,
@@ -47,7 +48,7 @@ const agentFields = {
 
 const agentSchema = settingsStruct(agentFields);
 
-const historyAPISchema = settingsStruct({
+const historyURLSchema = settingsStruct({
   url: settingsURL.check(
     settingsRefine(
       (value) => {
@@ -72,6 +73,11 @@ const historyAPISchema = settingsStruct({
     ),
   ),
 });
+
+const historyAPISchema = Schema.Union([
+  historyURLSchema,
+  settingsStruct({ socketPath: normalisedSocketPath }),
+]);
 
 export const teamSchema = settingsStruct({
   captain: agentSchema,

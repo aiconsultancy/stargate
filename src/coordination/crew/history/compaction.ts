@@ -32,7 +32,7 @@ export async function compactOnServer(
   signal: AbortSignal,
 ) {
   const target = await sessions.get({ sessionID }, { signal });
-  const client = await connectHistoryAPI(team, target, signal);
+  const client = await connectHistoryAPI(team, target, signal, true);
   await compactAndWait(client.session, client.event, sessionID, signal, true);
 }
 

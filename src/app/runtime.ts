@@ -20,6 +20,7 @@ import {
 } from "../observability/dashboard/api/v1/runtime-api";
 import type { AgentBackend, BackendContext } from "../backends/backend";
 import { createBackend, openCodeServerVersion } from "../backends/factory";
+import { nativeHistoryReader } from "../backends/opencode/native-history";
 import {
   type BackendConfig,
   type BotConfig,
@@ -28,6 +29,7 @@ import {
   secret,
 } from "../config";
 import { officerFleetSockets } from "../config/composition";
+import { officerDirectories } from "../observability/dashboard/api/v1/officers";
 import { ConfigReload, readReloadCandidate } from "./config-reload";
 import { FleetDecisionAudit, sharesOpenCodePin } from "./decision-audit";
 import { NotificationShutdown } from "./notification-shutdown";
@@ -62,6 +64,7 @@ import {
   type FleetControlOptions,
 } from "../coordination/fleet/control";
 import { FleetError } from "../coordination/fleet/protocol";
+import { openHistorySocket } from "../coordination/fleet/history-socket";
 import {
   FleetResults,
   fleetAuthorizer,
@@ -572,6 +575,85 @@ function ircTransportStatus(
     });
 }
 
+async function prepareRuntimeDirectory(config: ServeConfig) {
+  const historySockets = (config.irc ?? []).flatMap(({ id, fleetControl }) => {
+    const history = fleetControl?.history;
+
+    if (!history?.enabled) {
+      return [];
+    }
+
+    const officer = config.subspaceAgents?.officers.find(
+      (entry) => entry.registration === id,
+    );
+
+    return [
+      {
+        officer: officer?.name ?? `IRC registration ${id}`,
+        socketPath: history.socketPath,
+      },
+    ];
+  });
+
+  if (historySockets.length > 0) {
+    const dashboardPath =
+      config.dashboardSocket?.path ??
+      join(config.dataDirectory, "dashboard.sock");
+
+    if (
+      config.dashboard &&
+      historySockets.some(({ socketPath }) => socketPath === dashboardPath)
+    ) {
+      throw new Error(
+        "The history socket path is already in use by the dashboard socket",
+      );
+    }
+
+    officerDirectories([
+      ...officerFleetSockets(config.subspaceAgents),
+      ...historySockets,
+    ]);
+  }
+
+  if (config.dashboardSocket) {
+    const path = relative(config.dataDirectory, config.dashboardSocket.path);
+
+    if (
+      path === "" ||
+      (!isAbsolute(path) && path !== ".." && !path.startsWith("../"))
+    ) {
+      throw new Error(
+        "Shared dashboard socket must be outside the private data directory",
+      );
+    }
+  }
+
+  await mkdir(config.dataDirectory, { recursive: true, mode: 0o700 });
+  await chmod(config.dataDirectory, 0o700);
+}
+
+function bindRegistrationHistory(
+  registration: IrcConfig,
+  log: Logger,
+  shutdown: AbortSignal,
+) {
+  const history = registration.fleetControl?.history;
+  const backend = registration.backend;
+
+  if (!history?.enabled || backend.type !== "opencode") {
+    return Effect.void;
+  }
+
+  return Effect.acquireRelease(
+    Effect.promise(() =>
+      openHistorySocket(history.socketPath, nativeHistoryReader(backend), {
+        signal: shutdown,
+      }),
+    ),
+    (listener) => release(log, "History socket", listener.close),
+  );
+}
+
 /**
  * Process ownership as one scope. Workers start only after every bot has
  * connected. Finalizers run in reverse order: one shared gate closes Slack
@@ -596,26 +678,7 @@ export function serve(
 
   const program = Effect.scoped(
     Effect.gen(function* () {
-      yield* Effect.promise(async () => {
-        if (config.dashboardSocket) {
-          const path = relative(
-            config.dataDirectory,
-            config.dashboardSocket.path,
-          );
-
-          if (
-            path === "" ||
-            (!isAbsolute(path) && path !== ".." && !path.startsWith("../"))
-          ) {
-            throw new Error(
-              "Shared dashboard socket must be outside the private data directory",
-            );
-          }
-        }
-
-        await mkdir(config.dataDirectory, { recursive: true, mode: 0o700 });
-        await chmod(config.dataDirectory, 0o700);
-      });
+      yield* Effect.promise(() => prepareRuntimeDirectory(config));
       const lock = join(config.dataDirectory, "instance.sqlite");
       yield* Effect.acquireRelease(
         Effect.sync(() => lockInstance(lock)),
@@ -1251,7 +1314,7 @@ export function serve(
               }),
             ),
             (control) => release(log, "Fleet control", () => control.close()),
-          );
+          ).pipe(Effect.tap(() => bindRegistrationHistory(irc, log, shutdown)));
 
           ship.sourceRecorder = (source) => {
             control.recordSource(source);

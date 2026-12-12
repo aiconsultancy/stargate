@@ -46,7 +46,10 @@ import {
   dispatchSeconds,
   dispatchTargetIssue,
   envName,
+  historyConfigCheck,
   incidentMonitoringFields,
+  officerFleetSocketName,
+  officerFleetSocketPath,
   officerModelSchema,
   projectChatAccess,
   settingsCheck,
@@ -339,7 +342,7 @@ export function morningSummaryChannel(
  * The file name of an officer's Fleet API socket, in its socket directory.
  * Not `fleet.sock`: that is Fleet Control's socket (docs/fleet-tools.md).
  */
-export const officerFleetSocketName = "fleet-api.sock";
+export { officerFleetSocketName } from "./settings-schema";
 
 /**
  * Each officer's read-only Fleet API socket (docs/api.md#officers): beside
@@ -355,10 +358,7 @@ export function officerFleetSockets(
           ? [
               {
                 officer: officer.name,
-                socketPath: join(
-                  dirname(officer.socketPath),
-                  officerFleetSocketName,
-                ),
+                socketPath: officerFleetSocketPath(officer.socketPath),
               },
             ]
           : [],
@@ -1070,6 +1070,7 @@ const usageGuardConfigCheck = settingsCheck<typeof configFields.Type>(
 export const configSchema = configFields.check(
   checkDispatchConfiguration,
   configCheck(),
+  historyConfigCheck,
   usageGuardConfigCheck,
 );
 
@@ -1078,6 +1079,7 @@ export const configSchema = configFields.check(
 export const reloadConfigSchema = configFields.check(
   checkDispatchConfiguration,
   configCheck(true),
+  historyConfigCheck,
   usageGuardConfigCheck,
 );
 

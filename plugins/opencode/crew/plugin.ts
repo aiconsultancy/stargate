@@ -262,6 +262,7 @@ const plugin = Plugin.define({
             selected.options.team,
             worker,
             signal,
+            true,
           );
 
           return new OpenCodeQuestions(client, worker.id);

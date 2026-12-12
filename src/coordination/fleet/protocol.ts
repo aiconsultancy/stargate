@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { Schema, SchemaTransformation } from "effect";
 import {
+  normalisedSocketPath,
   settingsCheck,
   settingsDefault,
   settingsDiscriminatedUnion,
@@ -258,6 +259,20 @@ export const fleetTargetSchema = settingsStruct({
 export const fleetControlSchema = settingsStruct({
   socketPath: fleetPath,
   statePath: fleetPath,
+  history: Schema.optional(
+    Schema.Union([
+      settingsStruct({
+        enabled: Schema.Literal(true),
+        scope: Schema.Literal("own-engine"),
+        socketPath: normalisedSocketPath,
+      }),
+      settingsStruct({
+        enabled: Schema.Literal(false).pipe(settingsDefault(false)),
+        scope: Schema.optional(Schema.Literal("own-engine")),
+        socketPath: Schema.optional(normalisedSocketPath),
+      }),
+    ]),
+  ),
   targets: Schema.mutable(Schema.Array(fleetTargetSchema)).check(
     Schema.isMinLength(1),
   ),

@@ -4,18 +4,24 @@
 
 ### Feature flags
 
-- New flags: `usageGuard.snapshotFile` and `usageCollector.enabled`, each off by default.
+- New flags: `usageGuard.snapshotFile`, `usageCollector.enabled` and `fleetControl.history.enabled`, each off by default.
   - On Linux, `usageGuard.snapshotFile` lets the guard use verified local quota
     observations while continuing to evaluate configured native Codex receipts.
   - `usageCollector.enabled` lets `stargate usage collect` publish observations
     under the proxy user on Linux. Set it in the standalone collector file with the
     provider selection and optional plugin ID allow-list.
     See [collector setup](docs/usage.md#collect-quota-under-the-proxy-user).
+  - `fleetControl.history.enabled` opens a read-only history socket for the
+    registration's pinned OpenCode engine.
 - Default changes: none.
 - Enabled by default: none.
 
 ### Changes
 
+- An IRC registration with Fleet Control can serve bounded OpenCode history over
+  a private Unix socket. Configure the crew history connector to use that socket
+  for `stargate_history`, task result recovery and reconciliation inspection.
+  See [history socket setup](docs/fleet-tools.md#enable-the-history-socket).
 - Keep native Codex quota evaluation running when the guard rejects a snapshot.
   The collector protects its configuration and management key from path and file
   aliases. Direct and collector reads mark plugin balances unavailable when

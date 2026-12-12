@@ -17,8 +17,7 @@ import {
   renameSync,
   unlinkSync,
 } from "node:fs";
-import type { Server } from "node:http";
-import type { Socket } from "node:net";
+import type { Server, Socket } from "node:net";
 import { connect } from "node:net";
 import { dirname, resolve } from "node:path";
 
