@@ -13,10 +13,17 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
 import { decodeBundle } from "../scripts/preview-bundle";
 import { previewStore } from "../scripts/preview-store";
 
 const script = "scripts/officer-previews.ts";
+
+const originalImage = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
 
 test("an officer can publish, replace and withdraw only its own static mockup", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "sg-preview-")));
@@ -114,12 +121,7 @@ test("an officer can publish, replace and withdraw only its own static mockup", 
     await writeFile(join(demo, "@slot~example", "feed.xml"), "<feed/>");
     await writeFile(join(demo, "x".repeat(77) + ".js.map"), "private source");
 
-    const original = Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
-      "base64",
-    );
-
-    await writeFile(join(staging, "example diagram.png"), original);
+    await writeFile(join(staging, "example diagram.png"), originalImage);
     expect(
       await mcp("image", "example-diagram", "example diagram.png"),
     ).toContain(`${baseUrl}p/atlas/example-diagram/`);
@@ -130,7 +132,7 @@ test("an officer can publish, replace and withdraw only its own static mockup", 
     expect(await readFile(join(viewer, "index.html"), "utf8")).toContain(
       '<img src="original.png"',
     );
-    expect(await readFile(join(viewer, "original.png"))).toEqual(original);
+    expect(await readFile(join(viewer, "original.png"))).toEqual(originalImage);
     expect(await mcp("image", "outside", "../example diagram.png")).toContain(
       "plain PNG",
     );
@@ -180,6 +182,168 @@ test("an officer can publish, replace and withdraw only its own static mockup", 
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
+
+test("a held publish keeps its name in order while other names and ping proceed", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "sg-preview-")));
+  const staging = join(root, "staging");
+  const socket = join(root, "preview.sock");
+
+  const store = previewStore(
+    join(root, "data"),
+    "https://previews.example.com/",
+  );
+
+  const publishArrived = Promise.withResolvers<void>();
+  const releasePublish = Promise.withResolvers<void>();
+  const brokerCalls: string[] = [];
+
+  await mkdir(join(staging, "demo"), { recursive: true });
+  await writeFile(join(staging, "demo", "index.html"), "<h1>Demo</h1>");
+  await writeFile(join(staging, "diagram.png"), originalImage);
+
+  const broker = Bun.serve({
+    unix: socket,
+    async fetch(request) {
+      const command = (await request.json()) as
+        | {
+            action: "publish";
+            name: string;
+            files: Parameters<typeof decodeBundle>[0];
+          }
+        | { action: "unpublish"; name: string };
+
+      brokerCalls.push(`${command.action}:${command.name}`);
+
+      if (command.action === "publish") {
+        publishArrived.resolve();
+        await releasePublish.promise;
+
+        return Response.json(
+          store.publish("atlas", command.name, decodeBundle(command.files)),
+        );
+      }
+
+      return Response.json(store.unpublish("atlas", command.name));
+    },
+  });
+
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--no-env-file",
+      "--no-install",
+      script,
+      "mcp",
+      socket,
+      staging,
+    ],
+    { stdin: "pipe", stdout: "pipe", stderr: "inherit", timeout: 5000 },
+  );
+
+  const output = createInterface({ input: Readable.from(child.stdout) });
+  const replies = output[Symbol.asyncIterator]();
+
+  function request(id: number, method: string, params?: object) {
+    return `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
+  }
+
+  function call(id: number, tool: string, args: object) {
+    return request(id, "tools/call", { name: tool, arguments: args });
+  }
+
+  async function send(...requests: string[]) {
+    await child.stdin.write(requests.join(""));
+    await child.stdin.flush();
+  }
+
+  async function reply() {
+    const next = await replies.next();
+
+    if (next.done) {
+      throw new Error("The preview tool closed stdout before replying.");
+    }
+
+    return JSON.parse(next.value) as { id: number; result: object };
+  }
+
+  try {
+    await send(call(1, "publish", { name: "demo" }));
+    await Promise.race([
+      publishArrived.promise,
+      child.exited.then(() => {
+        throw new Error("The preview tool exited before reaching the broker.");
+      }),
+    ]);
+
+    await send(
+      call(2, "image", { name: "demo", fileName: "diagram.png" }),
+      ...Array.from({ length: 8 }, (_, index) =>
+        call(index + 3, "unpublish", { name: "demo" }),
+      ),
+      call(11, "image", { name: "demo", fileName: "../diagram.png" }),
+      request(12, "ping"),
+      call(13, "unpublish", { name: "other" }),
+    );
+
+    const whileHeld = [
+      await reply(),
+      await reply(),
+      await reply(),
+      await reply(),
+    ];
+
+    expect(whileHeld.find(({ id }) => id === 10)).toMatchObject({
+      result: {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "Too many waiting calls for this key (limit 8). Try again later.",
+          },
+        ],
+      },
+    });
+    expect(whileHeld.find(({ id }) => id === 11)).toMatchObject({
+      result: {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "Use a plain PNG, JPEG, GIF or WebP file name.",
+          },
+        ],
+      },
+    });
+    expect(whileHeld.find(({ id }) => id === 12)?.result).toEqual({});
+    expect(whileHeld.find(({ id }) => id === 13)?.result).toMatchObject({
+      isError: false,
+    });
+    expect(brokerCalls).toEqual(["publish:demo", "unpublish:other"]);
+
+    await child.stdin.end();
+    releasePublish.resolve();
+
+    for (let id = 1; id <= 9; id += 1) {
+      expect(await reply()).toMatchObject({ id, result: { isError: false } });
+    }
+
+    expect(await child.exited).toBe(0);
+    expect(brokerCalls).toEqual([
+      "publish:demo",
+      "unpublish:other",
+      "publish:demo",
+      ...Array.from({ length: 7 }, () => "unpublish:demo"),
+    ]);
+    expect(Array.from(store.active(Date.now()))).toEqual([]);
+  } finally {
+    releasePublish.resolve();
+    output.close();
+    child.kill();
+    await child.exited;
+    await broker.stop(true);
+    await rm(root, { recursive: true, force: true });
+  }
+}, 10_000);
 
 test("the publisher validates contributed paths and retires expired links", async () => {
   const data = Buffer.from("<h1>Demo</h1>").toString("base64");

@@ -261,6 +261,21 @@ the screenshots after the interactive preview expires.
   Captains manage only the previews
   owned by the officer identity bound to their local publishing socket.
 
+Within one MCP server, `publish`, `image` and `unpublish` run in request order
+for the same preview name. Up to eight calls for different names can run
+concurrently. Waiting calls use no execution slots. The server holds up to
+eight waiting calls per name and 64 waiting calls in total. Beyond those
+limits, the tool returns an MCP result with `isError: true` and one of these
+messages:
+
+- `Too many waiting calls for this key (limit 8). Try again later.`
+- `Too many waiting tool calls (limit 64). Try again later.`
+
+The server answers protocol requests such as `ping` and reports invalid tool
+arguments while calls are waiting. An MCP cancellation notification removes
+a waiting call immediately, frees its queue place, and produces no reply.
+Calls already running continue to completion.
+
 Installer integrations require `mockupPreviews: 1` in
 `scripts/officer-tools-contract.json`. A shared HTTP origin uses the
 `mockupPreviewsHttp: 1` capability and must be behind the fleet's private

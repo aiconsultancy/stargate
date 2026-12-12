@@ -11,7 +11,11 @@ import {
   previewNamePattern,
   readBundle,
 } from "./preview-bundle";
-import { publishViewerImage, readViewerImage } from "./image-viewer";
+import {
+  publishViewerImage,
+  readViewerImage,
+  validateViewerImageName,
+} from "./image-viewer";
 import { cloudflareStore } from "./preview-cloudflare";
 import { previewStore } from "./preview-store";
 
@@ -75,14 +79,10 @@ const tools = [
   },
 ];
 
-async function callTool(
-  socket: string,
-  staging: string,
+function previewInput(
   tool: string,
   args: unknown,
-) {
-  const signal = AbortSignal.timeout(90_000);
-
+): { name: string; fileName?: string } {
   if (
     tool === "image" ||
     (tool === "publish" &&
@@ -98,10 +98,9 @@ async function callTool(
       );
     }
 
-    const { name, fileName } = input.success;
-    const data = await readViewerImage(staging, fileName);
+    validateViewerImageName(input.success.fileName);
 
-    return publishViewerImage(socket, name, fileName, data, signal);
+    return input.success;
   }
 
   const parsed = decodeName(args);
@@ -112,7 +111,22 @@ async function callTool(
     );
   }
 
-  const { name } = parsed.success;
+  return parsed.success;
+}
+
+async function callTool(
+  socket: string,
+  staging: string,
+  tool: string,
+  { name, fileName }: ReturnType<typeof previewInput>,
+) {
+  const signal = AbortSignal.timeout(90_000);
+
+  if (fileName !== undefined) {
+    const data = await readViewerImage(staging, fileName);
+
+    return publishViewerImage(socket, name, fileName, data, signal);
+  }
 
   const command =
     tool === "publish"
@@ -141,21 +155,40 @@ async function callTool(
 }
 
 async function serveMcp(socket: string, staging: string) {
-  await serveOfficerTools("stargate_serve", tools, async (name, args) => {
-    try {
-      return {
-        isError: false,
-        text: JSON.stringify(await callTool(socket, staging, name, args)),
-      };
-    } catch (error) {
-      return {
-        isError: true,
-        text:
-          error instanceof PreviewRefused
-            ? error.message
-            : "Could not read the staged mockup or reach the preview service. Check the staging directory and fleet service.",
-      };
-    }
+  await serveOfficerTools("stargate_serve", tools, {
+    prepare(tool, args) {
+      try {
+        const input = previewInput(tool, args);
+
+        return {
+          key: input.name,
+          async run() {
+            try {
+              return {
+                isError: false,
+                text: JSON.stringify(
+                  await callTool(socket, staging, tool, input),
+                ),
+              };
+            } catch (error) {
+              return {
+                isError: true,
+                text:
+                  error instanceof PreviewRefused
+                    ? error.message
+                    : "Could not read the staged mockup or reach the preview service. Check the staging directory and fleet service.",
+              };
+            }
+          },
+        };
+      } catch (error) {
+        if (error instanceof PreviewRefused) {
+          return { isError: true, text: error.message };
+        }
+
+        throw error;
+      }
+    },
   });
 }
 

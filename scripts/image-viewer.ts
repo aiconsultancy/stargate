@@ -19,10 +19,14 @@ function escapeText(value: string) {
     .replaceAll('"', "&quot;");
 }
 
-export async function readViewerImage(staging: string, name: string) {
+export function validateViewerImageName(name: string) {
   if (!imageName.test(name)) {
     throw new PreviewRefused("Use a plain PNG, JPEG, GIF or WebP file name.");
   }
+}
+
+export async function readViewerImage(staging: string, name: string) {
+  validateViewerImageName(name);
 
   const file = await open(
     join(staging, name),
