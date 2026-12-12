@@ -14,6 +14,7 @@ import { crewActivitySchema } from "../chat/activity/activity";
 import { apiV1ConfigSchema } from "../observability/dashboard/api/v1/config";
 import { validateFleetPermissions } from "../coordination/fleet/permissions";
 import { fleetPolicySchema } from "../coordination/fleet/fleet-policy";
+import { historyConfigCheck } from "../coordination/fleet/protocol";
 import {
   createIrcConfig,
   ircAccount,
@@ -47,6 +48,8 @@ import {
   dispatchTargetIssue,
   envName,
   incidentMonitoringFields,
+  officerFleetSocketName,
+  officerFleetSocketPath,
   officerModelSchema,
   projectChatAccess,
   settingsCheck,
@@ -67,6 +70,7 @@ import { waitingSchema } from "./waiting";
 import { type BackendConfig, backendSchema } from "../backends/config";
 
 export {
+  dashboardSocketPath,
   dispatchPrimaryApi,
   type SubspaceAgentsConfig,
   subspaceAgentsSchema,
@@ -339,7 +343,7 @@ export function morningSummaryChannel(
  * The file name of an officer's Fleet API socket, in its socket directory.
  * Not `fleet.sock`: that is Fleet Control's socket (docs/fleet-tools.md).
  */
-export const officerFleetSocketName = "fleet-api.sock";
+export { officerFleetSocketName } from "./settings-schema";
 
 /**
  * Each officer's read-only Fleet API socket (docs/api.md#officers): beside
@@ -355,10 +359,7 @@ export function officerFleetSockets(
           ? [
               {
                 officer: officer.name,
-                socketPath: join(
-                  dirname(officer.socketPath),
-                  officerFleetSocketName,
-                ),
+                socketPath: officerFleetSocketPath(officer.socketPath),
               },
             ]
           : [],
@@ -1067,19 +1068,22 @@ const usageGuardConfigCheck = settingsCheck<typeof configFields.Type>(
   },
 );
 
-export const configSchema = configFields.check(
-  checkDispatchConfiguration,
-  configCheck(),
-  usageGuardConfigCheck,
-);
+export const configSchemaForPath = (
+  path?: string,
+  notificationReload = false,
+) =>
+  configFields.check(
+    checkDispatchConfiguration,
+    configCheck(notificationReload),
+    historyConfigCheck(path ? dirname(resolve(path)) : undefined),
+    usageGuardConfigCheck,
+  );
+
+export const configSchema = configSchemaForPath();
 
 /** Live access changes may revoke pending display work, never redirect it.
  * The reload planner still requires identical notification topology. */
-export const reloadConfigSchema = configFields.check(
-  checkDispatchConfiguration,
-  configCheck(true),
-  usageGuardConfigCheck,
-);
+export const reloadConfigSchema = configSchemaForPath(undefined, true);
 
 export type BotConfig = typeof botSchema.Type;
 
@@ -1087,7 +1091,11 @@ export type BotConfig = typeof botSchema.Type;
 export type Config = typeof configSchema.Type;
 
 export async function loadConfig(path: string) {
-  const config = decodeSettings(configSchema, await Bun.file(path).json());
+  const config = decodeSettings(
+    configSchemaForPath(path),
+    await Bun.file(path).json(),
+  );
+
   const dataDirectory = resolve(dirname(resolve(path)), config.dataDirectory);
 
   // Rejection, not a compatibility reader: never create a parallel empty store.

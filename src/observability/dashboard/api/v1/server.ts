@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { operatorFleetSocketPath } from "../../../../config/settings-schema";
 import { readWithDeadline } from "../../../../lib/read-deadline";
 import type { ApiRoute } from "../route";
 import type { ActivityApi } from "./activity";
@@ -478,7 +478,7 @@ export async function startApiV1Server(options: Options) {
     config === undefined
       ? undefined
       : config.listen === "unix"
-        ? { unix: join(dataDirectory, "api.sock") }
+        ? { unix: operatorFleetSocketPath(dataDirectory) }
         : parseApiListen(config.listen);
 
   if (config && !listen) {

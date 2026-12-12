@@ -23,11 +23,10 @@ import {
   type BotConfig,
   type IrcConfig,
   botSchema,
-  configSchema,
-  reloadConfigSchema,
 } from "../config";
 import {
   type SubspaceAgentsConfig,
+  configSchemaForPath,
   dispatchPrimaryApi,
 } from "../config/composition";
 import { checkIrcCredentials } from "../transports/irc/credential-preflight";
@@ -248,7 +247,7 @@ export async function readConfiguration(
   }
 
   const parsed = Schema.decodeUnknownResult(
-    notificationReload ? reloadConfigSchema : configSchema,
+    configSchemaForPath(path, notificationReload),
   )(input);
 
   if (Result.isSuccess(parsed)) {
@@ -336,7 +335,7 @@ export async function addBot(
       ? await readConfiguration(path)
       : { bots: [], dataDirectory: ".stargate" };
 
-    const next = Schema.decodeUnknownResult(configSchema)({
+    const next = Schema.decodeUnknownResult(configSchemaForPath(path))({
       ...previous,
       bots: [...previous.bots, bot],
     });

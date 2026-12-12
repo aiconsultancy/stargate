@@ -137,6 +137,10 @@ test("specialisms share broad tools without granting captain model controls", ()
 
 test("history endpoints require safe transport and environment references", () => {
   for (const historyAPI of [
+    { socketPath: "history.sock" },
+    { socketPath: "/run/stargate/../history.sock" },
+    { socketPath: "/run/stargate/history.sock", url: "https://example.com" },
+    { socketPath: "/run/stargate/history.sock", headersEnv: {} },
     { url: "http://remote.example" },
     { url: "https://user:secret@example.com" },
     { url: "https://example.com?token=secret" },

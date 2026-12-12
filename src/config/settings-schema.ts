@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isLoopbackHost } from "../lib/loopback";
 import { fold } from "../transports/irc/protocol";
 import {
@@ -299,6 +299,13 @@ const absolutePath = Schema.String.check(
 export const normalisedPath = absolutePath.check(
   settingsRefine((path) => resolve(path) === path, {
     message: "An absolute normalised path is required",
+  }),
+);
+
+export const normalisedSocketPath = normalisedPath.check(
+  settingsPattern(/^\/.+$/),
+  settingsRefine((path) => !path.includes("\0"), {
+    message: "Socket paths cannot contain NUL",
   }),
 );
 
@@ -999,3 +1006,28 @@ export const projectChatAccess = settingsStruct({
     },
   ),
 );
+
+export const officerFleetSocketName = "fleet-api.sock";
+
+export function officerFleetSocketPath(path: string) {
+  return join(dirname(path), officerFleetSocketName);
+}
+
+export type DashboardSocketConfig = {
+  dashboard?: boolean | undefined;
+  dashboardSocket?: { path: string } | undefined;
+  dataDirectory: string;
+};
+
+export function dashboardSocketPath(
+  { dashboard, dashboardSocket, dataDirectory }: DashboardSocketConfig,
+  base = ".",
+) {
+  return dashboard
+    ? (dashboardSocket?.path ?? resolve(base, dataDirectory, "dashboard.sock"))
+    : undefined;
+}
+
+export function operatorFleetSocketPath(dataDirectory: string) {
+  return join(dataDirectory, "api.sock");
+}

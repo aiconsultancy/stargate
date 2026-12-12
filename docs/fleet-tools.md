@@ -117,6 +117,52 @@ user, and traversable only by its own engine group. Its ancestors must also be
 safe. The listener creates the socket as `0660` under the existing kernel-lock
 and stale-socket guards. There is no TCP fallback.
 
+### Enable the history socket
+
+`irc[].fleetControl.history.enabled` defaults to `false`. A registration with
+Fleet Control and a pinned OpenCode backend can opt in by adding this fragment
+inside its `fleetControl` object.
+
+```json
+{
+  "history": {
+    "enabled": true,
+    "scope": "own-engine",
+    "socketPath": "/run/stargate/officer-a/history/history.sock"
+  }
+}
+```
+
+Give each enabled registration its own OpenCode engine. Its ship crew may share
+that engine. Stargate checks the engine's configured origin against all other
+IRC registrations and their crew, and against Slack and Teams registrations and
+their participant backends, even when those registrations have history disabled
+or unavailable. Stargate normalises host case, trailing dots and loopback
+addresses. Where DNS or a proxy maps several origins to the same engine,
+configure only one of those origins.
+
+Use an absolute, normalised socket path and leave its `<socketPath>.lock`
+path free of other listeners. Restart the gateway to apply this setting.
+Create a real socket directory owned by the gateway user before startup.
+Give it the same group as the registration's Fleet Control socket directory.
+The Fleet Control directory must grant group traversal (`g+x`). Use mode
+`2750` for the history directory on Linux. On macOS, mode `0750` is also
+supported because the socket inherits its directory's group without setgid.
+Keep ancestors protected and give the engine group permission to traverse
+them. Stargate checks that separate officers' socket directories use separate
+groups and verifies the group before binding and after creating the `0660`
+socket.
+
+`own-engine` gives access to every process under the engine's OS user,
+including the captain and crew. The operator must keep the engine group
+exclusive to that officer because every member can connect. The socket uses
+filesystem permissions for admission. The gateway uses the fixed OpenCode
+endpoint and credentials from the registration. The crew plugin still applies
+its configured history visibility rules.
+See [history connectors](session-history.md#connect-to-history).
+
+### Evidence storage
+
 The evidence directory is separate: make it setgid and accessible only to the
 trusted gateway service group, for example `2770`. The database, WAL and SHM are
 `0660` and share that group. Engine users must not be members of the gateway
