@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { open, readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { Option, Schema } from "effect";
+import type { Logger } from "pino";
 import { isLoopbackAddress } from "../../lib/loopback";
 import {
   settingsEmail,
@@ -496,6 +497,7 @@ export async function readPluginQuota(
   signal: AbortSignal,
   now: () => number,
   allowedProviders?: readonly string[],
+  log?: Pick<Logger, "warn">,
 ): Promise<(typeof pluginAccount.Type)[]> {
   if (allowedProviders?.length === 0) {
     return [];
@@ -525,14 +527,10 @@ export async function readPluginQuota(
     }
   }
 
-  const accounts: (typeof pluginAccount.Type)[] = [];
-  const labelled = new Map<string, number>();
+  const matches = [];
+  const counts = new Map<string, number>();
 
   for (const file of credentials) {
-    if (accounts.length === maxPluginAccounts) {
-      break;
-    }
-
     const discovered = file.provider ?? file.type;
 
     const provider = allowedProviders
@@ -554,6 +552,37 @@ export async function readPluginQuota(
       continue;
     }
 
+    matches.push({ file, provider, base });
+    counts.set(provider, (counts.get(provider) ?? 0) + 1);
+  }
+
+  // Budget whole providers before polling. A partial set can clear a pause.
+  const overflow = new Set<string>();
+  let remaining = maxPluginAccounts;
+
+  for (const [provider, count] of counts) {
+    if (count > remaining) {
+      log?.warn(
+        { provider, count, limit: maxPluginAccounts },
+        "Plugin quota account limit exceeded; provider balances unavailable",
+      );
+      overflow.add(provider);
+    } else {
+      remaining -= count;
+    }
+  }
+
+  const accounts: (typeof pluginAccount.Type)[] = [];
+  const labelled = new Map<string, number>();
+
+  for (const { file, provider, base } of matches) {
+    const unavailable = overflow.has(provider);
+
+    // Include one unavailable row when there is room after complete providers.
+    if (unavailable && (remaining === 0 || labelled.has(provider))) {
+      continue;
+    }
+
     const seen = (labelled.get(provider) ?? 0) + 1;
     labelled.set(provider, seen);
     const suffix = seen === 1 ? "" : ` ${seen}`;
@@ -571,6 +600,12 @@ export async function readPluginQuota(
       plan: null,
       windows: [],
     });
+
+    if (unavailable) {
+      accounts.push(account);
+      remaining--;
+      continue;
+    }
 
     const authIndex = decodeAuthIndex(file.auth_index);
 
@@ -620,6 +655,7 @@ export class QuotaReader {
     private readonly now = Date.now,
     private readonly monitoredProviders: readonly Provider[] = providers,
     private readonly allowedPluginProviders?: readonly string[],
+    private readonly log?: Pick<Logger, "warn">,
   ) {
     this.config =
       config === undefined
@@ -873,6 +909,7 @@ export class QuotaReader {
           AbortSignal.any([signal, AbortSignal.timeout(2000)]),
           this.now,
           this.allowedPluginProviders,
+          this.log,
         );
       } catch {
         caller.throwIfAborted();

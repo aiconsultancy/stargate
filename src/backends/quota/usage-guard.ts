@@ -1,12 +1,8 @@
-import { chmod, mkdir, stat } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { chmod, lstat, mkdir, realpath, stat } from "node:fs/promises";
+import { basename, dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import { atomicWrite } from "../../automation/maintenance/nightly/files";
-import {
-  QuotaSnapshotReadError,
-  assertSeparateSnapshotPath,
-} from "./collector-snapshot";
 import {
   type GuardState,
   type QuotaBalanceSnapshot,
@@ -37,6 +33,12 @@ const defaults = {
     "Crew starts and resumptions are available again. Keep at most one crew worker of this kind per ship while quota is low.",
 };
 
+function allowMissing(error: NodeJS.ErrnoException) {
+  if (error.code !== "ENOENT") {
+    throw error;
+  }
+}
+
 export class UsageGuard {
   private readonly messages = new Map<string, string>();
 
@@ -49,7 +51,33 @@ export class UsageGuard {
     private readonly now = Date.now,
   ) {}
 
+  private async checkStateFile() {
+    const { snapshotFile, stateFile } = this.config;
+
+    if (!snapshotFile) {
+      return;
+    }
+
+    const directory = await realpath(dirname(stateFile)).catch(allowMissing);
+
+    const statePath = resolve(
+      directory ?? dirname(stateFile),
+      basename(stateFile),
+    );
+
+    const info = await lstat(statePath).catch(allowMissing);
+
+    if (
+      resolve(stateFile) === snapshotFile ||
+      statePath === snapshotFile ||
+      (info && (!info.isFile() || info.nlink > 1))
+    ) {
+      throw new Error("Usage guard requires a separate regular state file");
+    }
+  }
+
   private async save(state: GuardState) {
+    await this.checkStateFile();
     await atomicWrite(
       this.config.stateFile,
       JSON.stringify(state) + "\n",
@@ -67,21 +95,22 @@ export class UsageGuard {
   public async tick(signal: AbortSignal) {
     signal.throwIfAborted();
 
-    const snapshotFile = this.config.snapshotFile;
+    let snapshot: QuotaBalanceSnapshot;
 
-    if (snapshotFile) {
-      await assertSeparateSnapshotPath(snapshotFile, this.config.stateFile);
-    }
-
-    const snapshot = await this.reader.read(signal).catch((error: unknown) => {
+    try {
+      snapshot = await this.reader.read(signal);
+    } catch (error) {
       signal.throwIfAborted();
 
-      if (snapshotFile && error instanceof QuotaSnapshotReadError) {
-        return { accounts: [] };
+      if (!this.config.snapshotFile) {
+        throw error;
       }
 
-      throw error;
-    });
+      snapshot = { accounts: [] };
+    }
+
+    signal.throwIfAborted();
+    await this.checkStateFile();
 
     const now = this.now();
     const before = await readUsageGuard(this.config.stateFile);
@@ -196,17 +225,7 @@ export class UsageGuard {
       );
     }
 
-    const mode = (
-      await stat(this.config.stateFile).catch(
-        (error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") {
-            throw error;
-          }
-
-          return;
-        },
-      )
-    )?.mode;
+    const mode = (await stat(this.config.stateFile).catch(allowMissing))?.mode;
 
     // Publish all cutoffs before touching IRC. Simultaneous crossings cannot
     // Wait on an offline captain before taking effect.

@@ -1,6 +1,9 @@
 import type { Effect } from "effect";
 import type { Logger } from "pino";
-import { readQuotaSnapshotFile } from "../backends/quota/collector-snapshot";
+import {
+  readQuotaSnapshotFile,
+  requireQuotaSnapshotSupport,
+} from "../backends/quota/collector-snapshot";
 import { QuotaReader, type quotaConfigSchema } from "../backends/quota/quota";
 import { type BalanceReader, UsageGuard } from "../backends/quota/usage-guard";
 import {
@@ -164,6 +167,10 @@ export function quotaWorkers(
   log: Logger,
   add: (worker: { key: string; work: Effect.Effect<void> }) => void,
 ) {
+  if (config.usageGuard?.enabled && config.usageGuard.snapshotFile) {
+    requireQuotaSnapshotSupport();
+  }
+
   const readers = new Map<string, QuotaReader>();
 
   const readerFor = (
@@ -174,7 +181,7 @@ export function quotaWorkers(
     let reader = readers.get(key);
 
     if (!reader) {
-      reader = new QuotaReader(proxy, Date.now, providers);
+      reader = new QuotaReader(proxy, Date.now, providers, undefined, log);
       readers.set(key, reader);
     }
 

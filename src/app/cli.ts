@@ -7,7 +7,6 @@ import { configuredApiToken } from "../observability/dashboard/api/v1/operator-t
 import { checkCodexConfiguration } from "../backends/codex/preflight";
 import { loadConfig } from "../config";
 import {
-  assertSeparateSnapshotPath,
   collectUsageSnapshot,
   usageCollectorConfigSchema,
 } from "../backends/quota/collector-snapshot";
@@ -152,7 +151,7 @@ See docs/configuration.md for Teams project chat route settings.
 Does not contact Slack or IRC, or check provider credentials.`,
   usage: `Usage: stargate usage collect [--config PATH]\n${common}
 Reads a standalone usageCollector configuration and publishes one balance snapshot.
-Run as the proxy user with usageCollector.enabled set to true.`,
+On Linux, run as the proxy user with usageCollector.enabled set to true.`,
   api: `Usage: stargate api token [--config PATH] [--rotate]\n${common}
 Print the Fleet API bearer token to stdout, creating it if missing.
 --rotate  Replace the token. Restart Stargate to use it.`,
@@ -809,16 +808,11 @@ async function runUsageCollector(
     throw new Error("Cannot read a valid usage collector configuration.");
   }
 
-  const collector = config.usageCollector;
-
-  if (collector?.enabled && collector.snapshotFile) {
-    await assertSeparateSnapshotPath(
-      collector.snapshotFile,
-      resolvedConfigPath,
-    );
-  }
-
-  await collectUsageSnapshot(collector, AbortSignal.timeout(10_000));
+  await collectUsageSnapshot(
+    config.usageCollector,
+    AbortSignal.timeout(10_000),
+    resolvedConfigPath,
+  );
   console.log("Usage snapshot published.");
 
   return { command: "exit" };

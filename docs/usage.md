@@ -162,11 +162,12 @@ model use outside the crew plugin follow their own controls.
 
 ### Collect quota under the proxy user
 
-Use snapshot mode when the model proxy and the gateway run as different
-Unix users. Run `stargate usage collect` as the proxy user with a standalone
-configuration file readable by that user. The proxy management key stays
-with the collector. Keep the key file private and use the same loopback
-origin and optional `proxy.accounts` selectors as in direct mode.
+Snapshot mode and `stargate usage collect` require Linux with procfs
+available at `/proc/self/fd`. Use snapshot mode when the model proxy and
+the gateway run as different users. Run the collector as the proxy user with
+a standalone configuration file readable by that user. Keep the proxy
+management key private to the collector. Use the same loopback origin and
+optional `proxy.accounts` selectors as in direct mode.
 
 ```json
 {
@@ -202,7 +203,8 @@ user. Keep `stateFile` at its separate, gateway-owned location.
 Set `providers` to the built-in providers this collector polls. Omit
 `"codex"` from the list when the guard reads a native Codex receipt. To
 collect balances from quota plugins, list their exact IDs in
-`pluginProviders`. The collector polls only the listed plugin IDs. Use
+`pluginProviders`. The collector polls only the listed plugin IDs.
+The IDs `claude` and `codex` belong in `providers`. Use
 `"providers": []` for plugin-only collection.
 
 Both features are opt-in. The collector writes one observation file with
@@ -214,15 +216,17 @@ reports a failure the collector publishes unavailable data. A successful
 command means the file was published.
 
 Use an absolute, normalised output path separate from the collector
-configuration and management key. The collector user must be able to write
-to the output directory. The gateway needs access to read and traverse the
+configuration and management key. The collector rejects aliases to either
+file, including paths that refer to the same file through a bind mount.
+The collector user must be able to write to the output directory.
+The gateway needs access to read and traverse the
 directories and to read the output file. Use real directories owned by root
 or the collector user. Keep group and other write access off, including
-access granted by ACLs. On Linux, directory descriptors through procfs
-allow sticky ancestors such as `/tmp` above the output directory. The guard
-checks the opened file's owner, mode, type and link count. It rejects
-symlinks, files with multiple hard links, invalid JSON and files over 128
-KiB.
+access granted by ACLs. The reader and collector pin directories with file
+descriptors through procfs. This allows sticky ancestors such as `/tmp`
+above the output directory. The guard checks the opened file's owner, mode,
+type and link count. It rejects symlinks, files with multiple hard links,
+invalid JSON and files over 128 KiB.
 
 The guard checks each provider's observation times. The default maximum
 age is two minutes. Set `snapshotMaxAgeMs` between 1,000 and 3,600,000
@@ -231,6 +235,9 @@ stale or future-dated readings cannot clear a pause or generate a resume
 for the affected provider. The guard also checks for expired quota windows.
 When configured, `nativeCodexFile` supplies the native Codex balance even
 when the snapshot is missing or invalid.
+
+Keep the policy destination separate from the snapshot and use a regular
+file at `stateFile`. The guard refuses to write through a symlink at that path.
 
 #### Example systemd units
 
@@ -368,6 +375,11 @@ with its stored credential via `POST /v0/management/quota/fetch`.
 The pinned proxy exposes generic discovery and fetch only under the legacy
 v0 API. If either route goes away, plugin readings become unavailable;
 Claude and Codex still use v8.
+
+Direct reads and the collector check the 20-account plugin limit before
+requesting plugin balances. When a provider's full account set would exceed
+the remaining capacity, Stargate logs the overflow and treats that provider's
+balance as unavailable. An unavailable balance cannot clear a crew pause.
 
 The proxy substitutes `$TOKEN$` server-side. Models cannot choose an upstream
 URL, account, method, header, key or reset action. Keys, credential identifiers,

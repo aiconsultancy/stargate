@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, spyOn, test as bunTest } from "bun:test";
 import {
   chmod,
   link,
@@ -17,7 +17,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema } from "effect";
+import pino from "pino";
 import { runCli } from "../src/app/cli";
+import { quotaWorkers } from "../src/app/usage-guard";
 import {
   collectUsageSnapshot,
   readQuotaSnapshotFile,
@@ -25,10 +27,14 @@ import {
 } from "../src/backends/quota/collector-snapshot";
 import {
   type QuotaBalanceSnapshot,
+  QuotaReader,
   readUsageGuard,
 } from "../src/backends/quota/quota";
 import { UsageGuard } from "../src/backends/quota/usage-guard";
-import { usageGuardSchema } from "../src/backends/quota/quota-watch";
+import {
+  quotaReading,
+  usageGuardSchema,
+} from "../src/backends/quota/quota-watch";
 import { configSchema } from "../src/config";
 
 const signal = new AbortController().signal;
@@ -43,6 +49,7 @@ const snapshotFile = "/run/example-usage/balances.json";
 const stateFile = "/var/lib/example-gateway/policy.json";
 const decodeGuard = Schema.decodeUnknownSync(usageGuardSchema);
 const decodeCollector = Schema.decodeUnknownSync(usageCollectorConfigSchema);
+const test = bunTest.skipIf(process.platform !== "linux");
 
 async function fixtureDirectory() {
   return mkdtemp(join(await realpath(tmpdir()), "usage-snapshot-"));
@@ -72,77 +79,131 @@ function balance(
   };
 }
 
-test("usage snapshot and collector configuration are opt-in and validate source settings", () => {
-  expect(decodeGuard({}).enabled).toBe(false);
-  expect(decodeCollector({}).usageCollector).toBeUndefined();
-  expect(decodeCollector({ usageCollector: {} }).usageCollector?.enabled).toBe(
-    false,
-  );
+bunTest(
+  "snapshot and collector settings are opt-in and validate their sources",
+  () => {
+    expect(decodeGuard({}).enabled).toBe(false);
+    expect(decodeCollector({}).usageCollector).toBeUndefined();
+    expect(
+      decodeCollector({ usageCollector: {} }).usageCollector?.enabled,
+    ).toBe(false);
 
-  const guard = {
-    enabled: true,
-    sender: "example-admiral",
-    stateFile,
-    snapshotFile,
-    snapshotOwnerUid: owner,
-  };
+    const guard = {
+      enabled: true,
+      sender: "example-admiral",
+      stateFile,
+      snapshotFile,
+      snapshotOwnerUid: owner,
+    };
 
-  expect(decodeGuard(guard).snapshotFile).toBe(snapshotFile);
-  expect(
-    decodeGuard({ ...guard, snapshotMaxAgeMs: 180_000 }).snapshotMaxAgeMs,
-  ).toBe(180_000);
+    expect(decodeGuard(guard).snapshotFile).toBe(snapshotFile);
+    expect(
+      decodeGuard({ ...guard, snapshotMaxAgeMs: 180_000 }).snapshotMaxAgeMs,
+    ).toBe(180_000);
 
-  for (const invalid of [
-    { snapshotOwnerUid: undefined },
-    { snapshotOwnerUid: -1 },
-    { snapshotOwnerUid: 1.5 },
-    { snapshotOwnerUid: "1000" },
-    { snapshotMaxAgeMs: 0 },
-    { snapshotMaxAgeMs: 3_600_001 },
-    { snapshotFile: "balances.json" },
-    { snapshotFile: "/run/../run/balances.json" },
-    { snapshotFile: undefined, proxy },
-    { proxy },
-    { stateFile: snapshotFile },
-  ]) {
-    expect(() => decodeGuard({ ...guard, ...invalid })).toThrow();
-  }
+    for (const invalid of [
+      { snapshotOwnerUid: undefined },
+      { snapshotOwnerUid: -1 },
+      { snapshotOwnerUid: 1.5 },
+      { snapshotOwnerUid: "1000" },
+      { snapshotMaxAgeMs: 0 },
+      { snapshotMaxAgeMs: 3_600_001 },
+      { snapshotFile: "balances.json" },
+      { snapshotFile: "/run/../run/balances.json" },
+      { snapshotFile: undefined, proxy },
+      { proxy },
+      { stateFile: snapshotFile },
+    ]) {
+      expect(() => decodeGuard({ ...guard, ...invalid })).toThrow();
+    }
 
-  const collector = {
-    enabled: true,
-    proxy,
-    snapshotFile,
-    providers: ["claude"] as const,
-  };
+    const collector = {
+      enabled: true,
+      proxy,
+      snapshotFile,
+      providers: ["claude"] as const,
+    };
 
-  expect(decodeCollector({ usageCollector: collector }).usageCollector).toEqual(
-    collector,
-  );
+    expect(
+      decodeCollector({ usageCollector: collector }).usageCollector,
+    ).toEqual(collector);
 
-  expect(() =>
-    Schema.decodeUnknownSync(configSchema)({ usageCollector: collector }),
-  ).toThrow(/Unrecognized key.*usageCollector/);
-  expect(() =>
-    decodeCollector({ usageCollector: collector, bots: [] }),
-  ).toThrow();
-
-  for (const invalid of [
-    { proxy: undefined },
-    { snapshotFile: undefined },
-    { snapshotFile: proxy.managementKeyFile },
-    { providers: undefined },
-    { providers: [] },
-    { providers: ["claude", "claude"] },
-    { providers: ["example-provider"] },
-    { pluginProviders: ["example-provider", "example-provider"] },
-    { proxy: { ...proxy, baseURL: "https://example.com" } },
-    { proxy: { ...proxy, key: "fixture-only" } },
-  ]) {
     expect(() =>
-      decodeCollector({ usageCollector: { ...collector, ...invalid } }),
+      Schema.decodeUnknownSync(configSchema)({ usageCollector: collector }),
+    ).toThrow(/Unrecognized key.*usageCollector/);
+    expect(() =>
+      decodeCollector({ usageCollector: collector, bots: [] }),
     ).toThrow();
-  }
-});
+
+    for (const invalid of [
+      { proxy: undefined },
+      { snapshotFile: undefined },
+      { snapshotFile: proxy.managementKeyFile },
+      { providers: undefined },
+      { providers: [] },
+      { providers: ["claude", "claude"] },
+      { providers: ["example-provider"] },
+      { pluginProviders: ["example-provider", "example-provider"] },
+      { proxy: { ...proxy, baseURL: "https://example.com" } },
+      { proxy: { ...proxy, key: "fixture-only" } },
+    ]) {
+      expect(() =>
+        decodeCollector({ usageCollector: { ...collector, ...invalid } }),
+      ).toThrow();
+    }
+  },
+);
+
+bunTest.each(["claude", "codex"])(
+  "collector rejects the reserved plugin ID %s",
+  (id) => {
+    expect(() =>
+      decodeCollector({
+        usageCollector: {
+          enabled: true,
+          proxy,
+          snapshotFile,
+          providers: [],
+          pluginProviders: [id],
+        },
+      }),
+    ).toThrow(/reserved IDs codex and claude/);
+  },
+);
+
+bunTest.skipIf(process.platform === "linux")(
+  "gateway startup and collection reject snapshot mode on non-Linux hosts",
+  async () => {
+    const usageGuard = decodeGuard({
+      enabled: true,
+      sender: "example-admiral",
+      stateFile,
+      snapshotFile,
+      snapshotOwnerUid: owner,
+    });
+
+    const message =
+      "Quota snapshot mode requires Linux with /proc/self/fd available";
+
+    expect(() =>
+      quotaWorkers({ usageGuard }, pino({ enabled: false }), () => {}),
+    ).toThrow(message);
+    await expect(
+      readQuotaSnapshotFile(snapshotFile, owner, signal),
+    ).rejects.toThrow(message);
+    await expect(
+      collectUsageSnapshot(
+        {
+          enabled: true,
+          proxy,
+          snapshotFile,
+          providers: ["claude"],
+        },
+        signal,
+      ),
+    ).rejects.toThrow(message);
+  },
+);
 
 test("snapshot rejects wrong ownership, writable files and directories, and links", async () => {
   const directory = await fixtureDirectory();
@@ -190,15 +251,9 @@ test("snapshot rejects wrong ownership, writable files and directories, and link
     await writeFile(nestedPath, '{"accounts":[]}');
     await chmod(directory, 0o1777);
 
-    if (process.platform === "linux") {
-      expect(await readQuotaSnapshotFile(nestedPath, owner, signal)).toEqual({
-        accounts: [],
-      });
-    } else {
-      await expect(
-        readQuotaSnapshotFile(nestedPath, owner, signal),
-      ).rejects.toThrow("Untrusted quota snapshot directory");
-    }
+    expect(await readQuotaSnapshotFile(nestedPath, owner, signal)).toEqual({
+      accounts: [],
+    });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -213,7 +268,9 @@ test("snapshot reads are bounded and strictly validate observation fields", asyn
     "",
     "{",
     JSON.stringify({ accounts: [], raw: "fixture-only" }),
-    JSON.stringify({ accounts: [{ ...account, account: "fixture-account" }] }),
+    JSON.stringify({
+      accounts: [{ ...account, account: "fixture-account" }],
+    }),
     JSON.stringify({ accounts: [balance("claude", 101, Date.now())] }),
     JSON.stringify({ accounts: Array.from({ length: 11 }, () => account) }),
     JSON.stringify({
@@ -361,7 +418,7 @@ test("usage collect publishes sanitized balances atomically and replaces unavail
     await symlink(key, link);
     await expect(
       collectUsageSnapshot({ ...config, snapshotFile: link }, signal),
-    ).rejects.toThrow("Could not publish usage snapshot");
+    ).rejects.toThrow("Quota snapshot requires a separate file");
     expect(await readFile(key, "utf8")).toBe(marker);
     expect((await readdir(directory)).toSorted()).toEqual([
       "balances.json",
@@ -488,36 +545,53 @@ test("usage collect rejects the configuration path and symlink aliases as its de
   }
 });
 
-test.skipIf(process.platform !== "linux")(
-  "collection keeps the verified parent if its path moves during polling",
-  async () => {
+test.each(["configuration", "management key"])(
+  "usage collect rejects another path to the %s inode",
+  async (source) => {
     const directory = await fixtureDirectory();
-    const parent = join(directory, "original");
-    const moved = join(directory, "moved");
+    const configPath = join(directory, "collector.json");
     const key = join(directory, "management.key");
+    const path = join(directory, "balances.json");
+    const protectedFile = source === "configuration" ? configPath : key;
+
+    const config = {
+      usageCollector: {
+        enabled: true,
+        proxy: { ...proxy, managementKeyFile: key },
+        snapshotFile: path,
+        providers: ["claude"],
+      },
+    };
 
     const fetch = mockProxy(async () => {
-      await rename(parent, moved);
-      await mkdir(parent);
+      await rename(protectedFile, path);
 
       return Response.json({ files: [] });
     });
 
     try {
-      await mkdir(parent);
+      await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
       await writeFile(key, "fixture-key", { mode: 0o600 });
-      await collectUsageSnapshot(
-        {
-          enabled: true,
-          snapshotFile: join(parent, "balances.json"),
-          providers: ["claude"],
-          proxy: { ...proxy, managementKeyFile: key },
-        },
-        signal,
-      );
+      const before = await readFile(protectedFile, "utf8");
 
-      expect(await readdir(parent)).toEqual([]);
-      expect(await readdir(moved)).toEqual(["balances.json"]);
+      // Realpath keeps the names distinct. The inode check must reject the
+      // Alias before the generic destination link-count check.
+      await link(protectedFile, path);
+      expect(await realpath(path)).not.toBe(await realpath(protectedFile));
+      await expect(
+        runCli(["usage", "collect", "--config", configPath]),
+      ).rejects.toThrow("Quota snapshot requires a separate file");
+      expect(await readFile(protectedFile, "utf8")).toBe(before);
+      expect(await readFile(path, "utf8")).toBe(before);
+      expect(fetch).not.toHaveBeenCalled();
+
+      await rm(path);
+      await expect(
+        runCli(["usage", "collect", "--config", configPath]),
+      ).rejects.toThrow("Quota snapshot requires a separate file");
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect((await stat(path)).nlink).toBe(1);
+      expect(await readFile(path, "utf8")).toBe(before);
     } finally {
       fetch.mockRestore();
       await rm(directory, { recursive: true, force: true });
@@ -525,68 +599,206 @@ test.skipIf(process.platform !== "linux")(
   },
 );
 
-test("a missing snapshot retains Claude's pause while native Codex can set its own pause", async () => {
+test("collector and direct quota reads treat 21 plugin accounts as unavailable without polling", async () => {
   const directory = await fixtureDirectory();
   const path = join(directory, "balances.json");
-  const stateFile = join(directory, "policy.json");
-  const nativeCodexFile = join(directory, "codex.json");
-  let now = Date.parse("2026-01-01T12:00:00Z");
+  const key = join(directory, "management.key");
+  const provider = "example-provider";
+  const proxyConfig = { ...proxy, managementKeyFile: key };
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  const requests: string[] = [];
 
-  const config = decodeGuard({
-    enabled: true,
-    sender: "example-admiral",
-    snapshotFile: path,
-    snapshotOwnerUid: owner,
-    stateFile,
-    nativeCodexFile,
+  const fetch = mockProxy((request) => {
+    const route = new URL(request.url).pathname;
+    requests.push(route);
+
+    switch (route) {
+      case "/v8/management/credentials":
+        return Response.json({
+          files: Array.from({ length: 21 }, (_, index) => ({
+            provider,
+            auth_index: `index-${index}`,
+          })),
+        });
+      case "/v0/management/quota/providers":
+        return Response.json({
+          providers: [{ provider, display_name: "Example Provider" }],
+        });
+      default:
+        return Response.json({
+          groups: [{ buckets: [{ remainingFraction: 1 }] }],
+        });
+    }
   });
 
-  const guard = new UsageGuard(
-    { ...config, stateFile },
-    { read: (signal) => readQuotaSnapshotFile(path, owner, signal) },
-    [],
-    async () => async () => {},
-    { warn: () => {} },
-    () => now,
-  );
-
   try {
-    await writeFile(
-      path,
-      JSON.stringify({ accounts: [balance("claude", 5, now)] }),
-    );
-    await guard.tick(signal);
-    const before = await readUsageGuard(stateFile);
-    expect(before).toMatchObject({ claude: { mode: "pause" } });
-    expect(before["codex"]).toBeUndefined();
+    await writeFile(key, "fixture-key", { mode: 0o600 });
 
-    now += 1000;
-    await rm(path);
-    await writeFile(
-      nativeCodexFile,
-      JSON.stringify({
-        remainingPercent: 7,
-        observedAt: now / 1000,
-        resetAt: null,
-      }),
-      { mode: 0o600 },
+    const reader = new QuotaReader(
+      proxyConfig,
+      Date.now,
+      [],
+      undefined,
+      console,
     );
 
-    const cancelled = new Error("Collection cancelled");
-    await expect(guard.tick(AbortSignal.abort(cancelled))).rejects.toBe(
-      cancelled,
+    const direct = await reader.read(signal);
+    await collectUsageSnapshot(
+      {
+        enabled: true,
+        snapshotFile: path,
+        providers: [],
+        pluginProviders: [provider],
+        proxy: proxyConfig,
+      },
+      signal,
     );
-    expect(await readUsageGuard(stateFile)).toEqual(before);
+    const published = await readQuotaSnapshotFile(path, owner, signal);
 
-    await guard.tick(signal);
-    expect(await readUsageGuard(stateFile)).toMatchObject({
-      claude: before["claude"],
-      codex: { mode: "pause", remainingPercent: 7, observedAt: now },
-    });
+    for (const snapshot of [direct, published]) {
+      expect(snapshot.pluginAccounts).toMatchObject([
+        { provider, status: "unavailable", windows: [] },
+      ]);
+      expect(
+        await quotaReading(snapshot, provider, undefined, Date.now()),
+      ).toEqual({
+        status: "unavailable",
+      });
+    }
+
+    expect(requests).toEqual([
+      "/v8/management/credentials",
+      "/v0/management/quota/providers",
+      "/v8/management/credentials",
+      "/v0/management/quota/providers",
+    ]);
+    expect(warn.mock.calls).toEqual(
+      Array.from({ length: 2 }, () => [
+        { provider, count: 21, limit: 20 },
+        "Plugin quota account limit exceeded; provider balances unavailable",
+      ]),
+    );
   } finally {
+    fetch.mockRestore();
+    warn.mockRestore();
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("collection keeps the verified parent if its path moves during polling", async () => {
+  const directory = await fixtureDirectory();
+  const parent = join(directory, "original");
+  const moved = join(directory, "moved");
+  const key = join(directory, "management.key");
+
+  const fetch = mockProxy(async () => {
+    await rename(parent, moved);
+    await mkdir(parent);
+
+    return Response.json({ files: [] });
+  });
+
+  try {
+    await mkdir(parent);
+    await writeFile(key, "fixture-key", { mode: 0o600 });
+    await collectUsageSnapshot(
+      {
+        enabled: true,
+        snapshotFile: join(parent, "balances.json"),
+        providers: ["claude"],
+        proxy: { ...proxy, managementKeyFile: key },
+      },
+      signal,
+    );
+
+    expect(await readdir(parent)).toEqual([]);
+    expect(await readdir(moved)).toEqual(["balances.json"]);
+  } finally {
+    fetch.mockRestore();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each(["missing", "symlink", "read error"])(
+  "a %s snapshot retains Claude's pause while native Codex can set its own pause",
+  async (kind) => {
+    const directory = await fixtureDirectory();
+    const path = join(directory, "balances.json");
+    const stateFile = join(directory, "policy.json");
+    const nativeCodexFile = join(directory, "codex.json");
+    let now = Date.parse("2026-01-01T12:00:00Z");
+    let readError = false;
+
+    const config = decodeGuard({
+      enabled: true,
+      sender: "example-admiral",
+      snapshotFile: path,
+      snapshotOwnerUid: owner,
+      stateFile,
+      nativeCodexFile,
+    });
+
+    const guard = new UsageGuard(
+      { ...config, stateFile },
+      {
+        read: async (signal) => {
+          if (readError) {
+            throw new Error("Snapshot read failed");
+          }
+
+          return readQuotaSnapshotFile(path, owner, signal);
+        },
+      },
+      [],
+      async () => async () => {},
+      { warn: () => {} },
+      () => now,
+    );
+
+    try {
+      await writeFile(
+        path,
+        JSON.stringify({ accounts: [balance("claude", 5, now)] }),
+      );
+      await guard.tick(signal);
+      const before = await readUsageGuard(stateFile);
+      expect(before).toMatchObject({ claude: { mode: "pause" } });
+      expect(before["codex"]).toBeUndefined();
+
+      now += 1000;
+      await rm(path);
+      readError = kind === "read error";
+
+      if (kind === "symlink") {
+        await symlink(stateFile, path);
+      }
+
+      await writeFile(
+        nativeCodexFile,
+        JSON.stringify({
+          remainingPercent: 7,
+          observedAt: now / 1000,
+          resetAt: null,
+        }),
+        { mode: 0o600 },
+      );
+
+      const cancelled = new Error("Collection cancelled");
+      await expect(guard.tick(AbortSignal.abort(cancelled))).rejects.toBe(
+        cancelled,
+      );
+      expect(await readUsageGuard(stateFile)).toEqual(before);
+
+      await guard.tick(signal);
+      expect(await readUsageGuard(stateFile)).toMatchObject({
+        claude: before["claude"],
+        codex: { mode: "pause", remainingPercent: 7, observedAt: now },
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 test("snapshot guard keeps per-provider policies across restart until fresh, verified balances arrive", async () => {
   const directory = await fixtureDirectory();
@@ -654,7 +866,12 @@ test("snapshot guard keeps per-provider policies across restart until fresh, ver
     await publish(balance("claude", 15, now), balance("codex", 70, now));
     const link = join(directory, "policy-alias");
     await symlink(path, link);
-    await expect(create(link).tick(signal)).rejects.toThrow("separate file");
+    await expect(create(link).tick(signal)).rejects.toThrow(
+      "separate regular state file",
+    );
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
+      accounts: [balance("claude", 15, now), balance("codex", 70, now)],
+    });
     await create().tick(signal);
     await create().tick(signal);
     expect(await readUsageGuard(policy)).toMatchObject({

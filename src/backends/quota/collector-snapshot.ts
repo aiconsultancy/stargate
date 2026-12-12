@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { accessSync, constants, statfsSync } from "node:fs";
 import {
   type FileHandle,
   lstat,
   open,
   realpath,
   rename,
+  stat,
   unlink,
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
@@ -33,9 +34,13 @@ const usageCollectorSchema = settingsStruct({
     Schema.UniqueArray(quotaProviderSchema).check(Schema.isMaxLength(2)),
   ),
   pluginProviders: Schema.optional(
-    Schema.UniqueArray(pluginQuotaProviderSchema).check(
-      Schema.isMaxLength(maxPluginAccounts),
-    ),
+    Schema.UniqueArray(
+      pluginQuotaProviderSchema.check(
+        settingsRefine((id) => id !== "codex" && id !== "claude", {
+          message: "Use providers for the reserved IDs codex and claude",
+        }),
+      ),
+    ).check(Schema.isMaxLength(maxPluginAccounts)),
   ),
 }).check(
   settingsRefine(
@@ -65,7 +70,29 @@ const decodeSnapshot = Schema.decodeUnknownSync(
   { onExcessProperty: "error" },
 );
 
-export class QuotaSnapshotReadError extends Error {}
+class QuotaSnapshotReadError extends Error {}
+
+class QuotaSnapshotPathError extends Error {}
+
+export function requireQuotaSnapshotSupport() {
+  if (process.platform === "linux") {
+    try {
+      accessSync("/proc/self/fd", constants.X_OK);
+
+      const procSuperMagic = 0x9f_a0;
+
+      if (statfsSync("/proc/self/fd").type === procSuperMagic) {
+        return;
+      }
+    } catch {
+      // Snapshot operations require descriptor-relative paths through procfs.
+    }
+  }
+
+  throw new QuotaSnapshotReadError(
+    "Quota snapshot mode requires Linux with /proc/self/fd available",
+  );
+}
 
 async function withSnapshotPath<T>(
   path: string,
@@ -83,26 +110,19 @@ async function withSnapshotPath<T>(
     ancestors.push(dirname(dir));
   }
 
-  let parent: FileHandle | undefined;
+  const root = ancestors.pop() ?? "/";
+
+  const flags =
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY;
+
+  let parent: FileHandle = await open(root, flags);
 
   try {
-    for (const dir of ancestors.toReversed()) {
-      if (process.platform === "linux") {
-        // Resolve each component from its open, verified parent.
-        // Keep the output directory open throughout the read or publication.
-        const previous = parent;
-
-        parent = await open(
-          previous ? `/proc/self/fd/${previous.fd}/${basename(dir)}` : dir,
-          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY,
-        );
-        await previous?.close();
-      }
-
-      const info = parent ? await parent.stat() : await lstat(dir);
+    const verify = async (dir: string) => {
+      const info = await parent.stat();
 
       const pinnedStickyAncestor =
-        parent !== undefined && dir !== directory && (info.mode & 0o1000) !== 0;
+        dir !== directory && (info.mode & 0o1000) !== 0;
 
       if (
         !info.isDirectory() ||
@@ -111,13 +131,26 @@ async function withSnapshotPath<T>(
       ) {
         throw new QuotaSnapshotReadError("Untrusted quota snapshot directory");
       }
+    };
+
+    await verify(root);
+
+    for (const dir of ancestors.toReversed()) {
+      const previous = parent;
+
+      // Resolve each component from its open, verified parent.
+      parent = await open(
+        `/proc/self/fd/${previous.fd}/${basename(dir)}`,
+        flags,
+      );
+      await previous.close();
+      await verify(dir);
     }
 
-    return await use(
-      parent ? `/proc/self/fd/${parent.fd}/${basename(path)}` : path,
-    );
+    // Keep the output directory open throughout the read or publication.
+    return await use(`/proc/self/fd/${parent.fd}/${basename(path)}`);
   } finally {
-    await parent?.close();
+    await parent.close();
   }
 }
 
@@ -135,10 +168,7 @@ function isFilesystemError(error: unknown) {
   );
 }
 
-export async function assertSeparateSnapshotPath(
-  snapshot: string,
-  other: string,
-) {
+async function assertSeparateSnapshotPath(snapshot: string, other: string) {
   const resolvedOther = await realpath(other).catch(missingFile);
 
   if (
@@ -152,7 +182,7 @@ export async function assertSeparateSnapshotPath(
           }
         })))
   ) {
-    throw new Error("Quota snapshot requires a separate file");
+    throw new QuotaSnapshotPathError("Quota snapshot requires a separate file");
   }
 }
 
@@ -235,6 +265,7 @@ export async function readQuotaSnapshotFile(
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
+  requireQuotaSnapshotSupport();
 
   try {
     const snapshot = await withSnapshotPath(path, owner, (verifiedPath) =>
@@ -259,6 +290,7 @@ async function publishSnapshot(
   path: string,
   contents: string,
   signal: AbortSignal,
+  checkDestination: () => Promise<void>,
 ) {
   signal.throwIfAborted();
 
@@ -274,6 +306,7 @@ async function publishSnapshot(
       await file.close();
     }
 
+    await checkDestination();
     signal.throwIfAborted();
     await rename(temporary, path);
   } finally {
@@ -284,6 +317,7 @@ async function publishSnapshot(
 export async function collectUsageSnapshot(
   config: typeof usageCollectorSchema.Type | undefined,
   signal: AbortSignal,
+  configPath?: string,
 ) {
   if (
     !config?.enabled ||
@@ -296,6 +330,9 @@ export async function collectUsageSnapshot(
     );
   }
 
+  signal.throwIfAborted();
+  requireQuotaSnapshotSupport();
+
   try {
     const { snapshotFile, proxy, providers, pluginProviders } = config;
     const owner = process.getuid?.();
@@ -304,24 +341,62 @@ export async function collectUsageSnapshot(
       throw new Error("Usage collector requires a Unix user");
     }
 
-    signal.throwIfAborted();
-    await assertSeparateSnapshotPath(snapshotFile, proxy.managementKeyFile);
+    const protectedFiles = [proxy.managementKeyFile];
+
+    if (configPath) {
+      protectedFiles.push(configPath);
+    }
+
+    for (const file of protectedFiles) {
+      await assertSeparateSnapshotPath(snapshotFile, file);
+    }
+
+    const protectedStats = () =>
+      Promise.all(
+        protectedFiles.map((file) =>
+          stat(file, { bigint: true }).catch(missingFile),
+        ),
+      );
+
+    const original = await protectedStats();
 
     await withSnapshotPath(snapshotFile, owner, async (path) => {
-      const previous = await lstat(path).catch(missingFile);
+      const checkDestination = async () => {
+        const protectedEntries = [...original, ...(await protectedStats())];
+        const previous = await lstat(path, { bigint: true }).catch(missingFile);
 
-      if (
-        previous &&
-        (!previous.isFile() || previous.uid !== owner || previous.nlink > 1)
-      ) {
-        throw new Error("Untrusted quota snapshot destination");
-      }
+        if (!previous) {
+          return;
+        }
+
+        if (
+          protectedEntries.some(
+            (info) =>
+              info && info.dev === previous.dev && info.ino === previous.ino,
+          )
+        ) {
+          throw new QuotaSnapshotPathError(
+            "Quota snapshot requires a separate file",
+          );
+        }
+
+        if (
+          !previous.isFile() ||
+          previous.uid !== BigInt(owner) ||
+          previous.nlink > 1n
+        ) {
+          throw new Error("Untrusted quota snapshot destination");
+        }
+      };
+
+      await checkDestination();
 
       const reader = new QuotaReader(
         proxy,
         Date.now,
         providers,
         pluginProviders ?? [],
+        console,
       );
 
       const balances = projectBalances(await reader.read(signal));
@@ -331,10 +406,15 @@ export async function collectUsageSnapshot(
         throw new Error("Quota snapshot exceeds its size limit");
       }
 
-      await publishSnapshot(path, contents, signal);
+      await publishSnapshot(path, contents, signal, checkDestination);
     });
-  } catch {
+  } catch (error) {
     signal.throwIfAborted();
+
+    if (error instanceof QuotaSnapshotPathError) {
+      throw error;
+    }
+
     throw new Error(
       "Could not publish usage snapshot. Check collector paths and permissions.",
     );
