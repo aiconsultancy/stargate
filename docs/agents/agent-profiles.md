@@ -174,6 +174,28 @@ locks Git metadata and updates only the origin refs. Reads return the verified
 commit. Pass that commit with `nextLine` as `startLine` to continue on the same
 version.
 
+To let officers check out the repositories their fleet works on, load
+`scripts/officer-repos.ts mcp --socket PATH` as an MCP server named `stargate`,
+which gives the officer the tool `stargate_repos`, and allow a client timeout of
+300 seconds. Give each officer its own socket and start the same script as
+`serve -- ACTION_COMMAND` with the accepted socket on standard input, under the
+same Bun options. Nothing changes until an installer does this.
+
+The tool's operations are `available` (the fleet's repositories), `status` (the
+officer's checkouts), and `checkout` and `remove`, which take one `owner/name`
+repository. The script lowercases the name and refuses anything else. The broker
+takes the peer UID from `SO_PEERCRED` and appends the operation, the repository
+(`-` for none) and that UID to the operator-owned action command. The action
+must map the UID to its officer and refuse any other caller. It has 280 seconds,
+and prints one JSON object: `{"ok": true, "repositories": [...], "reload": ...,
+"callerUid": ...}`, or `{"ok": false, "error": "...", "callerUid": ...}` with a
+one-line message for the officer. Each repository entry has `repository`,
+`checkedOut`, `static` (installed by the operator, so not removable) and
+`pending` (`"checkout"`, `"remove"` or `null`). The broker relays the answer
+only when `callerUid` is the caller's UID. When `reload` is true, the tool tells
+the officer to stand its crew down and end its turn, and the action reloads that
+officer's engine once its work has stopped.
+
 To provide repository-scoped GitHub operations, use an operator-owned wrapper
 that fixes the Bun entrypoint and the absolute adapter path. Provide
 `scripts/github-officer.ts` for CLI use or `scripts/github-officer-mcp.ts` for an
