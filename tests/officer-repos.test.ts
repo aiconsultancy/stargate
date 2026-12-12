@@ -1,9 +1,14 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createConnection, createServer, type Server } from "node:net";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readRequest, replyText } from "../scripts/officer-repos";
+import {
+  askSocket,
+  closeServer,
+  socketActivation,
+} from "./socket-activation-fixture";
 
 const repositories = [
   {
@@ -32,19 +37,7 @@ const repositories = [
   },
 ] as const;
 
-async function closeServer(server: Server) {
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => {
-      if (error) {
-        reject(new Error("Could not close fixture.", { cause: error }));
-      } else {
-        resolve();
-      }
-    });
-  });
-}
-
-/** Run the MCP server with these JSON-RPC lines and return its replies. */
+/** Run the MCP server with these JSON-RPC lines and return its replies, in the order it sent them. */
 async function mcp(socket: string, messages: unknown[]) {
   const child = Bun.spawn(
     [
@@ -181,15 +174,20 @@ test("the MCP server relays valid calls to its socket and refuses the rest local
   const socket = join(root, "repos.sock");
   const requests: unknown[] = [];
 
-  const answers = [
-    `${JSON.stringify({ ok: true, repositories: [], reload: true })}\n`,
-    `${JSON.stringify({ ok: true, repositories, reload: false, extra: 1 })}\n`,
-  ];
+  // A valid answer for the checkout, and one with an unexpected key for the list.
+  const answers: Record<string, unknown> = {
+    checkout: { ok: true, repositories: [], reload: true },
+    available: { ok: true, repositories, reload: false, extra: 1 },
+  };
 
   const server = createServer((client) => {
     client.once("data", (input) => {
-      requests.push(JSON.parse(input.toString("utf8")));
-      client.end(answers.shift() ?? "");
+      const request = JSON.parse(input.toString("utf8")) as {
+        operation: string;
+      };
+
+      requests.push(request);
+      client.end(`${JSON.stringify(answers[request.operation])}\n`);
     });
   });
 
@@ -198,26 +196,33 @@ test("the MCP server relays valid calls to its socket and refuses the rest local
   });
 
   try {
-    const [initialised, listed, checkedOut, refused, malformed, unknown] =
-      await mcp(socket, [
-        {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "initialize",
-          params: { protocolVersion: "2025-06-18" },
-        },
-        { jsonrpc: "2.0", id: 2, method: "tools/list" },
-        call(3, { operation: "checkout", repository: "Example/Widgets" }),
-        call(4, { operation: "checkout", repository: "example/.." }),
-        call(5, { operation: "available" }),
-        {
-          jsonrpc: "2.0",
-          id: 6,
-          method: "tools/call",
-          params: { name: "clone" },
-        },
-      ]);
+    const replies = await mcp(socket, [
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18" },
+      },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      call(3, { operation: "checkout", repository: "Example/Widgets" }),
+      call(4, { operation: "checkout", repository: "example/.." }),
+      call(5, { operation: "available" }),
+      {
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: { name: "clone" },
+      },
+    ]);
 
+    // Calls run side by side, so replies can arrive in any order.
+    const [initialised, listed, checkedOut, refused, malformed, unknown] = [
+      1, 2, 3, 4, 5, 6,
+    ].map((id) =>
+      replies.find((reply) => (reply as { id?: unknown }).id === id),
+    );
+
+    expect(replies).toHaveLength(6);
     expect(initialised).toMatchObject({
       id: 1,
       result: {
@@ -249,15 +254,78 @@ test("the MCP server relays valid calls to its socket and refuses the rest local
       },
     });
     expect(unknown).toMatchObject({ id: 6, error: { code: -32_601 } });
-    expect(requests).toEqual([
-      { operation: "checkout", repository: "example/widgets" },
-      { operation: "available" },
-    ]);
+    expect(requests).toHaveLength(2);
+    expect(requests).toEqual(
+      expect.arrayContaining([
+        { operation: "checkout", repository: "example/widgets" },
+        { operation: "available" },
+      ]),
+    );
   } finally {
     await closeServer(server);
     rmSync(root, { force: true, recursive: true });
   }
 });
+
+test("a slow call holds up neither a ping nor another call", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "officer-repos-")));
+  const socket = join(root, "repos.sock");
+
+  const server = createServer((client) => {
+    client.once("data", (input) => {
+      const request: unknown = JSON.parse(input.toString("utf8"));
+      const reply = { ok: true, repositories: [], reload: true };
+
+      if (
+        typeof request === "object" &&
+        request !== null &&
+        "operation" in request &&
+        request.operation === "checkout"
+      ) {
+        setTimeout(() => client.end(`${JSON.stringify(reply)}\n`), 1500);
+      } else {
+        client.end(`${JSON.stringify({ ...reply, reload: false })}\n`);
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(socket, resolve);
+  });
+
+  try {
+    const replies = await mcp(socket, [
+      call(1, { operation: "checkout", repository: "example/widgets" }),
+      { jsonrpc: "2.0", id: 2, method: "ping" },
+      call(3, { operation: "status" }),
+    ]);
+
+    expect(replies).toMatchObject([{ id: 2 }, { id: 3 }, { id: 1 }]);
+  } finally {
+    await closeServer(server);
+    rmSync(root, { force: true, recursive: true });
+  }
+}, 30_000);
+
+test("a missing repository service is reported to the officer as unavailable", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "officer-repos-")));
+
+  try {
+    const [reply] = await mcp(join(root, "missing.sock"), [
+      call(1, { operation: "status" }),
+    ]);
+
+    expect(reply).toMatchObject({
+      id: 1,
+      result: {
+        isError: true,
+        content: [{ text: expect.stringContaining("repository service") }],
+      },
+    });
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+}, 30_000);
 
 test.skipIf(process.platform !== "linux")(
   "socket activation passes the proven peer UID to the action and relays only its answer for that caller",
@@ -269,67 +337,34 @@ test.skipIf(process.platform !== "linux")(
     const socket = join(root, "repos.sock");
     const action = join(root, "action.ts");
     const uid = process.getuid?.() ?? -1;
-    const workers = new Set<Promise<number>>();
 
-    const server = createServer({ pauseOnConnect: true }, (peer) => {
-      const internal: unknown = Reflect.get(peer, "_handle");
-      const fd = (internal as { fd?: number } | null)?.fd;
+    const activation = await socketActivation(socket, [
+      "scripts/officer-repos.ts",
+      "serve",
+      "--",
+      process.execPath,
+      action,
+    ]);
 
-      if (fd === undefined) {
-        peer.destroy();
-
-        return;
-      }
-
-      const child = Bun.spawn(
-        [
-          process.execPath,
-          "--no-env-file",
-          "--no-install",
-          "scripts/officer-repos.ts",
-          "serve",
-          "--",
-          process.execPath,
-          action,
-        ],
-        { stdin: fd, stdout: "ignore", stderr: "ignore" },
-      );
-
-      workers.add(
-        child.exited.finally(() => {
-          peer.destroy();
-        }),
-      );
-    });
-
-    await new Promise<void>((resolve) => {
-      server.listen(socket, resolve);
-    });
-
-    async function ask(request: unknown, callerUid: number, output?: string) {
-      const reply =
-        output ??
-        JSON.stringify({ ok: true, repositories: [], reload: true, callerUid });
-
+    /** Send `request` to the broker, whose action checks its arguments and prints `output`. */
+    async function ask(request: unknown, output: string, status = 0) {
       writeFileSync(
         action,
         `const [operation, repository, caller] = process.argv.slice(2);
-        if (operation !== "checkout" || repository !== "example/widgets" || caller !== "${uid}") process.exit(99);
-        console.log(${JSON.stringify(reply)});\n`,
+        const expected = { checkout: "example/widgets", available: "-" }[operation];
+        if (repository !== expected || caller !== "${uid}") process.exit(99);
+        console.log(${JSON.stringify(output)});
+        process.exit(${status});\n`,
       );
-      const client = createConnection(socket);
-      const answer: Buffer[] = [];
 
-      client.write(`${JSON.stringify(request)}\n`);
-
-      for await (const chunk of client) {
-        if (Buffer.isBuffer(chunk)) {
-          answer.push(chunk);
-        }
-      }
-
-      return Buffer.concat(answer).toString("utf8");
+      return askSocket(
+        socket,
+        `${typeof request === "string" ? request : JSON.stringify(request)}\n`,
+      );
     }
+
+    const answer = (callerUid: number) =>
+      JSON.stringify({ ok: true, repositories: [], reload: true, callerUid });
 
     const checkout = { operation: "checkout", repository: "Example/Widgets" };
 
@@ -340,23 +375,36 @@ test.skipIf(process.platform !== "linux")(
     };
 
     try {
-      expect(JSON.parse(await ask(checkout, uid))).toEqual({
+      expect(JSON.parse(await ask(checkout, answer(uid)))).toEqual({
         ok: true,
         repositories: [],
         reload: true,
       });
-      expect(await ask(checkout, uid + 1)).toBe("");
-      expect(JSON.parse(await ask({ ...checkout, path: "/srv" }, uid))).toEqual(
-        unavailable,
-      );
-      expect(JSON.parse(await ask(checkout, uid, "not json"))).toEqual(
-        unavailable,
-      );
-      expect(await Promise.all(workers)).toEqual([0, 0, 0, 0]);
+      expect(
+        JSON.parse(await ask({ operation: "available" }, answer(uid))),
+      ).toEqual({ ok: true, repositories: [], reload: true });
+      expect(await ask(checkout, answer(uid + 1))).toBe("");
+
+      for (const [request, output, status] of [
+        [{ ...checkout, path: "/srv" }, answer(uid), 0],
+        [
+          `{"operation":"checkout",${" ".repeat(5000)}"repository":"example/widgets"}`,
+          answer(uid),
+          0,
+        ],
+        [checkout, "not json", 0],
+        [checkout, answer(uid), 3],
+      ] as const) {
+        expect(JSON.parse(await ask(request, output, status))).toEqual(
+          unavailable,
+        );
+      }
+
+      expect(await activation.exited()).toEqual([0, 0, 0, 0, 0, 0, 0]);
     } finally {
-      await closeServer(server);
+      await activation.close();
       rmSync(root, { force: true, recursive: true });
     }
   },
-  15_000,
+  60_000,
 );

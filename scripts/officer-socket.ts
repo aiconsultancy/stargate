@@ -1,6 +1,4 @@
-import { dlopen } from "bun:ffi";
-import { createWriteStream } from "node:fs";
-import { setTimeout } from "node:timers/promises";
+import { createConnection } from "node:net";
 
 /** Newline-terminated lines of a byte stream, stopping at one over `maximum` bytes. */
 export async function* lines(stream: AsyncIterable<unknown>, maximum: number) {
@@ -50,61 +48,55 @@ export async function firstLine(
   }
 }
 
+/** Handle `items` as they arrive, with at most `limit` running at once. */
+export async function runBounded<T>(
+  items: AsyncIterable<T>,
+  limit: number,
+  handle: (item: T) => Promise<void>,
+) {
+  const running = new Set<Promise<void>>();
+
+  for await (const item of items) {
+    const task = handle(item);
+
+    running.add(task);
+    task.then(
+      () => {
+        running.delete(task);
+      },
+      () => {
+        running.delete(task);
+      },
+    );
+
+    if (running.size >= limit) {
+      await Promise.race(running);
+    }
+  }
+
+  await Promise.all(running);
+}
+
 /**
- * The UID of the process connected to the accepted socket on standard input,
- * from Linux `SO_PEERCRED`, or `undefined` when the kernel does not say.
+ * Send one JSON line to an officer's private socket and return the first line
+ * of the answer. A timeout or a connection error rejects.
  */
-export function peerUid() {
-  const libc = dlopen("libc.so.6", {
-    getsockopt: { args: ["i32", "i32", "i32", "ptr", "ptr"], returns: "i32" },
+export async function relayLine(
+  socket: string,
+  payload: unknown,
+  options: { milliseconds: number; maximum: number },
+) {
+  const connection = createConnection(socket);
+
+  connection.setTimeout(options.milliseconds, () => {
+    connection.destroy(new Error("The officer socket timed out."));
   });
 
   try {
-    // SOL_SOCKET (1), SO_PEERCRED (17): pid, uid and gid of the connected peer.
-    const peer = new Uint32Array(3);
-    const length = new Uint32Array([peer.byteLength]);
+    connection.write(`${JSON.stringify(payload)}\n`);
 
-    return libc.symbols.getsockopt(0, 1, 17, peer, length) === 0 &&
-      length[0] === peer.byteLength
-      ? peer[1]
-      : undefined;
+    return await firstLine(connection, options.maximum);
   } finally {
-    libc.close();
+    connection.destroy();
   }
-}
-
-/** The first request line on the accepted socket, read within `milliseconds`. */
-export async function readAcceptedLine(maximum: number, milliseconds: number) {
-  const read = new AbortController();
-  const stdin = process.stdin.iterator({ destroyOnReturn: false });
-
-  try {
-    return await Promise.race([
-      firstLine(stdin, maximum),
-      setTimeout(milliseconds, undefined, { signal: read.signal }),
-    ]);
-  } finally {
-    read.abort();
-  }
-}
-
-/** Write one JSON line back on the accepted socket. */
-export async function writeAcceptedLine(value: unknown, maximum: number) {
-  const bytes = Buffer.from(`${JSON.stringify(value)}\n`);
-
-  if (bytes.length > maximum) {
-    throw new Error("Socket response is too large.");
-  }
-
-  const socket = createWriteStream("/dev/null", { fd: 0, autoClose: false });
-
-  await new Promise<void>((resolve, reject) => {
-    socket.write(bytes, (error) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
-    });
-  });
 }

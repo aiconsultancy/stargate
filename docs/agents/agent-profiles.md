@@ -186,15 +186,30 @@ officer's checkouts), and `checkout` and `remove`, which take one `owner/name`
 repository. The script lowercases the name and refuses anything else. The broker
 takes the peer UID from `SO_PEERCRED` and appends the operation, the repository
 (`-` for none) and that UID to the operator-owned action command. The action
-must map the UID to its officer and refuse any other caller. It has 280 seconds,
-and prints one JSON object: `{"ok": true, "repositories": [...], "reload": ...,
-"callerUid": ...}`, or `{"ok": false, "error": "...", "callerUid": ...}` with a
-one-line message for the officer. Each repository entry has `repository`,
-`checkedOut`, `static` (installed by the operator, so not removable) and
-`pending` (`"checkout"`, `"remove"` or `null`). The broker relays the answer
-only when `callerUid` is the caller's UID. When `reload` is true, the tool tells
-the officer to stand its crew down and end its turn, and the action reloads that
-officer's engine once its work has stopped.
+must map the UID to its officer and refuse any other caller. It prints one JSON
+object: `{"ok": true, "repositories": [...], "reload": ..., "callerUid": ...}`,
+or `{"ok": false, "error": "...", "callerUid": ...}` with a one-line message for
+the officer. Each repository entry has `repository`, `checkedOut`, `static`
+(installed by the operator, so not removable) and `pending` (`"checkout"`,
+`"remove"` or `null`). The broker relays the answer only when `callerUid` is the
+caller's UID. When `reload` is true, the tool tells the officer to stand its
+crew down and end its turn, and the action reloads that officer's engine once
+its work has stopped.
+
+The MCP server runs up to eight calls at once, and each connection starts its
+own broker and action, so the action must:
+
+- refuse a checkout or removal while another runs for the same officer, with a
+  message to try again, rather than wait for it, for example with a
+  non-blocking `flock` on a lock file for each officer;
+- leave a repository either changed or as it was, so that a retry after an
+  interrupted call works;
+- answer within 275 seconds. The broker then sends SIGTERM to the action's
+  process group, and SIGKILL 5 seconds later, so the action must stop what it
+  started when it receives SIGTERM.
+
+Set `MaxConnections=` on each officer's socket to limit how many actions run at
+once.
 
 To provide repository-scoped GitHub operations, use an operator-owned wrapper
 that fixes the Bun entrypoint and the absolute adapter path. Provide

@@ -1,13 +1,6 @@
-import { execFile } from "node:child_process";
-import { createConnection } from "node:net";
 import { parseArgs } from "node:util";
 import { Result, Schema } from "effect";
-import {
-  firstLine,
-  peerUid,
-  readAcceptedLine,
-  writeAcceptedLine,
-} from "./officer-socket";
+import { relayLine } from "./officer-socket";
 import { serveOfficerTools } from "./officer-stdio";
 
 /** A GitHub repository as `owner/name`, never `.` or `..` as its name. */
@@ -76,7 +69,13 @@ const decodeActionReply = Schema.decodeUnknownSync(
 
 const requestBytes = 4096;
 const replyBytes = 65_536;
-const actionMilliseconds = 280_000;
+
+/**
+ * The broker answers within 285 seconds: 5 to read the request, 275 for the
+ * action and 5 more for it to stop after SIGTERM. The relay waits 290 seconds
+ * and the officer's client 300.
+ */
+const actionMilliseconds = 275_000;
 const relayMilliseconds = 290_000;
 
 const unavailable =
@@ -176,24 +175,16 @@ export function replyText(request: Request, reply: Reply) {
 }
 
 async function relay(socket: string, request: Request): Promise<Reply> {
-  const connection = createConnection(socket);
+  const decoded = decodeReply(
+    await relayLine(socket, request, {
+      milliseconds: relayMilliseconds,
+      maximum: replyBytes,
+    }).catch(() => null),
+  );
 
-  connection.setTimeout(relayMilliseconds, () => {
-    connection.destroy(new Error("Repository service timed out."));
-  });
-
-  try {
-    connection.write(`${JSON.stringify(request)}\n`);
-    const decoded = decodeReply(await firstLine(connection, replyBytes));
-
-    return Result.isSuccess(decoded)
-      ? decoded.success
-      : { ok: false, error: unavailable };
-  } catch {
-    return { ok: false, error: unavailable };
-  } finally {
-    connection.destroy();
-  }
+  return Result.isSuccess(decoded)
+    ? decoded.success
+    : { ok: false, error: unavailable };
 }
 
 async function callTool(socket: string, args: unknown) {
@@ -211,80 +202,43 @@ async function callTool(socket: string, args: unknown) {
   return { isError: !reply.ok, text: replyText(request, reply) };
 }
 
-function runAction(command: string[], request: Request, uid: number) {
-  const [executable, ...args] = command;
-
-  if (!executable) {
-    throw new Error("Repository action command is missing.");
-  }
-
-  const repository = "repository" in request ? request.repository : "-";
-
-  return new Promise<string>((resolve, reject) => {
-    execFile(
-      executable,
-      [...args, request.operation, repository, String(uid)],
-      {
-        timeout: actionMilliseconds,
-        maxBuffer: replyBytes,
-        encoding: "utf8",
-        env: { PATH: "/usr/bin:/bin", LANG: "C.UTF-8" },
-      },
-      (error, stdout) => {
-        if (error) {
-          reject(new Error("Repository action is unavailable."));
-        } else {
-          resolve(stdout);
-        }
-      },
-    );
-  });
-}
-
 /**
- * Answer one officer on a systemd socket accepted on standard input: prove the
- * caller's UID, pass the operation, repository and UID to the operator's
- * action, and relay its answer only when it names the same caller.
+ * Answer one officer on a systemd socket accepted on standard input: pass the
+ * operation, repository and proven UID to the operator's action, and relay its
+ * answer only when it names the same caller.
  */
 async function serveSocket(command: string[]) {
-  if (process.platform !== "linux") {
-    throw new Error("Systemd repository sockets need Linux.");
-  }
+  const { runOperatorCommand, serveAcceptedRequest } =
+    await import("./officer-socket-host");
 
-  try {
-    const uid = peerUid();
+  await serveAcceptedRequest({
+    requestBytes,
+    replyBytes,
+    failure: { ok: false, error: unavailable },
+    async handle(uid, line) {
+      const json = decodeJson(line);
 
-    if (uid === undefined) {
-      return;
-    }
+      const request = Result.isSuccess(json)
+        ? readRequest(json.success)
+        : undefined;
 
-    const line = decodeJson(await readAcceptedLine(requestBytes, 5000));
+      if (!request) {
+        throw new Error("The repository request is invalid.");
+      }
 
-    const request = Result.isSuccess(line)
-      ? readRequest(line.success)
-      : undefined;
+      const repository = "repository" in request ? request.repository : "-";
 
-    if (!request) {
-      throw new Error("The repository request is invalid.");
-    }
+      const { callerUid, ...reply } = decodeActionReply(
+        await runOperatorCommand(
+          command,
+          [request.operation, repository, String(uid)],
+          { milliseconds: actionMilliseconds, maximum: replyBytes },
+        ),
+      );
 
-    const { callerUid, ...reply } = decodeActionReply(
-      await runAction(command, request, uid),
-    );
-
-    if (callerUid !== uid) {
-      return;
-    }
-
-    await writeAcceptedLine(reply, replyBytes);
-  } catch {
-    await writeAcceptedLine(
-      { ok: false, error: unavailable },
-      replyBytes,
-    ).catch(() => {});
-  } finally {
-    process.stdin.destroy();
-  }
+      return callerUid === uid ? reply : undefined;
+    },
+  });
 }
 
 async function main() {

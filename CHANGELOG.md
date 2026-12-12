@@ -23,6 +23,14 @@
 
 ### Changes
 
+- The optional `stargate_repos` officer MCP server lists the repositories a
+  fleet works on and checks one out or removes it through an operator-owned
+  action on a per-officer socket. It is off until an installer registers it.
+  See [agent profiles](docs/agents/agent-profiles.md#repository-tools).
+- The `stargate_serve` officer MCP server answers up to eight calls at once,
+  instead of one at a time, as the repository refresh server already does.
+- The repository refresh broker stops a timed-out policy command and anything
+  it started: SIGTERM to its process group, then SIGKILL 5 seconds later.
 - Each Teams message queued as a job logs one info line with the job, the
   attachments Teams sent by kind, and the images, documents and library files
   Stargate kept, without file names, links or text. When the gateway fails to
