@@ -365,3 +365,21 @@ opening of this page. When IRC cannot confirm that the recipient captain is
 online under its configured account, the tool says so instead of returning an
 opaque failure. When this gateway's own IRC connection is down, it says that
 instead, since nothing is then known about the recipient.
+
+## IRC check-ins
+
+On a pinned captain with Fleet Control and fleet channels, set
+`checkInRear` to the pinned rear admiral's IRC account on the same gateway.
+Both officers must share the command channel. Set the fleet plugin option
+`ircTimers: true` and grant `stargate_timer` and `fleet_timer` on resource
+`irc`. This mode defaults off and uses the timer tool in place of Teams timers.
+
+From an IRC turn call `stargate_timer` with `{"op":"set","minutes":5}`.
+Keep one timer for the earliest pending check-in across the ship. Inspect it
+with `{"op":"status"}`. Omit notes. At expiry a fixed reminder wakes the
+captain in command. Report only public progress there. Set a new deadline
+or call `{"op":"cancel"}` when done. Only those two operations acknowledge
+the reminder. After ten minutes without acknowledgement the rear admiral
+receives one escalation, even if the captain is busy. Neither turn grants
+human authority. A local crew completion wake cannot use fleet tools, so
+reconcile completed work on the next IRC turn.

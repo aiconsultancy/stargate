@@ -7,6 +7,7 @@ import {
 import {
   assignmentEscalationCycle,
   fleetSourceReference,
+  isCheckIn,
   isMorningSummaryID,
 } from "../../coordination/fleet/fleet-source";
 import type { GatewayTransport } from "../../gateway/ports";
@@ -31,6 +32,7 @@ function ircSource(
   job: Incoming,
 ): PromptSourceContext["source"] {
   if (
+    isCheckIn(job.eventId) ||
     isMorningSummaryID(job.eventId) ||
     assignmentEscalationCycle(job.eventId)
   ) {
@@ -95,6 +97,13 @@ function shipTransport(
     const stored = job?.eventId
       ? store.jobByEvent(member.key, job.eventId)
       : null;
+
+    if (job?.eventId && isCheckIn(job.eventId)) {
+      return (
+        store.ircTimers.allowed(member.key, job.eventId, channel, user) &&
+        !ircDenied(config.access, user, channel, client.fold)
+      );
+    }
 
     const cycle = assignmentEscalationCycle(job?.eventId);
 
@@ -299,25 +308,27 @@ function shipTransport(
         client.inChannel(channel)),
     source: (job) => ircSource(config, member, job),
     note: (job) =>
-      assignmentEscalationCycle(job.eventId)
-        ? "Assignment escalation from the dispatcher. This request carries no human approval."
-        : isMorningSummaryID(job.eventId)
-          ? "Scheduled fleet summary. This request carries no human approval."
-          : ircNote(
-              job,
-              config.access.allCallWords,
-              job.textMention &&
-                config.access.allCallWords.includes(job.textMention) &&
-                job.received !== undefined &&
-                job.received !== null
-                ? said(job.channel, job.received, [
-                    job.thread,
-                    ...store.irc
-                      .ircBurstMessages(job.id)
-                      .map(({ thread }) => thread),
-                  ])
-                : [],
-            ),
+      isCheckIn(job.eventId)
+        ? "Scheduled check-in. No human approval. Keep private details out of the command channel."
+        : assignmentEscalationCycle(job.eventId)
+          ? "Assignment escalation from the dispatcher. This request carries no human approval."
+          : isMorningSummaryID(job.eventId)
+            ? "Scheduled fleet summary. This request carries no human approval."
+            : ircNote(
+                job,
+                config.access.allCallWords,
+                job.textMention &&
+                  config.access.allCallWords.includes(job.textMention) &&
+                  job.received !== undefined &&
+                  job.received !== null
+                  ? said(job.channel, job.received, [
+                      job.thread,
+                      ...store.irc
+                        .ircBurstMessages(job.id)
+                        .map(({ thread }) => thread),
+                    ])
+                  : [],
+              ),
   };
 }
 

@@ -594,6 +594,7 @@ export const requestSchema = settingsDiscriminatedUnion("operation", [
   }),
   settingsStruct({
     operation: Schema.Literal("timer"),
+    irc: Schema.optional(Schema.Boolean),
     caller: callerSchema,
     input: timerInputSchema,
   }),

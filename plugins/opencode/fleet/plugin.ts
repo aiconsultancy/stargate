@@ -40,6 +40,7 @@ const optionsSchema = settingsStruct({
   ),
   reviews: Schema.Boolean.pipe(settingsDefault(false)),
   peerMessages: Schema.Boolean.pipe(settingsDefault(false)),
+  ircTimers: Schema.Boolean.pipe(settingsDefault(false)),
   timers: Schema.Boolean.pipe(settingsDefault(false)),
   deferredResults: Schema.Boolean.pipe(settingsDefault(false)),
 });
@@ -249,19 +250,26 @@ export async function installFleetTools(ctx: ToolHost) {
       });
     }
 
-    if (options.timers) {
+    if (options.timers || options.ircTimers) {
       editor.add({
         name: "stargate_timer",
-        description:
-          "Set, cancel or inspect one durable follow-up in the current Teams conversation or channel thread. Use op=set when delegated work is still underway. The default is 30 minutes and admitted human replies in that thread reset it. Use a short reminder with the existing task or dispatch ID. On wake report the result, or give one concise progress update and set another timer if needed. Cancel after receiving the final result. Never repeat the assignment.",
+        description: options.ircTimers
+          ? "One IRC timer for your ship. Set minutes until the earliest check-in, omit note, inspect with status. On wake report in command and set the next deadline or cancel. Unacknowledged timers escalate once after ten minutes."
+          : "Set, cancel or inspect one durable follow-up in the current Teams conversation or channel thread. Use op=set when delegated work is still underway. The default is 30 minutes and admitted human replies in that thread reset it. Use a short reminder with the existing task or dispatch ID. On wake report the result, or give one concise progress update and set another timer if needed. Cancel after receiving the final result. Never repeat the assignment.",
         input: fleetToolInput(timerInputSchema),
         options: { codemode: false, permission: "stargate_timer" },
         execute: (input, context) =>
-          guard(context, "stargate_timer", "teams", {
-            operation: "timer",
-            input,
-            caller: caller(context),
-          }),
+          guard(
+            context,
+            "stargate_timer",
+            options.ircTimers ? "irc" : "teams",
+            {
+              ...(options.ircTimers && { irc: true }),
+              operation: "timer",
+              input,
+              caller: caller(context),
+            },
+          ),
       });
     }
 

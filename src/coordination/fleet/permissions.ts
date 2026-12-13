@@ -105,7 +105,7 @@ export function fleetRequestAction(request: FleetRequest): {
     case "defer-result":
       return { action: "fleet_defer_result", resource: "crew" };
     case "timer":
-      return { action: "fleet_timer", resource: "teams" };
+      return { action: "fleet_timer", resource: request.irc ? "irc" : "teams" };
     case "review":
       return {
         action: "fleet_review",

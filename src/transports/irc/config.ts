@@ -255,6 +255,7 @@ export function createIrcConfig<
       .check(Schema.isMinLength(1))
       .check(Schema.isMaxLength(20)),
     /** Role-aware fleet defaults; home is this ship or the rear admiral's room. */
+    checkInRear: Schema.optional(ircAccount),
     fleetChannels: Schema.optional(
       settingsStruct({ home: ircChannel, command: ircChannel }),
     ),

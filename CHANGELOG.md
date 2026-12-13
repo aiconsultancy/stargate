@@ -4,7 +4,7 @@
 
 ### Feature flags
 
-- New flags: `usageGuard.snapshotFile`, `usageCollector.enabled` and `fleetControl.history.enabled`, each off by default.
+- New flags: `irc[].checkInRear` and the fleet plugin option `ircTimers` (both off by default), `usageGuard.snapshotFile`, `usageCollector.enabled` and `fleetControl.history.enabled`, each off by default.
   - On Linux, `usageGuard.snapshotFile` lets the guard use verified local quota
     observations while continuing to evaluate configured native Codex receipts.
   - `usageCollector.enabled` lets `stargate usage collect` publish observations
@@ -17,6 +17,8 @@
 - Enabled by default: none.
 
 ### Changes
+
+- Captains can schedule a durable command-channel check-in. A missed acknowledgement wakes the rear admiral once after ten minutes.
 
 - An IRC registration with Fleet Control can serve bounded OpenCode history over
   a private Unix socket. Configure the crew history connector to use that socket
