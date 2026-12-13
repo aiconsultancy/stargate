@@ -1039,4 +1039,13 @@ test("check-ins use effective command membership and the enrolled rear pin on th
   expect(
     checkInTarget(room("excelsior", "#ops["), [room("atlas", "#ops{")]),
   ).toBeUndefined();
+
+  const shadowed = read({
+    ...input(),
+    channels: ["#ship", "#ops{"],
+    fleetChannels: { home: "#ship", command: "#ops[" },
+    checkInRear: "atlas",
+  });
+
+  expect(checkInTarget(shadowed, [room("atlas", "#ops[")])).toBeUndefined();
 });

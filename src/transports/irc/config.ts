@@ -849,7 +849,10 @@ export function createIrcConfig<
       !command ||
       !account ||
       !targets ||
-      captain.fleetPolicy?.role !== "captain"
+      captain.fleetPolicy?.role !== "captain" ||
+      !effectiveIrcConfig(captain).channels.some(
+        (name) => exact(name) === exact(command),
+      )
     ) {
       return;
     }
@@ -915,7 +918,7 @@ export function createIrcConfig<
 
       if (registration.checkInRear && !checkInTarget(registration, configs)) {
         issues.push(
-          "Check-ins need a pinned rear admiral target sharing the IRC network and command channel",
+          "Check-ins need a pinned rear admiral on the same network and matching command channel spellings on both registrations (ASCII case insensitive)",
         );
       }
     }
