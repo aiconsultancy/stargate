@@ -133,6 +133,16 @@ Bun/entrypoint paths, config-directory working directory, private umask, and
 the optional config companion as `EnvironmentFile`. Keep the checkout and
 the Bun executable in place. Reinstall the unit after moving either.
 
+Each service install configures one Stargate instance under the current Linux
+user. OpenCode engine provisioning and officer isolation require separate setup.
+
+For a fleet with several officers, follow `INSTALL.md` in the
+[Subspace repository](https://github.com/aiconsultancy/subspace) on a fresh VM
+dedicated to the fleet. The installer changes host-wide firewall and SSH
+settings. In the default OpenCode setup, each officer has a Linux user and an
+OpenCode engine, and the officers share one Stargate gateway. An officer using
+the Claude Agent SDK runs a separate Stargate gateway under their own Linux user.
+
 User services normally start at login. For operation after logout or before
 login, ask your administrator about `loginctl enable-linger "$USER"`.
 Do not assume your shell's exported variables reach systemd: use the private
