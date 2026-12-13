@@ -1,7 +1,7 @@
 import { FleetError, type TimerInput } from "../coordination/fleet/protocol";
 import type { Store } from "../gateway/store";
 import type { TeamsRegistration } from "../transports/teams/registration";
-import type { IrcConfig } from "../config";
+import { type IrcConfig, checkInTarget } from "../config";
 import type { IrcBinding } from "./irc-reload";
 
 export function registerCheckIns(
@@ -32,22 +32,10 @@ export function registerCheckIns(
       continue;
     }
 
-    const rear = configs.find(
-      (candidate) =>
-        candidate.account === captain.checkInRear &&
-        candidate.fleetPolicy?.role === "rear_admiral",
-    );
+    const rear = checkInTarget(captain, configs);
 
-    if (
-      !captain.fleetChannels ||
-      !captain.fleetControl ||
-      captain.fleetPolicy?.role !== "captain" ||
-      !rear ||
-      !rear.channels.includes(captain.fleetChannels.command)
-    ) {
-      throw new Error(
-        "Check-ins require a captain and rear admiral sharing command",
-      );
+    if (!captain.fleetChannels || !rear) {
+      throw new Error("Missing check-in destination");
     }
 
     store.ircTimers.register({

@@ -149,6 +149,8 @@ export interface GatewayTransport {
   readonly key: string;
   /** User-facing copy for a failure specific to this transport. */
   failureText?(cause: RequestFailure): string | undefined;
+  /** Leave a durable local request queued until the transport rejoins. */
+  deferUntilReady?(job: Job): boolean;
   /** Current access rules, rechecked before work and before delivery. */
   allowed(user: string, channel: string, job?: GatewayAccessContext): boolean;
   /** Model-visible source of a chat message; undefined for other jobs. */

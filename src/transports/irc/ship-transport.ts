@@ -301,6 +301,10 @@ function shipTransport(
         ].join("\n"),
     }),
     key: member.key,
+    deferUntilReady: (job) =>
+      isCheckIn(job.eventId) &&
+      authorized(job.user, job.channel, job) &&
+      !client.inChannel(job.channel),
     allowed: (user, channel, job) =>
       authorized(user, channel, job) &&
       (config.access.channelRequests !== "nick-mention" ||

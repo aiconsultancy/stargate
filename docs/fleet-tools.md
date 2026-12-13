@@ -369,7 +369,8 @@ instead, since nothing is then known about the recipient.
 ## IRC check-ins
 
 On a pinned captain with Fleet Control and fleet channels, set
-`checkInRear` to the pinned rear admiral's IRC account on the same gateway.
+`checkInRear` to the enrolled rear admiral target's IRC account on the same gateway
+and network. The target must match the registration ID and session pin.
 Both officers must share the command channel. Set the fleet plugin option
 `ircTimers: true` and grant `stargate_timer` and `fleet_timer` on resource
 `irc`. This mode defaults off and uses the timer tool in place of Teams timers.

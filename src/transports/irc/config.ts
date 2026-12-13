@@ -839,5 +839,73 @@ export function createIrcConfig<
     }),
   );
 
-  return { ircSchema, ircFeedbackDefaults, effectiveIrcConfig };
+  function checkInTarget(captain: IrcConfig, configs: readonly IrcConfig[]) {
+    const command = captain.fleetChannels?.command;
+
+    const target = captain.fleetControl?.targets.find(
+      (t) =>
+        t.role === "rear_admiral" &&
+        fold(t.account) === fold(captain.checkInRear ?? ""),
+    );
+
+    if (!command || !target || captain.fleetPolicy?.role !== "captain") {
+      return;
+    }
+
+    const server = captain.server;
+
+    return configs.find(
+      (rear) =>
+        rear.id === target.id &&
+        fold(rear.account) === fold(target.account) &&
+        rear.fleetPolicy?.role === "rear_admiral" &&
+        rear.backend.type === "opencode" &&
+        rear.backend.sessionID === target.sessionID &&
+        rear.server.host.toLowerCase() === server.host.toLowerCase() &&
+        rear.server.port === server.port &&
+        rear.server.tls === server.tls &&
+        rear.server.network?.toLowerCase() === server.network?.toLowerCase() &&
+        effectiveIrcConfig(rear).channels.some(
+          (name) => fold(name) === fold(command),
+        ),
+    );
+  }
+
+  function ircPinIssues(configs: readonly IrcConfig[]) {
+    const pins = new Set<string>();
+    const issues: string[] = [];
+
+    for (const registration of configs) {
+      const pin =
+        registration.backend.type === "opencode"
+          ? registration.backend.sessionID
+          : undefined;
+
+      if (pin && pins.has(pin)) {
+        issues.push(
+          "Duplicate pinned OpenCode sessionID across IRC registrations",
+        );
+      }
+
+      if (pin) {
+        pins.add(pin);
+      }
+
+      if (registration.checkInRear && !checkInTarget(registration, configs)) {
+        issues.push(
+          "Check-ins need a pinned rear admiral target sharing the IRC network and command channel",
+        );
+      }
+    }
+
+    return issues;
+  }
+
+  return {
+    ircSchema,
+    ircFeedbackDefaults,
+    effectiveIrcConfig,
+    checkInTarget,
+    ircPinIssues,
+  };
 }
