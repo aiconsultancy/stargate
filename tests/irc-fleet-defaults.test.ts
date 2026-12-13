@@ -3,7 +3,11 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Result, Schema } from "effect";
-import { checkInTarget, effectiveIrcConfig, ircSchema } from "../src/config";
+import {
+  checkInTarget,
+  effectiveIrcConfig,
+  ircSchema,
+} from "../src/config/composition";
 import {
   peerIrcDisconnected,
   peerRecipientUnconfirmed,

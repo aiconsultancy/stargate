@@ -1,7 +1,7 @@
 import { FleetError, type TimerInput } from "../coordination/fleet/protocol";
 import type { Store } from "../gateway/store";
 import type { TeamsRegistration } from "../transports/teams/registration";
-import { type IrcConfig, checkInTarget } from "../config";
+import { type IrcConfig, checkInTarget } from "../config/composition";
 import type { IrcBinding } from "./irc-reload";
 
 export function registerCheckIns(

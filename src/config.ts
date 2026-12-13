@@ -7,7 +7,6 @@ export {
   agentDispatchSchema,
   agentDispatchTarget,
   botSchema,
-  checkInTarget,
   claudeBackendSchema,
   claudeToolNames,
   codexBackendSchema,
