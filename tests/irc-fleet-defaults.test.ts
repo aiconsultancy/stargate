@@ -1016,4 +1016,27 @@ test("check-ins use effective command membership and the enrolled rear pin on th
   const other = { ...rear, server: { ...rear.server, port: 6668 } };
   expect(checkInTarget(captain, [other])).toBeUndefined();
   expect(checkInTarget(captain, [other, rear])).toBe(rear);
+
+  const asserted = {
+    ...captain,
+    server: { ...captain.server, network: "Fleet" },
+  };
+
+  expect(checkInTarget(asserted, [rear])).toBe(rear);
+  expect(
+    checkInTarget(asserted, [
+      { ...rear, server: { ...rear.server, network: "Elsewhere" } },
+    ]),
+  ).toBeUndefined();
+
+  const room = (account: string, command: string) =>
+    read({
+      ...input(account),
+      fleetChannels: { home: "#" + account, command },
+      ...(account === "atlas" ? {} : { checkInRear: "atlas" }),
+    });
+
+  expect(
+    checkInTarget(room("excelsior", "#ops["), [room("atlas", "#ops{")]),
+  ).toBeUndefined();
 });

@@ -88,3 +88,34 @@ test("replacing or acknowledging the reminder stops escalation and changed pins 
     store.close();
   }
 });
+
+test("a check-in awaiting rejoin does not block a request in another room", () => {
+  const store = openStore(":memory:");
+
+  try {
+    store.ircTimers.register(route);
+    store.ircTimers.change("ship", "1", { op: "set", minutes: 1 }, 0);
+    const wake = store.ready("ship", minute, 1, true)[0];
+
+    if (!wake) {
+      throw new Error("Missing check-in");
+    }
+
+    store.ircTimers.defer("ship", wake.eventId, minute);
+    store.enqueue({
+      botKey: "ship",
+      eventId: "human",
+      conversation: "ordinary",
+      channel: "#ship",
+      thread: "root",
+      text: "hello",
+      user: "human",
+    });
+    expect(store.ready("ship", minute + 1, 1, true)[0]?.eventId).toBe("human");
+    expect(store.ready("ship", minute + 3000, 1, true)[0]?.eventId).toBe(
+      wake.eventId,
+    );
+  } finally {
+    store.close();
+  }
+});

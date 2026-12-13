@@ -842,33 +842,55 @@ export function createIrcConfig<
   function checkInTarget(captain: IrcConfig, configs: readonly IrcConfig[]) {
     const command = captain.fleetChannels?.command;
 
-    const target = captain.fleetControl?.targets.find(
-      (t) =>
-        t.role === "rear_admiral" &&
-        fold(t.account) === fold(captain.checkInRear ?? ""),
-    );
+    const account = captain.checkInRear;
+    const targets = captain.fleetControl?.targets;
 
-    if (!command || !target || captain.fleetPolicy?.role !== "captain") {
+    if (
+      !command ||
+      !account ||
+      !targets ||
+      captain.fleetPolicy?.role !== "captain"
+    ) {
       return;
     }
 
     const server = captain.server;
 
-    return configs.find(
-      (rear) =>
-        rear.id === target.id &&
-        fold(rear.account) === fold(target.account) &&
-        rear.fleetPolicy?.role === "rear_admiral" &&
-        rear.backend.type === "opencode" &&
-        rear.backend.sessionID === target.sessionID &&
+    const matches = configs.filter((rear) => {
+      const pin =
+        rear.backend.type === "opencode" ? rear.backend.sessionID : undefined;
+
+      const network = rear.server.network;
+
+      if (
+        !pin ||
+        rear.fleetPolicy?.role !== "rear_admiral" ||
+        exact(rear.account) !== exact(account)
+      ) {
+        return false;
+      }
+
+      return (
         rear.server.host.toLowerCase() === server.host.toLowerCase() &&
         rear.server.port === server.port &&
         rear.server.tls === server.tls &&
-        rear.server.network?.toLowerCase() === server.network?.toLowerCase() &&
+        (!network ||
+          !server.network ||
+          network.toLowerCase() === server.network.toLowerCase()) &&
+        targets.some(
+          (t) =>
+            t.role === "rear_admiral" &&
+            t.id === rear.id &&
+            exact(t.account) === exact(account) &&
+            t.sessionID === pin,
+        ) &&
         effectiveIrcConfig(rear).channels.some(
-          (name) => fold(name) === fold(command),
-        ),
-    );
+          (name) => exact(name) === exact(command),
+        )
+      );
+    });
+
+    return matches.length === 1 ? matches[0] : undefined;
   }
 
   function ircPinIssues(configs: readonly IrcConfig[]) {

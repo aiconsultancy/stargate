@@ -304,7 +304,8 @@ function shipTransport(
     deferUntilReady: (job) =>
       isCheckIn(job.eventId) &&
       authorized(job.user, job.channel, job) &&
-      !client.inChannel(job.channel),
+      !client.inChannel(job.channel) &&
+      store.ircTimers.defer(member.key, job.eventId),
     allowed: (user, channel, job) =>
       authorized(user, channel, job) &&
       (config.access.channelRequests !== "nick-mention" ||

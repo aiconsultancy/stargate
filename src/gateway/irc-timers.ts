@@ -166,6 +166,17 @@ export class IrcTimers {
       .immediate();
   }
 
+  /** Let later work on joined channels through while this registration reconnects. */
+  public defer(key: string, event: string, now = Date.now()) {
+    this.db
+      .query(
+        "UPDATE jobs SET retry_at=? WHERE botKey=? AND eventId=? AND status IN ('queued','responding')",
+      )
+      .run(now + 3000, key, event);
+
+    return true;
+  }
+
   public allowed(key: string, event: string, channel: string, user: string) {
     const alarm = this.db
       .query<{ owner: string; route: string; rear: number }, [string]>(
