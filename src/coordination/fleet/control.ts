@@ -71,6 +71,7 @@ export type FleetControlOptions = {
     origin: FleetOrigin,
     key: string,
     input: Extract<FleetRequest, { operation: "timer" }>["input"],
+    irc?: boolean,
   ): unknown;
   /** Resolve the immutable authenticated ingress job and native input locally. */
   origin?(source: VerifiedSource): FleetOrigin | undefined;
@@ -600,7 +601,12 @@ export class FleetControl {
           throw new FleetError("Teams follow-up timers are unavailable.");
         }
 
-        return this.options.timer(origin, request.caller.id, request.input);
+        return this.options.timer(
+          origin,
+          request.caller.id,
+          request.input,
+          request.irc,
+        );
       }
 
       case "peer-message":

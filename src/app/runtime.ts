@@ -66,6 +66,7 @@ import {
   FleetControl,
   type FleetControlOptions,
 } from "../coordination/fleet/control";
+import { changeTimer, registerCheckIns } from "./fleet-actions";
 import { FleetError } from "../coordination/fleet/protocol";
 import { openHistorySocket } from "../coordination/fleet/history-socket";
 import {
@@ -272,21 +273,8 @@ function fleetBackendActions(
 
       store.fleet.deferResult(job.id, taskID);
     },
-    timer: (origin, id, input) => {
-      const team = relatedTeams.find(
-        ({ key, config }) => key === origin.botKey && config.followUpTimers,
-      );
-
-      const job = team && store.jobByEvent(team.key, origin.eventId);
-
-      if (!job || job.input !== origin.inputID) {
-        throw new FleetError(
-          "Teams follow-up timer does not own this request.",
-        );
-      }
-
-      return store.teamsTimers.change(job, origin.sessionID, id, input);
-    },
+    timer: (origin, id, input, irc) =>
+      changeTimer(store, relatedTeams, ircKey, origin, { id, input, irc }),
   };
 }
 
@@ -1315,8 +1303,8 @@ export function serve(
           irc.backend.type === "opencode" &&
           irc.backend.sessionID
         ) {
-          const pin = irc.backend.sessionID;
-          const permissions = irc.backend.permissions;
+          const { sessionID: pin, permissions } = irc.backend;
+          const relatedTeams = teamsSharingPin(teamsRegistrations, irc);
           const fleetControl = irc.fleetControl;
           const primary = ship.registrations[0];
           const entry = primary ? entries.get(primary.key) : undefined;
@@ -1324,8 +1312,6 @@ export function serve(
           if (!entry || !primary) {
             throw new Error("Fleet primary registration unavailable");
           }
-
-          const relatedTeams = teamsSharingPin(teamsRegistrations, irc);
 
           const control = yield* Effect.acquireRelease(
             Effect.promise(() =>
@@ -1435,6 +1421,7 @@ export function serve(
         log.info({ irc: irc.id }, "IRC connecting");
       }
 
+      registerCheckIns(store, config.irc ?? [], ircBindings);
       decisionAudit.attach(ircBindings);
 
       quota.irc(

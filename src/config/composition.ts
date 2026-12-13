@@ -172,12 +172,17 @@ export {
   ircFeatureDefaults,
 } from "../transports/irc/config";
 
-export const { ircSchema, ircFeedbackDefaults, effectiveIrcConfig } =
-  createIrcConfig({
-    backendSchema,
-    transcriptionSchema,
-    validateFleetPermissions,
-  });
+export const {
+  ircSchema,
+  ircFeedbackDefaults,
+  effectiveIrcConfig,
+  checkInTarget,
+  ircPinIssues,
+} = createIrcConfig({
+  backendSchema,
+  transcriptionSchema,
+  validateFleetPermissions,
+});
 
 export type IrcConfig = typeof ircSchema.Type;
 
@@ -877,19 +882,8 @@ const configCheck = (liveNotificationPolicy = false) =>
       // One Slack bot and one IRC captain may share a pin: each delivers only
       // Replies attributed to its own native inputs. Same-transport pins stay
       // Unique, so one queue never owns another's cursor.
-      const ircPins = irc.flatMap((registration) =>
-        registration.backend.type === "opencode" &&
-        registration.backend.sessionID !== undefined
-          ? [registration.backend.sessionID]
-          : [],
-      );
-
-      if (new Set(ircPins).size !== ircPins.length) {
-        context.addIssue({
-          code: "custom",
-          message:
-            "Duplicate pinned OpenCode sessionID across IRC registrations",
-        });
+      for (const message of ircPinIssues(irc)) {
+        context.addIssue({ code: "custom", message });
       }
 
       const teamPins = teams.flatMap((team) =>

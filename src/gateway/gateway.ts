@@ -2018,10 +2018,11 @@ export class Gateway {
 
   /** Public for deterministic integration tests and single-step workers. */
   public async process(held: Job, shutdown: AbortSignal) {
-    const config = this.config;
-    const bot = this.bot;
-    const transcriber = this.transcriber;
-    const transport = this.transport;
+    const { config, bot, transcriber, transport } = this;
+
+    if (transport.deferUntilReady?.(held)) {
+      return;
+    }
 
     // New allows never expand this turn; new denies stop its next delivery.
     const allowed = (job: GatewayAccessContext) =>
@@ -2038,8 +2039,6 @@ export class Gateway {
         transport,
         allowed,
       });
-
-      return;
     } finally {
       this.active--;
       this.turnPolicies.delete(held.id);

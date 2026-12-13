@@ -39,6 +39,7 @@ import { QueueAdmission } from "./queue-admission";
 import type { TurnProgress } from "../shared/turn-progress";
 import { UpdateNotices } from "../automation/maintenance/update-notice";
 
+import { IrcTimers } from "./irc-timers";
 import { TeamsTimers } from "./teams-timers";
 
 export { TranscriptConflict } from "./captain-transcript-store";
@@ -92,6 +93,7 @@ export class Store {
   public readonly attachmentRecords: AttachmentRecords;
   public readonly activityRecords: ActivityRecords;
   public readonly fleet: FleetJobRecords;
+  public readonly ircTimers: IrcTimers;
   public readonly teamsTimers: TeamsTimers;
   public readonly threadFollowUps: ThreadFollowUpRecords;
   public readonly transcript: TranscriptRecords;
@@ -118,6 +120,7 @@ export class Store {
     this.attachmentRecords = new AttachmentRecords(this.db);
     this.activityRecords = new ActivityRecords(this.db);
     this.fleet = new FleetJobRecords(this.db);
+    this.ircTimers = new IrcTimers(this.db, this);
     this.teamsTimers = new TeamsTimers(this.db, this);
     this.transcript = new TranscriptRecords(this.db);
     this.captainTranscripts = new CaptainTranscriptRecords(this.db);
@@ -458,6 +461,8 @@ export class Store {
     holdQueued = false,
     pinnedSession?: string,
   ): Job[] {
+    this.ircTimers.releaseDue(botKey, now);
+
     return this.admission.ready(
       botKey,
       now,

@@ -255,6 +255,7 @@ export function createIrcConfig<
       .check(Schema.isMinLength(1))
       .check(Schema.isMaxLength(20)),
     /** Role-aware fleet defaults; home is this ship or the rear admiral's room. */
+    checkInRear: Schema.optional(ircAccount),
     fleetChannels: Schema.optional(
       settingsStruct({ home: ircChannel, command: ircChannel }),
     ),
@@ -838,5 +839,98 @@ export function createIrcConfig<
     }),
   );
 
-  return { ircSchema, ircFeedbackDefaults, effectiveIrcConfig };
+  function checkInTarget(captain: IrcConfig, configs: readonly IrcConfig[]) {
+    const command = captain.fleetChannels?.command;
+
+    const account = captain.checkInRear;
+    const targets = captain.fleetControl?.targets;
+
+    if (
+      !command ||
+      !account ||
+      !targets ||
+      captain.fleetPolicy?.role !== "captain" ||
+      !effectiveIrcConfig(captain).channels.some(
+        (name) => exact(name) === exact(command),
+      )
+    ) {
+      return;
+    }
+
+    const server = captain.server;
+
+    const matches = configs.filter((rear) => {
+      const pin =
+        rear.backend.type === "opencode" ? rear.backend.sessionID : undefined;
+
+      const network = rear.server.network;
+
+      if (
+        !pin ||
+        rear.fleetPolicy?.role !== "rear_admiral" ||
+        exact(rear.account) !== exact(account)
+      ) {
+        return false;
+      }
+
+      return (
+        rear.server.host.toLowerCase() === server.host.toLowerCase() &&
+        rear.server.port === server.port &&
+        rear.server.tls === server.tls &&
+        (!network ||
+          !server.network ||
+          network.toLowerCase() === server.network.toLowerCase()) &&
+        targets.some(
+          (t) =>
+            t.role === "rear_admiral" &&
+            t.id === rear.id &&
+            exact(t.account) === exact(account) &&
+            t.sessionID === pin,
+        ) &&
+        effectiveIrcConfig(rear).channels.some(
+          (name) => exact(name) === exact(command),
+        )
+      );
+    });
+
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
+  function ircPinIssues(configs: readonly IrcConfig[]) {
+    const pins = new Set<string>();
+    const issues: string[] = [];
+
+    for (const registration of configs) {
+      const pin =
+        registration.backend.type === "opencode"
+          ? registration.backend.sessionID
+          : undefined;
+
+      if (pin && pins.has(pin)) {
+        issues.push(
+          "Duplicate pinned OpenCode sessionID across IRC registrations",
+        );
+      }
+
+      if (pin) {
+        pins.add(pin);
+      }
+
+      if (registration.checkInRear && !checkInTarget(registration, configs)) {
+        issues.push(
+          "Check-ins need a pinned rear admiral on the same network and matching command channel spellings on both registrations (ASCII case insensitive)",
+        );
+      }
+    }
+
+    return issues;
+  }
+
+  return {
+    ircSchema,
+    ircFeedbackDefaults,
+    effectiveIrcConfig,
+    checkInTarget,
+    ircPinIssues,
+  };
 }

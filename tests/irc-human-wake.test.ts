@@ -989,3 +989,46 @@ test("only matched actual own publication joins a broad-wake thread; forged own 
     ).toBe(false);
   }
 });
+
+test("a check-in due during IRC restart reaches only its captain, then escalates once", async () => {
+  const f = await liveFixture();
+
+  function destination(index: number) {
+    const registration = f.ships[index]?.registrations[0];
+
+    if (!registration) {
+      throw new Error("Missing test registration");
+    }
+
+    return {
+      key: registration.key,
+      account: registration.account,
+      pin: "ses_" + registration.account,
+    };
+  }
+
+  const route = {
+    captain: destination(1),
+    rear: destination(0),
+    channel: "#command",
+  };
+
+  await f.restart(() => {
+    f.store.ircTimers.register(route);
+    f.store.ircTimers.change(
+      route.captain.key,
+      "set",
+      { op: "set", minutes: 1 },
+      Date.now() - 62_000,
+    );
+    f.store.ircTimers.releaseDue(route.captain.key, Date.now());
+  });
+  await f.settled();
+  expect(f.prompts.map((p) => p.account)).toEqual([route.captain.account]);
+  f.store.ircTimers.releaseDue(route.rear.key, Date.now() + 601_000);
+  await f.settled();
+  expect(f.prompts.map((p) => p.account)).toEqual([
+    route.captain.account,
+    route.rear.account,
+  ]);
+});

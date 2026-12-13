@@ -39,7 +39,8 @@ export class QueueAdmission {
         (SELECT 1 FROM jobs pending WHERE pending.botKey=j.botKey
         AND pending.id<j.id AND pending.status IN (${pendingJobs})
         AND NOT (j.notification_context IS NULL AND pending.status='queued'
-          AND pending.notification_held=1 AND pending.retry_at>?)))`
+          AND (pending.notification_held=1 OR pending.eventId GLOB 'stargate-checkin-*')
+          AND pending.retry_at>?)))`
           : ""
       }
       ORDER BY id LIMIT ?`)

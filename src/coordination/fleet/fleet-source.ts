@@ -36,6 +36,10 @@ export function fleetResultSource(job: {
   };
 }
 
+export function isCheckIn(event?: string) {
+  return /^stargate-checkin-[a-f0-9-]{36}$/u.test(event ?? "");
+}
+
 export const morningSummaryTag = "+stargate/morning-summary";
 
 /** Local gateway work has no wire message ID or human authority. */
