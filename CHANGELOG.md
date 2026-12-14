@@ -4,7 +4,7 @@
 
 ### Feature flags
 
-- New flags: `irc[].checkInRear` and the fleet plugin option `ircTimers` (both off by default), `usageGuard.snapshotFile`, `usageCollector.enabled` and `fleetControl.history.enabled`, each off by default, and `agentDispatch.readyOfferParentId` (unset by default).
+- New flags: `irc[].checkInRear` and the fleet plugin option `ircTimers` (both off by default), `usageGuard.snapshotFile`, `usageCollector.enabled` and `fleetControl.history.enabled`, each off by default, and `agentDispatch.readyOfferParentId` and the GitHub App registry setting `mergeTarget` (both unset by default).
   - `agentDispatch.readyOfferParentId` optionally limits Ready issue offers to
     the direct children of one tracker.
   - On Linux, `usageGuard.snapshotFile` lets the guard use verified local quota
@@ -15,6 +15,7 @@
     See [collector setup](docs/usage.md#collect-quota-under-the-proxy-user).
   - `fleetControl.history.enabled` opens a read-only history socket for the
     registration's pinned OpenCode engine.
+  - GitHub App registry entries can select an exact protected squash-merge target. Existing `mergeCheckout` entries still use their repository’s default branch.
 - Default changes: none.
 - Enabled by default: none.
 

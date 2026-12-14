@@ -27,6 +27,9 @@ const custody = Schema.Struct({
       owner: Schema.String,
       name: Schema.String,
       mergeCheckout: Schema.optionalKey(Schema.String),
+      mergeTarget: Schema.optionalKey(
+        Schema.Struct({ checkout: Schema.String, base: Schema.NonEmptyString }),
+      ),
     }),
   ),
 });
@@ -252,6 +255,12 @@ export async function createAdapter(
     "Select an assigned GitHub project key.",
   );
   const repo = selected;
+
+  check(
+    !(repo.mergeTarget && repo.mergeCheckout),
+    "Select a single checkout policy for squash merging.",
+  );
+  const mergeCheckout = repo.mergeTarget?.checkout ?? repo.mergeCheckout;
   const directory = join(current.home, ".config/subspace");
   const writable = current.role === "captain" && current.contents === "write";
   const directPublication = current.directPublication;
@@ -332,7 +341,7 @@ export async function createAdapter(
     );
     check(
       scope !== "enqueue" &&
-        (scope !== "merge" || repo.mergeCheckout) &&
+        (scope !== "merge" || mergeCheckout) &&
         (writable ||
           scope === "check" ||
           scope === "read" ||
@@ -372,7 +381,7 @@ export async function createAdapter(
     home: current.home,
     readRepositories: [repository],
     writeRepositories: writable ? [repository] : [],
-    mergeRepositories: repo.mergeCheckout ? [repository] : [],
+    mergeRepositories: mergeCheckout ? [repository] : [],
     reviewMarker: "stargate-review-v1:",
     captains: {},
     reviewModels: {},
@@ -383,8 +392,12 @@ export async function createAdapter(
     ],
   };
 
-  if (repo.mergeCheckout) {
-    policy.squashCheckout = repo.mergeCheckout;
+  if (mergeCheckout) {
+    policy.squashCheckout = mergeCheckout;
+  }
+
+  if (repo.mergeTarget) {
+    policy.squashBase = repo.mergeTarget.base;
   }
 
   return {
