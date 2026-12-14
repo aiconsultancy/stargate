@@ -235,6 +235,7 @@ export const agentDispatchSchema = settingsStruct({
   ),
   ...agentDispatchConnections,
   readyOffers: Schema.optional(Schema.Boolean),
+  readyOfferParentId: Schema.optional(settingsUUID),
   morningSummary: Schema.optional(morningSummarySchema),
   messaging: settingsStruct({
     /** IRC is the only messaging system today. */

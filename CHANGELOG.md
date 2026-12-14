@@ -4,7 +4,9 @@
 
 ### Feature flags
 
-- New flags: `irc[].checkInRear` and the fleet plugin option `ircTimers` (both off by default), `usageGuard.snapshotFile`, `usageCollector.enabled` and `fleetControl.history.enabled`, each off by default.
+- New flags: `irc[].checkInRear` and the fleet plugin option `ircTimers` (both off by default), `usageGuard.snapshotFile`, `usageCollector.enabled` and `fleetControl.history.enabled`, each off by default, and `agentDispatch.readyOfferParentId` (unset by default).
+  - `agentDispatch.readyOfferParentId` optionally limits Ready issue offers to
+    the direct children of one tracker.
   - On Linux, `usageGuard.snapshotFile` lets the guard use verified local quota
     observations while continuing to evaluate configured native Codex receipts.
   - `usageCollector.enabled` lets `stargate usage collect` publish observations

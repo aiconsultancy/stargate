@@ -189,6 +189,9 @@ export function startAgentDispatch(
       answerTimeoutMs: dispatch.answerTimeoutSeconds * 1000,
       decisionOutcomeDms: dispatch.decisionOutcomeDms ?? false,
       offersEnabled,
+      ...(dispatch.readyOfferParentId && {
+        readyOfferParentId: dispatch.readyOfferParentId.toLowerCase(),
+      }),
       recheckIdentity: api.usesEnrolledIdentity,
       retryLadderMs: dispatch.retryLadderSeconds.map(
         (seconds) => seconds * 1000,

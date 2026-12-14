@@ -307,6 +307,12 @@ is configurable from 3,600 through 604,800 seconds. Use
 Ready for agents. Omitting the setting preserves one-time command-channel
 notices for existing configurations.
 
+Set `readyOfferParentId` to the UUID of a tracker to offer only its direct
+children. A child still needs **Ready for agents** and must meet the standard
+fleet and issue checks. An issue without a matching parent is ineligible,
+including if its parent changes during an offer. To run only scoped Ready
+offers, also set `assignmentRequests: null`.
+
 Set `readyOffers: false` to run assigned work requests without starting
 or continuing offers for unassigned Ready for agents issues. Existing offers
 and their timers remain dormant and resume if you re-enable Ready for agents.
