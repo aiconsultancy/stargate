@@ -3362,7 +3362,16 @@ export class CrewEngine {
     const messageID = caller.messageID;
     const originInputID = await this.dispatchOrigin(caller, messageID);
     const held = this.drain();
-    const parts = { preamble: assignmentPreamble, assignment: input.text };
+    const branch = input.publicationBranch;
+
+    const parts = {
+      preamble: branch
+        ? assignmentPreamble +
+          `Authorised signed publication branch: ${branch}.\n\n`
+        : assignmentPreamble,
+      assignment: input.text,
+      ...(branch && { publicationBranch: branch }),
+    };
 
     const enqueue = (peer: Peer, drainRunID?: string) =>
       this.state.enqueue(

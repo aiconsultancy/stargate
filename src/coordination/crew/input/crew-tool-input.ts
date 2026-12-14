@@ -11,6 +11,7 @@ import {
   settingsDefault,
   settingsDiscriminatedUnion,
   settingsIssues,
+  settingsPattern,
   settingsStartsWith,
   settingsStruct,
 } from "../../../config/settings-schema";
@@ -53,6 +54,11 @@ export const crewInputBranches = Schema.Union([
     op: Schema.Literal("dispatch"),
     crew: agentIDSchema,
     text: crewText,
+    publicationBranch: Schema.optional(
+      Schema.String.check(
+        settingsPattern(/^[A-Za-z0-9][A-Za-z0-9/_.-]{0,180}$/),
+      ),
+    ),
     queue: Schema.Boolean.pipe(settingsDefault(false)),
   }),
   settingsStruct({

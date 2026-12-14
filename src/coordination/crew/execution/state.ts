@@ -152,6 +152,9 @@ export class CrewState {
         CREATE TABLE ${tasksTable("IF NOT EXISTS tasks")};
         CREATE UNIQUE INDEX IF NOT EXISTS active_worker
           ON tasks(crewID) WHERE released=0;
+        CREATE TABLE IF NOT EXISTS task_publication_branches (
+          taskID TEXT PRIMARY KEY, branch TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS notices (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           taskID TEXT NOT NULL REFERENCES tasks(id), text TEXT NOT NULL
@@ -762,6 +765,7 @@ export class CrewState {
         if (reportCaptureID) {
           this.reporting.markReport(id, reportCaptureID);
         } else {
+          this.taskRecords.recordPublicationBranch(id, parts.publicationBranch);
           this.reporting.assignment(task, prompt);
         }
 
@@ -912,6 +916,10 @@ export class CrewState {
 
   public task(id: string): CrewTask | null {
     return this.taskRecords.task(id);
+  }
+
+  public publicationBranch(taskID: string) {
+    return this.taskRecords.publicationBranch(taskID);
   }
 
   public activeTask(crewID: CrewID): CrewTask | null {

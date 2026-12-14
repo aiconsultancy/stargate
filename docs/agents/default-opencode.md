@@ -662,6 +662,34 @@ Read-only checks and direct-message roll calls can pass queued assignments.
 Active/uncertain work, task ownership and controller guards still apply. There is no
 background scheduler: a queue left without polling stays pending.
 
+### Optional signed GitHub publication
+
+An operator can install the separate `plugins/opencode/github` plugin for a
+delegate captain with a configured GitHub App. The root-owned App registry
+must set `crewCheckout` to the captain's exact checkout for each participating
+repository, with `directPublication: false` for the captain. Register the
+same protected registry through `STARGATE_GITHUB_APP_CONFIG` in the
+OpenCode engine environment. Leave the plugin unloaded for other ships.
+
+For a publication assignment, the captain passes the exact feature branch as
+`publicationBranch` on `stargate_crew` dispatch. That grant is kept with the
+task, including while queued. The worker checks out the granted branch, runs
+the checks and stages the intended files in its permanent worktree. It calls
+`stargate_crew_publish` with `headline`, optional `body` and, for the first
+publication only, optional `createBranch: true`.
+
+The tool resolves the running task from the native worker session. It reads
+only staged additions, changes and deletions of ordinary files, up to 8 MiB
+of file contents. Local HEAD must match the remote branch head, and GitHub
+confirms the new commit signature. Fetch and verify the returned SHA before
+advancing the local branch with `git reset --soft SHA`. Inspect the remote
+branch before retrying an unconfirmed write. Branch creation and commit
+publication are separate operations.
+
+Protect branches and enforce signatures in GitHub rulesets. On managed
+fleets where the captain and crew share a Linux user, the GitHub App and
+native OpenCode credentials are also shared.
+
 ### Persistent sessions and tasks
 
 OpenCode stores session transcripts and selected models. Stargate's separate crew

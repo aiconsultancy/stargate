@@ -45,7 +45,10 @@ import {
   projectsSchema,
 } from "../src/coordination/crew/input/project-options";
 import { effectProjectKeySchema } from "../src/coordination/crew/protocol/project-key";
-import { CrewProjects } from "../src/coordination/crew/workspace/projects";
+import {
+  CrewProjects,
+  resolveCrewPublication,
+} from "../src/coordination/crew/workspace/projects";
 import { teamSchema } from "../src/coordination/crew/team";
 import { type CrewStatus, crewStatusSchema } from "../src/shared/crew-status";
 import { MAX_CREW_CONTEXTS } from "../src/shared/session-history";
@@ -383,6 +386,73 @@ test(
       expect(f.prompts).toHaveLength(0);
     } finally {
       await projects?.close();
+      await f.close();
+    }
+  },
+  diskIntegrationTimeoutMs,
+);
+
+test(
+  "signed publication derives the exact grant from the active native crew task",
+  async () => {
+    const f = await fixture();
+    const projects = await CrewProjects.open(f.options, f.factory);
+    const disable = projects.enableSignedPublication();
+
+    try {
+      const captain = f.captain();
+      const engine = projects.get("stargate");
+
+      await expect(resolveCrewPublication(captain)).rejects.toThrow(
+        "assigned OpenCode worker session",
+      );
+
+      const dispatched = await projects.run(
+        {
+          op: "dispatch",
+          crew: "worker",
+          project: "stargate",
+          text: "Publish after checks.",
+          publicationBranch: "fix/TASK-42-changes",
+        },
+        captain,
+      );
+
+      const task = dispatched.task;
+
+      if (!task) {
+        throw new Error("Missing native task");
+      }
+
+      const worker = {
+        ...captain,
+        sessionID: task.workerSessionID,
+        agent: "crew-worker",
+      };
+
+      await expect(
+        resolveCrewPublication({ ...worker, agent: "build" }),
+      ).rejects.toThrow();
+
+      const grant = await resolveCrewPublication(worker);
+
+      expect(grant.branch).toBe("fix/TASK-42-changes");
+      expect(grant.project).toBe(engine.options.projectDirectory);
+      expect(grant.worktree).toBe(
+        engine.options.worktrees["worker"] ?? "missing worker",
+      );
+      expect(f.prompts[0]?.text).toContain(
+        "Authorised signed publication branch: fix/TASK-42-changes.",
+      );
+
+      engine.state.uncertain(task.id);
+      expect(grant.guard).toThrow("no longer active");
+      await expect(resolveCrewPublication(worker)).rejects.toThrow(
+        "no longer active",
+      );
+    } finally {
+      disable();
+      await projects.close();
       await f.close();
     }
   },

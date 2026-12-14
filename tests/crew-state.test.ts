@@ -135,7 +135,12 @@ test.each(["reserve", "enqueue"] as const)(
       const peer = state.reservePeer("builder");
       const preamble = "Generated native instructions 😀\n\n";
       const assignment = `${preamble}Keep these words in the assignment`;
-      const parts = { preamble, assignment };
+
+      const parts = {
+        preamble,
+        assignment,
+        publicationBranch: "fix/TASK-42-changes",
+      };
 
       const task =
         admission === "reserve"
@@ -147,10 +152,12 @@ test.each(["reserve", "enqueue"] as const)(
       }
 
       expect(state.activity.task(task, "full").summary).toBe(assignment);
+      expect(state.publicationBranch(task.id)).toBe(parts.publicationBranch);
 
       if (admission === "enqueue") {
         const promoted = state.promote(task.id, null);
         expect(promoted?.text).toBe(preamble + assignment);
+        expect(state.publicationBranch(task.id)).toBe(parts.publicationBranch);
         expect(state.activity.task(task, "full").summary).toBe(assignment);
       }
     } finally {
