@@ -40,6 +40,100 @@ import { projectRepository, workspaceRoot } from "./workspace";
 
 const decodeProjectKey = Schema.decodeUnknownResult(effectProjectKeySchema);
 
+const signedPublicationProjects = new Set<CrewProjects>();
+
+export type CrewPublicationCaller = CrewCaller;
+
+/** Resolve through the existing crew authority. Model input never supplies identity,
+ * repository, path or branch. Multiple plugin locations may share the same state.
+ */
+export async function resolveCrewPublication(caller: CrewPublicationCaller) {
+  const contexts = new Map<string, CrewEngine>();
+
+  for (const projects of signedPublicationProjects) {
+    const owner = projects.owner(caller.sessionID);
+
+    if (owner !== undefined) {
+      const engine = projects.get(owner);
+      contexts.set(engine.state.path, engine);
+    }
+  }
+
+  const engine = contexts.values().next().value;
+
+  if (contexts.size !== 1 || !engine) {
+    throw new CrewError(
+      "Signed publication requires an assigned OpenCode worker session.",
+    );
+  }
+
+  await engine.authorize(caller);
+  const peer = engine.state.peerBySession(caller.sessionID);
+  const task = peer && engine.state.activeTask(peer.crewID);
+  const branch = task && engine.state.publicationBranch(task.id);
+
+  if (
+    !peer ||
+    !task ||
+    !branch ||
+    !engine.options.captainSessionID ||
+    !engine.sameCaptain(task.originCaptainID, engine.options.captainSessionID)
+  ) {
+    throw new CrewError(
+      "Signed publication requires a branch granted to your current crew task.",
+    );
+  }
+
+  const guard = () => {
+    caller.signal.throwIfAborted();
+
+    const current = engine.state.activeTask(peer.crewID);
+
+    if (
+      current?.id !== task.id ||
+      current.status !== "running" ||
+      current.workerSessionID !== caller.sessionID ||
+      engine.state.controlled(peer.crewID)
+    ) {
+      throw new CrewError(
+        "The assigned crew task is no longer active for publication.",
+      );
+    }
+  };
+
+  guard();
+
+  const project = resolve(engine.options.projectDirectory);
+  const directory = engine.options.worktrees[peer.crewID];
+
+  if (!directory) {
+    throw new CrewError("The authorised task has no configured worktree.");
+  }
+
+  const worktree = await workspaceRoot(
+    directory,
+    engine.options.captainDirectory,
+    project,
+    caller.signal,
+  );
+
+  if (worktree !== resolve(directory)) {
+    throw new CrewError(
+      "The configured worktree cannot be a symbolic-link alias.",
+    );
+  }
+
+  const verifyTurn = async () => {
+    guard();
+    await engine.verifyPublicationTurn(task, caller);
+    guard();
+  };
+
+  await verifyTurn();
+
+  return { project, worktree, branch, guard, verifyTurn };
+}
+
 type Factory = (options: CrewOptions) => Promise<CrewEngine>;
 
 const within = (parent: string, child: string) => {
@@ -201,6 +295,14 @@ export class CrewProjects {
       );
       throw error;
     }
+  }
+
+  public enableSignedPublication() {
+    signedPublicationProjects.add(this);
+
+    return () => {
+      signedPublicationProjects.delete(this);
+    };
   }
 
   public get enabled() {

@@ -7,6 +7,7 @@ import {
   type GitHubAdapter,
   type JsonObject,
   check,
+  featureBranch,
   field,
   githubRepository,
   graphqlOk,
@@ -18,54 +19,10 @@ import {
 
 type OfficerRequest = ReturnType<typeof officerRequest>;
 
-const branchPattern =
-  /^(?:feat|fix|chore|docs|refactor|test|build|ci|perf|revert)\/[A-Za-z0-9][A-Za-z0-9/_.-]{0,180}$/;
-
 const commitQuery =
   /^mutation(?:\s+[A-Za-z_]\w*)?\s*\(\s*\$input\s*:\s*CreateCommitOnBranchInput!\s*\)\s*\{\s*createCommitOnBranch\s*\(\s*input\s*:\s*\$input\s*\)\s*\{\s*commit\s*\{\s*(?:oid(?:\s+url)?|url(?:\s+oid)?)\s*\}\s*\}\s*\}\s*$/;
 
 const publishLimit = 16 * 1024 * 1024;
-
-function featureBranch(value: unknown, protectedBranches?: readonly string[]) {
-  const branch = text(value);
-  const namedBranch = /^[A-Za-z0-9][A-Za-z0-9/_.-]{0,180}$/;
-
-  check(
-    (protectedBranches ? namedBranch : branchPattern).test(branch) &&
-      !branch.includes("..") &&
-      !/[/.]$/.test(branch) &&
-      branch
-        .split("/")
-        .every(
-          (part) =>
-            part.length > 0 && !part.startsWith(".") && !part.endsWith(".lock"),
-        ),
-    "Select a supported feature branch.",
-  );
-
-  for (const pattern of protectedBranches ?? []) {
-    check(
-      /^[a-zA-Z0-9*?._/-]{1,120}$/.test(pattern),
-      "Invalid protected branch pattern.",
-    );
-
-    const matcher = new RegExp(
-      "^" +
-        pattern
-          .replaceAll(".", "\\.")
-          .replaceAll("*", ".*")
-          .replaceAll("?", ".") +
-        "$",
-    );
-
-    check(
-      !matcher.test(branch),
-      "The selected branch is protected by the fleet.",
-    );
-  }
-
-  return branch;
-}
 
 function onlyFields(value: JsonObject, fields: string[], required = true) {
   const keys = Object.keys(value);

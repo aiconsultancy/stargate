@@ -63,11 +63,11 @@ test("crew SDK advertisements retain frozen input and Pi contracts", () => {
       crewOpenCodeInput()["~standard"].jsonSchema.input({
         target: "draft-2020-12",
       }),
-      "c7904990b07789c2e7e0c44e725f06c6ece0d0e859d1be7ba68fbd7645cb9498",
+      "7de248de239c1fccceaf4b46cf1dec13910ec00e2d08a9be9ebd3d2a492d3359",
     ],
     [
       crewPiParameters(),
-      "74121f5cd00b9af99d53d8ede9bff184b6c0c365c32451bcea1ec9f136cab387",
+      "115879885436d97329e07114c249e04144e01c0fcd201ea58b51bc464d7ad47b",
     ],
     [
       CrewRecovery.methods.run.input["~standard"].jsonSchema.input({
@@ -77,7 +77,7 @@ test("crew SDK advertisements retain frozen input and Pi contracts", () => {
     ],
   ] as const;
 
-  // Frozen c6 advertisements, canonical JSON object keys only; array order stays.
+  // Canonical SDK contracts include the optional dispatch publication branch. Array order stays.
   for (const [json, hash] of values) {
     expect(
       createHash("sha256").update(settingsCanonical(json)).digest("hex"),

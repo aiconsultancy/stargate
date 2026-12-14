@@ -1,0 +1,8 @@
+{
+  "name": "stargate-signed-github-publication",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./plugin.ts"
+  }
+}

@@ -21,6 +21,10 @@ import {
   type CrewSession,
   type CrewSessions,
 } from "../src/coordination/crew/execution/engine";
+import type {
+  EvidenceMessage,
+  InspectionConnector,
+} from "../src/coordination/crew/execution/reconciliation";
 import {
   crewGitSchema,
   crewTurnsSchema,
@@ -45,7 +49,10 @@ import {
   projectsSchema,
 } from "../src/coordination/crew/input/project-options";
 import { effectProjectKeySchema } from "../src/coordination/crew/protocol/project-key";
-import { CrewProjects } from "../src/coordination/crew/workspace/projects";
+import {
+  CrewProjects,
+  resolveCrewPublication,
+} from "../src/coordination/crew/workspace/projects";
 import { teamSchema } from "../src/coordination/crew/team";
 import { type CrewStatus, crewStatusSchema } from "../src/shared/crew-status";
 import { MAX_CREW_CONTEXTS } from "../src/shared/session-history";
@@ -91,7 +98,7 @@ async function git(directory: string, ...args: string[]) {
   return text.trim();
 }
 
-async function fixture(crewCount = 1) {
+async function fixture(crewCount = 1, inspection?: InspectionConnector) {
   const root = await realpath(
     await mkdtemp(join(tmpdir(), "stargate-projects-")),
   );
@@ -267,16 +274,23 @@ async function fixture(crewCount = 1) {
       },
     };
 
-    return CrewEngine.open(config, client, mailer, {
-      async get() {
-        return {
-          data: {
-            mode: "primary",
-            model: { providerID: "fixture", id: "worker" },
-          },
-        };
+    return CrewEngine.open(
+      config,
+      client,
+      mailer,
+      {
+        async get() {
+          return {
+            data: {
+              mode: "primary",
+              model: { providerID: "fixture", id: "worker" },
+            },
+          };
+        },
       },
-    });
+      undefined,
+      inspection,
+    );
   };
 
   let sequence = 0;
@@ -383,6 +397,161 @@ test(
       expect(f.prompts).toHaveLength(0);
     } finally {
       await projects?.close();
+      await f.close();
+    }
+  },
+  diskIntegrationTimeoutMs,
+);
+
+test(
+  "signed publication binds the exact grant to the current native turn of the placed task",
+  async () => {
+    const history: EvidenceMessage[] = [];
+    const inbox = new Set<string>();
+
+    const f = await fixture(1, async (session) => ({
+      session: {
+        async get() {
+          return session;
+        },
+        async active() {
+          return {};
+        },
+        inbox: {
+          async list({ sessionID }) {
+            expect(sessionID).toBe(session.id);
+
+            return [...inbox].map((id) => ({ id }));
+          },
+        },
+        form: {
+          async list() {
+            return [];
+          },
+        },
+      },
+      permission: {
+        async list() {
+          return [];
+        },
+      },
+      message: {
+        async list({ sessionID, type }) {
+          expect(sessionID).toBe(session.id);
+
+          return {
+            data: history
+              .filter((message) => !type || message.type === type)
+              .toReversed(),
+            cursor: {},
+          };
+        },
+      },
+    }));
+
+    const projects = await CrewProjects.open(f.options, f.factory);
+    const disable = projects.enableSignedPublication();
+
+    try {
+      const captain = f.captain();
+      const engine = projects.get("stargate");
+
+      await expect(resolveCrewPublication(captain)).rejects.toThrow(
+        "assigned OpenCode worker session",
+      );
+
+      const dispatched = await projects.run(
+        {
+          op: "dispatch",
+          crew: "worker",
+          project: "stargate",
+          text: "Publish after checks.",
+          publicationBranch: "fix/TASK-42-changes",
+        },
+        captain,
+      );
+
+      const task = dispatched.task;
+
+      if (!task) {
+        throw new Error("Missing native task");
+      }
+
+      const worker = {
+        ...captain,
+        sessionID: task.workerSessionID,
+        agent: "crew-worker",
+      };
+
+      await expect(
+        resolveCrewPublication({ ...worker, agent: "build" }),
+      ).rejects.toThrow();
+
+      await expect(resolveCrewPublication(worker)).rejects.toThrow(
+        "requires a native assistant message",
+      );
+
+      const currentTurn = "msg_publication_current";
+
+      history.push(
+        {
+          id: "msg_assistant_before_task",
+          type: "assistant",
+          time: { created: 1 },
+        },
+        { id: task.inputID, type: "user", time: { created: 2 } },
+        { id: currentTurn, type: "assistant", time: { created: 3 } },
+      );
+
+      for (const messageID of [
+        "msg_missing",
+        task.inputID,
+        "msg_assistant_before_task",
+      ]) {
+        await expect(
+          resolveCrewPublication({ ...worker, messageID }),
+        ).rejects.toThrow("current native turn of the placed assignment");
+      }
+
+      const caller = { ...worker, messageID: currentTurn };
+      inbox.add(task.inputID);
+      await expect(resolveCrewPublication(caller)).rejects.toThrow(
+        "current native turn of the placed assignment",
+      );
+      inbox.delete(task.inputID);
+
+      const grant = await resolveCrewPublication(caller);
+
+      expect(grant.branch).toBe("fix/TASK-42-changes");
+      expect(grant.project).toBe(engine.options.projectDirectory);
+      expect(grant.worktree).toBe(
+        engine.options.worktrees["worker"] ?? "missing worker",
+      );
+      expect(f.prompts[0]?.text).toContain(
+        "Authorised signed publication branch: fix/TASK-42-changes.",
+      );
+
+      const unrelatedTurn = "msg_publication_unrelated";
+      history.push(
+        { id: "msg_unrelated_input", type: "user", time: { created: 4 } },
+        { id: unrelatedTurn, type: "assistant", time: { created: 5 } },
+      );
+
+      await expect(
+        resolveCrewPublication({ ...worker, messageID: unrelatedTurn }),
+      ).rejects.toThrow("current native turn of the placed assignment");
+      await expect(grant.verifyTurn()).rejects.toThrow(
+        "current native turn of the placed assignment",
+      );
+
+      engine.state.uncertain(task.id);
+      expect(grant.guard).toThrow("no longer active");
+      await expect(resolveCrewPublication(caller)).rejects.toThrow(
+        "no longer active",
+      );
+    } finally {
+      disable();
+      await projects.close();
       await f.close();
     }
   },

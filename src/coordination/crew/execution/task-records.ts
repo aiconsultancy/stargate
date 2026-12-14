@@ -14,7 +14,11 @@ export type Peer = {
 };
 
 /** The generated native instructions are not part of the crew's task text. */
-export type TaskAssignment = { preamble: string; assignment: string };
+export type TaskAssignment = {
+  preamble: string;
+  assignment: string;
+  publicationBranch?: string;
+};
 
 export const assignmentPrompt = ({ preamble, assignment }: TaskAssignment) =>
   preamble + assignment;
@@ -153,6 +157,7 @@ export class CrewTaskRecords {
         const task = this.task(id);
 
         if (task) {
+          this.recordPublicationBranch(id, input.publicationBranch);
           this.reporting.assignment(task, assignmentPrompt(input));
           this.activity.assignment(task, input.assignment);
         }
@@ -160,6 +165,22 @@ export class CrewTaskRecords {
         return task;
       })
       .immediate();
+  }
+
+  public recordPublicationBranch(taskID: string, branch: string | undefined) {
+    if (branch) {
+      this.db
+        .query("INSERT INTO task_publication_branches VALUES (?,?)")
+        .run(taskID, branch);
+    }
+  }
+
+  public publicationBranch(taskID: string) {
+    return this.db
+      .query<{ branch: string }, [string]>(
+        "SELECT branch FROM task_publication_branches WHERE taskID=?",
+      )
+      .get(taskID)?.branch;
   }
 
   public controlled(crewID: string): boolean {
