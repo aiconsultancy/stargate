@@ -60,7 +60,16 @@ test.skipIf(
           contents: "read",
           directPublication: false,
           protectedBranches: ["main"],
-          repos: { project: { owner: "example", name: "project" } },
+          repos: {
+            project: {
+              owner: "example",
+              name: "project",
+              mergeTarget: {
+                checkout: join(home, "workspace"),
+                base: "integration",
+              },
+            },
+          },
         },
       });
 
@@ -92,6 +101,9 @@ globalThis.fetch = async (target, config) => {
   return Response.json({ full_name: "example/project" });
 };
 const adapter = await createAdapter("project");
+assert.equal(adapter.policy.squashBase, "integration");
+assert.equal(adapter.policy.squashCheckout, ${JSON.stringify(join(home, "workspace"))});
+await assert.rejects(adapter.json("project", "merge", "/repos/example/project/pulls/1/merge"), /restricted by the installed policy/);
 await assert.rejects(adapter.json("project", "publish", "/graphql"), /delegated to crew/);
 await assert.rejects(adapter.json("project", "check", "/repos/example/project/../other"), /repository/);
 assert.equal(requests.length, 0);

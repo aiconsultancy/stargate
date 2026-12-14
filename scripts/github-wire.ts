@@ -15,6 +15,7 @@ export type GithubPolicy = {
   organization: string;
   repositoryNames?: Readonly<Record<string, string>>;
   squashCheckout?: string;
+  squashBase?: string;
   protectedBranches?: readonly string[];
   caller: string;
   app: string;

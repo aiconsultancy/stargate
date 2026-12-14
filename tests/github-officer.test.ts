@@ -504,7 +504,7 @@ test("local squash requires an App-owned ready PR, a protected default branch, a
       return { full_name: repository, default_branch: "main" };
     }
 
-    if (path.endsWith("/branches/main")) {
+    if (path === `/repos/example/project/branches/${pull.base.ref}`) {
       return { protected: true, commit: { sha: base } };
     }
 
@@ -562,6 +562,18 @@ test("local squash requires an App-owned ready PR, a protected default branch, a
       humanApproval: true,
     });
     expect(writes).toBe(1);
+
+    adapter.policy.squashBase = "integration";
+    await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
+      "configured target branch",
+    );
+    expect(writes).toBe(1);
+    pull.base.ref = "integration";
+    await expect(runGitHubOperation(adapter, request)).resolves.toMatchObject({
+      merged: true,
+      humanApproval: true,
+    });
+    expect(writes).toBe(2);
   } finally {
     rmSync(checkout, { recursive: true, force: true });
   }

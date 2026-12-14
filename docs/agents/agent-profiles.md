@@ -222,7 +222,12 @@ The included `github-local-app.ts` reads the operator-selected root-owned
 registry from `STARGATE_GITHUB_APP_CONFIG`. Registry keys are OS usernames.
 Each row contains `home`, `login`, `role`, `contents`, `directPublication`,
 `protectedBranches` and `repos`. Repository entries map a tool key to GitHub
-`owner` and `name`, with an optional operator-authorised `mergeCheckout`.
+`owner` and `name`. Use `mergeCheckout` to allow a checkout to merge into the
+repository’s default branch. Use `mergeTarget` with `checkout` and `base` to
+allow a checkout to merge into one named branch. Omit `mergeCheckout` when
+using `mergeTarget` so an older adapter cannot offer default-branch merges.
+Both settings require branch protection and human approval of the current
+pull request head.
 It reads `github-app.json` and `github-app.pem` from the officer's
 `~/.config/subspace` directory. Both must be owned by the officer with mode 0600.
 This custody model grants the local officer UID access to the App key.

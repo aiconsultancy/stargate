@@ -384,10 +384,14 @@ async function guardedSquash(
   const root = `/repos/${fullName}`;
   const repository = await adapter.json(repo, "check", root);
 
+  const configuredBase = adapter.policy.squashBase;
+  const allowedBase = configuredBase ?? field(repository, "default_branch");
+
   check(
-    field(repository, "full_name") === fullName &&
-      field(repository, "default_branch") === base,
-    "Squash merging is limited to the selected repository's default branch.",
+    field(repository, "full_name") === fullName && base === allowedBase,
+    configuredBase === undefined
+      ? "Squash merging is limited to the selected repository's default branch."
+      : "Squash merging is limited to the configured target branch.",
   );
 
   const target = await adapter.json(
@@ -399,7 +403,7 @@ async function guardedSquash(
   check(
     field(target, "protected") === true &&
       field(target, "commit", "sha") === baseSha,
-    "Confirm default branch protection and the current base commit.",
+    "Confirm target branch protection and the current base commit.",
   );
   await humanApproval(adapter, repo, endpoint, head);
   requireCurrent(await adapter.json(repo, "read", endpoint));
