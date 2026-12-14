@@ -263,6 +263,7 @@ export type WithdrawReason =
   | "archived"
   | "missing"
   | "moved"
+  | "outsideTracker"
   | "waitingOnPerson"
   | "turnExpired"
   | "fleetChanged";
@@ -274,6 +275,7 @@ const withdrawText: Record<WithdrawReason, string> = {
   archived: "it was archived",
   missing: "it can no longer be read",
   moved: "it no longer belongs to this fleet",
+  outsideTracker: "it is outside the configured tracker",
   waitingOnPerson: "it is waiting on a person",
   turnExpired: "this fleet's turn expired before the assignment was recorded",
   fleetChanged: "the fleets assigned to the issue changed during the offer",

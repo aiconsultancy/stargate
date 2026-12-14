@@ -111,6 +111,7 @@ export type StoredIssue = {
   version: number;
   updatedAt: string;
   assigneeId: string | null;
+  parentId?: string;
   readyForAgents: boolean;
   stateType: string;
   archived: boolean;
@@ -297,6 +298,7 @@ export class FakeApi implements DispatchApi {
           }
         : null,
       readyForAgents: this.legacy ? undefined : issue.readyForAgents,
+      ...(issue.parentId && { parentId: issue.parentId }),
       stateType: issue.stateType,
       archived: issue.archived,
       ...(issue.blocked !== undefined && { blocked: issue.blocked }),
@@ -312,6 +314,7 @@ export class FakeApi implements DispatchApi {
       identifier: issue.identifier,
       projectId: issue.projectId,
       type: issue.type ?? "issue",
+      parentId: issue.parentId ?? null,
       title: issue.title,
       state: { id: `${issue.stateType}-state`, type: issue.stateType },
       assignee: assignee
@@ -996,6 +999,7 @@ export type FixtureOptions = {
   recheckIdentity?: boolean;
   ladder?: number[];
   decisionOutcomeDms?: boolean;
+  readyOfferParentId?: string;
   decisionApi?: AgentDispatcherOptions["decisionApi"];
   enrolled?: string[];
   path?: string;
@@ -1045,6 +1049,9 @@ export async function fixture(options: FixtureOptions = {}) {
         answerTimeoutMs: 5 * MINUTE,
         decisionOutcomeDms: options.decisionOutcomeDms ?? false,
         offersEnabled: readyOffers,
+        ...(options.readyOfferParentId && {
+          readyOfferParentId: options.readyOfferParentId,
+        }),
         recheckIdentity: options.recheckIdentity ?? false,
         retryLadderMs: options.ladder ?? [HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR],
         captainAccount: (name) => `example-${name}`,

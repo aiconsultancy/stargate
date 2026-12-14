@@ -787,6 +787,37 @@ test("fixture evidence: nobody takes it, a shortened ladder ends in a comment an
   expect(f.chat.offers()).toHaveLength(10);
 });
 
+test("tracker-scoped Ready offers require a matching parent on both reads", async () => {
+  const parentId = "00000000-0000-4000-8000-000000000034";
+  const f = await fixture({ http: true, readyOfferParentId: parentId });
+  f.api.add({ id: "i1", identifier: "PRJ-1", readyForAgents: true, parentId });
+  f.api.add({ id: "i2", identifier: "PRJ-2", readyForAgents: true });
+  f.api.add({ id: "i3", identifier: "PRJ-3", parentId });
+
+  await f.dispatcher.step(signal);
+
+  expect(f.chat.offers().map(({ issue }) => issue)).toEqual(["PRJ-1"]);
+
+  const child = f.api.issues.get("i1");
+
+  if (!child) {
+    throw new Error("Missing test issue");
+  }
+
+  // The detail response can lose the parent without a version change.
+  delete child.parentId;
+  await answer(f, "accept");
+
+  expect(f.api.edits).toEqual([]);
+  expect(f.api.issues.get("i1")?.readyForAgents).toBe(true);
+
+  child.parentId = parentId;
+  f.clock.advance(2 * MINUTE);
+  await f.dispatcher.step(signal);
+
+  expect(f.chat.offers().map(({ issue }) => issue)).toEqual(["PRJ-1", "PRJ-1"]);
+});
+
 test("an issue assigned, unflagged, closed or archived under an open offer is withdrawn", async () => {
   for (const [patch, reason] of [
     [{ assigneeId: HUMAN }, "it is now assigned"],

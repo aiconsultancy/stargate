@@ -85,6 +85,7 @@ export type DispatchSettings = {
   answerTimeoutMs: number;
   decisionOutcomeDms: boolean;
   offersEnabled: boolean;
+  readyOfferParentId?: string;
   recheckIdentity: boolean;
   /** Waits between rounds; one more round than entries, then give up. */
   retryLadderMs: readonly number[];
@@ -992,11 +993,7 @@ export class DispatchPolling {
       : undefined;
   }
 
-  /**
-   * Why an issue no longer qualifies for offers, or undefined. Fleet
-   * membership must be known and current (see `fleetProjects`); when it
-   * cannot be read this throws, so the caller waits instead of permitting.
-   */
+  /** Reject issues outside the tracker or fleet. An unavailable fleet membership read defers the offer. */
   private async unqualified(
     issue: DispatchIssue | undefined,
     signal: AbortSignal,
@@ -1022,6 +1019,13 @@ export class DispatchPolling {
       return "unflagged";
     }
 
+    if (
+      this.settings.readyOfferParentId &&
+      issue.parentId !== this.settings.readyOfferParentId
+    ) {
+      return "outsideTracker";
+    }
+
     const projects = await this.fleetProjects(signal, refreshMembership);
 
     if (!projects.has(issue.projectId)) {
@@ -1045,8 +1049,8 @@ export class DispatchPolling {
 
       try {
         const part = await this.options.api.readyIssues(from, signal);
+
         issues = part.items;
-        // A longer list goes on at the next poll, then starts again.
         this.readyCursor = part.next;
         this.noteReadyField(issues);
       } catch (error) {
@@ -1123,10 +1127,11 @@ export class DispatchPolling {
           continue;
         }
 
-        // A project may return to this fleet without changing the issue version.
+        // Fleet or tracker scope can change without advancing the issue version.
         if (
           tracked?.state === "done" &&
           tracked.outcome !== "withdrawn:moved" &&
+          tracked.outcome !== "withdrawn:outsideTracker" &&
           issue.version <= (tracked.doneVersion ?? -1)
         ) {
           continue;
@@ -1149,8 +1154,7 @@ export class DispatchPolling {
       }
     }
 
-    // Anything tracked that the list no longer shows is read on its own;
-    // With an API that lost the flag this withdraws open offers at once.
+    // Recheck tracked offers when the Ready listing omits their issue.
     for (const tracked of ledger.active()) {
       if (readyIDs.has(tracked.issue)) {
         continue;

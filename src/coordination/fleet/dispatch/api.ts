@@ -50,6 +50,7 @@ export type DispatchIssue = {
     rank: string | undefined;
     fleetId: string | undefined;
   } | null;
+  parentId?: string;
   /** Undefined when the API predates the field. */
   readyForAgents: boolean | undefined;
   stateType: string;
@@ -219,6 +220,7 @@ const issueSchema = Schema.Struct({
     }),
   ),
   readyForAgents: Schema.optional(Schema.Boolean),
+  parentId: nullableString,
   state: Schema.Struct({
     type: Schema.String,
     id: Schema.optional(Schema.String),
@@ -321,6 +323,7 @@ export function toDispatchIssue(value: unknown): DispatchIssue {
         }
       : null,
     readyForAgents: issue.readyForAgents,
+    ...(issue.parentId && { parentId: issue.parentId.toLowerCase() }),
     stateType: issue.state.type,
     ...(issue.state.id !== undefined && { stateId: issue.state.id }),
     ...(issue.blocked !== undefined && { blocked: issue.blocked }),
