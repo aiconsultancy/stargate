@@ -686,7 +686,11 @@ advancing the local branch with `git reset --soft SHA`. Inspect the remote
 branch before retrying an unconfirmed write. Branch creation and commit
 publication are separate operations.
 
-Protect branches and enforce signatures in GitHub rulesets. On managed
+GitHub signs the App commit without caller-supplied author, committer or
+signature fields. The mutation updates the branch before returning its
+signature. Only a verified GitHub signature counts as success. If the result
+is unconfirmed, stop and inspect the remote commit. Use a required-signatures
+ruleset where unsigned updates must be rejected on the server. On managed
 fleets where the captain and crew share a Linux user, the GitHub App and
 native OpenCode credentials are also shared.
 

@@ -41,6 +41,7 @@ export type GitHubAdapter = {
       body?: JsonObject;
       method?: "POST" | "PATCH" | "PUT";
       allowMissing?: boolean;
+      beforeWrite?: () => Promise<void>;
     },
   ): Promise<unknown>;
   diff(

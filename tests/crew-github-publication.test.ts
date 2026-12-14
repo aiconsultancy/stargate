@@ -70,6 +70,7 @@ function fixture(
     rules?: readonly string[];
     exists?: boolean;
     signed?: boolean;
+    duringMint?: () => Promise<void>;
   } = {},
 ) {
   const writes: [string, JsonObject | undefined][] = [];
@@ -122,6 +123,9 @@ function fixture(
       }
 
       expect(scope).toBe("publish");
+      await options.duringMint?.();
+      expect(init?.beforeWrite).toBeDefined();
+      await init?.beforeWrite?.();
       writes.push([path, init?.body]);
 
       if (path === "/repos/example/project/git/refs") {
@@ -170,7 +174,7 @@ test("publishes only staged bytes with the granted branch and compare-and-set he
       exists: false,
       protectedBranch: true,
       classicProtection: false,
-      rules: ["required_signatures"],
+      rules: ["required_signatures", "copilot_code_review"],
     });
 
     const signal = AbortSignal.timeout(10_000);
@@ -292,4 +296,37 @@ test("does not confirm publication without a GitHub signature", () =>
       ),
     ).rejects.toThrow("publication unconfirmed");
     expect(writes).toHaveLength(1);
+  }));
+
+test("rechecks the staged snapshot after acquiring the write token", () =>
+  withStagedChange(async (directory, head) => {
+    const { adapter, writes } = fixture(head, {
+      rules: ["copilot_code_review"],
+      protectedBranch: true,
+      classicProtection: false,
+      async duringMint() {
+        const git = Bun.spawnSync([
+          "/usr/bin/git",
+          "-C",
+          directory,
+          "add",
+          "changes.bin",
+        ]);
+
+        expect(git.exitCode).toBe(0);
+      },
+    });
+
+    await expect(
+      publishWorktree(
+        adapter,
+        "project",
+        directory,
+        branch,
+        { headline: "Fix test case" },
+        AbortSignal.timeout(10_000),
+        () => {},
+      ),
+    ).rejects.toThrow("staged changes changed");
+    expect(writes).toEqual([]);
   }));

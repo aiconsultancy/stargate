@@ -39,6 +39,7 @@ const compatibleRules = new Set([
   "commit_author_email_pattern",
   "commit_message_pattern",
   "committer_email_pattern",
+  "copilot_code_review",
   "deletion",
   "non_fast_forward",
   "required_linear_history",
@@ -73,7 +74,7 @@ export async function publishWorktree(
   branch: string,
   input: CommitInput,
   signal: AbortSignal,
-  guard: () => void,
+  verifyTurn: () => void | Promise<void>,
 ) {
   featureBranch(branch, adapter.policy.protectedBranches);
 
@@ -178,13 +179,13 @@ export async function publishWorktree(
   });
 
   const unchanged = async () => {
+    await verifyTurn();
     check(
       (await line(["symbolic-ref", "HEAD"])) === ref &&
         (await line(["rev-parse", "--verify", "HEAD"])) === head &&
         (await git(argsForDiff(head))).equals(diff),
       "The checked out branch or staged changes changed during preparation.",
     );
-    guard();
   };
 
   if (remote === null) {
@@ -192,13 +193,13 @@ export async function publishWorktree(
       input.createBranch,
       "Branch is missing. Confirm its creation explicitly.",
     );
-    await unchanged();
 
     const created = await adapter.json(
       repository,
       "publish",
       `${root}/git/refs`,
       {
+        beforeWrite: unchanged,
         body: { ref, sha: head },
       },
     );
@@ -223,9 +224,9 @@ export async function publishWorktree(
     field(remote, "commit", "sha") === head,
     "Local HEAD differs from the remote branch. Reconcile and check the staged changes before publishing.",
   );
-  await unchanged();
 
   const result = await adapter.json(repository, "publish", "/graphql", {
+    beforeWrite: unchanged,
     body: {
       query: commitMutation,
       variables: {
@@ -261,7 +262,7 @@ export async function publishCrewCommit(
   raw: unknown,
   caller: CrewPublicationCaller,
 ) {
-  const { project, worktree, branch, guard } =
+  const { project, worktree, branch, guard, verifyTurn } =
     await resolveCrewPublication(caller);
 
   try {
@@ -279,7 +280,7 @@ export async function publishCrewCommit(
       branch,
       input,
       caller.signal,
-      guard,
+      verifyTurn,
     );
 
     return receipt;

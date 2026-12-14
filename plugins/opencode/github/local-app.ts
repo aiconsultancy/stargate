@@ -478,7 +478,11 @@ function adapter(
       const access = await token(key, scope);
 
       if (scope === "publish") {
-        crew?.beforeWrite();
+        if (crew) {
+          check(options.beforeWrite, "A fresh staged snapshot is required.");
+          await options.beforeWrite();
+          crew.beforeWrite();
+        }
       }
 
       const response = await request(endpoint, access, init);

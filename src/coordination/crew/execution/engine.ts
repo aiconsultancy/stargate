@@ -2375,6 +2375,49 @@ export class CrewEngine {
     return this.inspectionConnector(native, caller.signal);
   }
 
+  public async verifyPublicationTurn(task: CrewTask, caller: CrewCaller) {
+    const { messageID } = caller;
+
+    if (!messageID) {
+      throw new CrewError(
+        "Signed publication requires a native assistant message.",
+      );
+    }
+
+    const signal = AbortSignal.any([
+      caller.signal,
+      AbortSignal.timeout(10_000),
+    ]);
+
+    try {
+      const api = await this.inspectionAPI({ ...caller, signal });
+
+      const origin = await readInputOrigin(
+        api,
+        caller.sessionID,
+        messageID,
+        signal,
+      );
+
+      const workerAgent = this.member(task.crewID).agent ?? task.crewID;
+
+      if (
+        origin === task.inputID &&
+        (await observePlacement(api, task, signal, workerAgent)) === "placed"
+      ) {
+        signal.throwIfAborted();
+
+        return;
+      }
+    } catch {
+      caller.signal.throwIfAborted();
+    }
+
+    throw new CrewError(
+      "Signed publication requires the current native turn of the placed assignment.",
+    );
+  }
+
   private async inspect(
     input: InspectInput,
     caller: CrewCaller,

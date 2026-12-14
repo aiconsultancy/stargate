@@ -21,6 +21,10 @@ import {
   type CrewSession,
   type CrewSessions,
 } from "../src/coordination/crew/execution/engine";
+import type {
+  EvidenceMessage,
+  InspectionConnector,
+} from "../src/coordination/crew/execution/reconciliation";
 import {
   crewGitSchema,
   crewTurnsSchema,
@@ -94,7 +98,7 @@ async function git(directory: string, ...args: string[]) {
   return text.trim();
 }
 
-async function fixture(crewCount = 1) {
+async function fixture(crewCount = 1, inspection?: InspectionConnector) {
   const root = await realpath(
     await mkdtemp(join(tmpdir(), "stargate-projects-")),
   );
@@ -270,16 +274,23 @@ async function fixture(crewCount = 1) {
       },
     };
 
-    return CrewEngine.open(config, client, mailer, {
-      async get() {
-        return {
-          data: {
-            mode: "primary",
-            model: { providerID: "fixture", id: "worker" },
-          },
-        };
+    return CrewEngine.open(
+      config,
+      client,
+      mailer,
+      {
+        async get() {
+          return {
+            data: {
+              mode: "primary",
+              model: { providerID: "fixture", id: "worker" },
+            },
+          };
+        },
       },
-    });
+      undefined,
+      inspection,
+    );
   };
 
   let sequence = 0;
@@ -393,9 +404,51 @@ test(
 );
 
 test(
-  "signed publication derives the exact grant from the active native crew task",
+  "signed publication binds the exact grant to the current native turn of the placed task",
   async () => {
-    const f = await fixture();
+    const history: EvidenceMessage[] = [];
+    const inbox = new Set<string>();
+
+    const f = await fixture(1, async (session) => ({
+      session: {
+        async get() {
+          return session;
+        },
+        async active() {
+          return {};
+        },
+        inbox: {
+          async list({ sessionID }) {
+            expect(sessionID).toBe(session.id);
+
+            return [...inbox].map((id) => ({ id }));
+          },
+        },
+        form: {
+          async list() {
+            return [];
+          },
+        },
+      },
+      permission: {
+        async list() {
+          return [];
+        },
+      },
+      message: {
+        async list({ sessionID, type }) {
+          expect(sessionID).toBe(session.id);
+
+          return {
+            data: history
+              .filter((message) => !type || message.type === type)
+              .toReversed(),
+            cursor: {},
+          };
+        },
+      },
+    }));
+
     const projects = await CrewProjects.open(f.options, f.factory);
     const disable = projects.enableSignedPublication();
 
@@ -434,7 +487,40 @@ test(
         resolveCrewPublication({ ...worker, agent: "build" }),
       ).rejects.toThrow();
 
-      const grant = await resolveCrewPublication(worker);
+      await expect(resolveCrewPublication(worker)).rejects.toThrow(
+        "requires a native assistant message",
+      );
+
+      const currentTurn = "msg_publication_current";
+
+      history.push(
+        {
+          id: "msg_assistant_before_task",
+          type: "assistant",
+          time: { created: 1 },
+        },
+        { id: task.inputID, type: "user", time: { created: 2 } },
+        { id: currentTurn, type: "assistant", time: { created: 3 } },
+      );
+
+      for (const messageID of [
+        "msg_missing",
+        task.inputID,
+        "msg_assistant_before_task",
+      ]) {
+        await expect(
+          resolveCrewPublication({ ...worker, messageID }),
+        ).rejects.toThrow("current native turn of the placed assignment");
+      }
+
+      const caller = { ...worker, messageID: currentTurn };
+      inbox.add(task.inputID);
+      await expect(resolveCrewPublication(caller)).rejects.toThrow(
+        "current native turn of the placed assignment",
+      );
+      inbox.delete(task.inputID);
+
+      const grant = await resolveCrewPublication(caller);
 
       expect(grant.branch).toBe("fix/TASK-42-changes");
       expect(grant.project).toBe(engine.options.projectDirectory);
@@ -445,9 +531,22 @@ test(
         "Authorised signed publication branch: fix/TASK-42-changes.",
       );
 
+      const unrelatedTurn = "msg_publication_unrelated";
+      history.push(
+        { id: "msg_unrelated_input", type: "user", time: { created: 4 } },
+        { id: unrelatedTurn, type: "assistant", time: { created: 5 } },
+      );
+
+      await expect(
+        resolveCrewPublication({ ...worker, messageID: unrelatedTurn }),
+      ).rejects.toThrow("current native turn of the placed assignment");
+      await expect(grant.verifyTurn()).rejects.toThrow(
+        "current native turn of the placed assignment",
+      );
+
       engine.state.uncertain(task.id);
       expect(grant.guard).toThrow("no longer active");
-      await expect(resolveCrewPublication(worker)).rejects.toThrow(
+      await expect(resolveCrewPublication(caller)).rejects.toThrow(
         "no longer active",
       );
     } finally {

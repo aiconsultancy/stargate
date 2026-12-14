@@ -123,9 +123,15 @@ export async function resolveCrewPublication(caller: CrewPublicationCaller) {
     );
   }
 
-  guard();
+  const verifyTurn = async () => {
+    guard();
+    await engine.verifyPublicationTurn(task, caller);
+    guard();
+  };
 
-  return { project, worktree, branch, guard };
+  await verifyTurn();
+
+  return { project, worktree, branch, guard, verifyTurn };
 }
 
 type Factory = (options: CrewOptions) => Promise<CrewEngine>;
