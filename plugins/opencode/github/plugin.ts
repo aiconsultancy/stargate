@@ -1,13 +1,11 @@
-import { Plugin } from "@opencode/plugin";
-import { fromPromise } from "@opencode/plugin/promise/adapter";
+import { createCrewPlugin } from "../crew/plugin";
 import { Error as ToolError } from "@opencode/plugin/promise/tool";
 import { effectObjectToolInput } from "../../../src/coordination/crew/input/tool-input";
 import { CrewError } from "../../../src/coordination/crew/execution/state";
 import { publishCrewCommit, signedCommitInput } from "./publication";
 
-const plugin = Plugin.define({
-  id: "stargate.signed-github-publication",
-  async setup(ctx) {
+function createSignedCrewPlugin() {
+  return createCrewPlugin(async (ctx, projects) => {
     await ctx.tool.transform((editor) => {
       editor.add({
         name: "stargate_crew_publish",
@@ -31,7 +29,9 @@ const plugin = Plugin.define({
 
           try {
             return {
-              content: JSON.stringify(await publishCrewCommit(input, context)),
+              content: JSON.stringify(
+                await publishCrewCommit(projects, input, context),
+              ),
             };
           } catch (error) {
             throw new ToolError({
@@ -44,7 +44,7 @@ const plugin = Plugin.define({
         },
       });
     });
-  },
-});
+  });
+}
 
-export default fromPromise(plugin);
+export default createSignedCrewPlugin();
