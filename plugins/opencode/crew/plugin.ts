@@ -96,9 +96,13 @@ import {
 
 // Greybeard: configured shared workers with pinned captain authority.
 // Host tools and the general HTTP API are not an OS sandbox.
-const plugin = Plugin.define({
+type RegisterPublisher = (
+  ctx: Plugin.Context,
+  projects: CrewProjects,
+) => Promise<void>;
+const plugin = {
   id: "stargate.crew",
-  async setup(ctx) {
+  async setup(ctx: Plugin.Context, registerPublisher?: RegisterPublisher) {
     // One scope owns the engine, RPC registrations and maintenance turns.
     // Every release runs in reverse order even when an earlier one fails.
     const resources = resourceScope();
@@ -685,12 +689,7 @@ const plugin = Plugin.define({
             engine.reporting.cancel(input, context.signal),
           ),
       });
-      if (process.env["STARGATE_GITHUB_APP_CONFIG"]) {
-        await resources.own(
-          async () => projects.enableSignedPublication(),
-          (dispose) => dispose(),
-        );
-      }
+      await registerPublisher?.(ctx, projects);
 
       await ctx.tool.transform((editor) => {
         editor.add({
@@ -1011,20 +1010,27 @@ const plugin = Plugin.define({
 
     return resources.close;
   },
-});
+};
 
-export default EffectPlugin.define({
-  id: plugin.id,
-  effect: (host) =>
-    Effect.gen(function* () {
-      const runtime = yield* Effect.context<never>();
-      // Greybeard: SDK 2.2.5 Promise methods discard request signals. Bridge
-      // Native wait only; remove this override when that adapter forwards them.
-      const wait = nativeWait(host.session.wait, runtime);
-      yield* fromPromise({
-        ...plugin,
-        setup: (ctx) =>
-          plugin.setup({ ...ctx, session: { ...ctx.session, wait } }),
-      }).effect(host);
-    }),
-});
+export function createCrewPlugin(registerPublisher?: RegisterPublisher) {
+  return EffectPlugin.define({
+    id: plugin.id,
+    effect: (host) =>
+      Effect.gen(function* () {
+        const runtime = yield* Effect.context<never>();
+        // Greybeard: SDK 2.2.5 Promise methods discard request signals. Bridge
+        // Native wait only; remove this override when that adapter forwards them.
+        const wait = nativeWait(host.session.wait, runtime);
+        yield* fromPromise({
+          ...plugin,
+          setup: (ctx) =>
+            plugin.setup(
+              { ...ctx, session: { ...ctx.session, wait } },
+              registerPublisher,
+            ),
+        }).effect(host);
+      }),
+  });
+}
+
+export default createCrewPlugin();

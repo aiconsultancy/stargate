@@ -42,6 +42,7 @@ import type {
   MesijClient,
   MesijMessage,
 } from "../src/coordination/crew/messaging/mesij";
+import signedPlugin from "../plugins/opencode/github/plugin";
 import plugin from "../plugins/opencode/crew/plugin";
 import {
   effectProjectToolInput,
@@ -450,13 +451,12 @@ test(
     }));
 
     const projects = await CrewProjects.open(f.options, f.factory);
-    const disable = projects.enableSignedPublication();
 
     try {
       const captain = f.captain();
       const engine = projects.get("stargate");
 
-      await expect(resolveCrewPublication(captain)).rejects.toThrow(
+      await expect(resolveCrewPublication(projects, captain)).rejects.toThrow(
         "assigned OpenCode worker session",
       );
 
@@ -484,10 +484,10 @@ test(
       };
 
       await expect(
-        resolveCrewPublication({ ...worker, agent: "build" }),
+        resolveCrewPublication(projects, { ...worker, agent: "build" }),
       ).rejects.toThrow();
 
-      await expect(resolveCrewPublication(worker)).rejects.toThrow(
+      await expect(resolveCrewPublication(projects, worker)).rejects.toThrow(
         "requires a native assistant message",
       );
 
@@ -509,18 +509,18 @@ test(
         "msg_assistant_before_task",
       ]) {
         await expect(
-          resolveCrewPublication({ ...worker, messageID }),
+          resolveCrewPublication(projects, { ...worker, messageID }),
         ).rejects.toThrow("current native turn of the placed assignment");
       }
 
       const caller = { ...worker, messageID: currentTurn };
       inbox.add(task.inputID);
-      await expect(resolveCrewPublication(caller)).rejects.toThrow(
+      await expect(resolveCrewPublication(projects, caller)).rejects.toThrow(
         "current native turn of the placed assignment",
       );
       inbox.delete(task.inputID);
 
-      const grant = await resolveCrewPublication(caller);
+      const grant = await resolveCrewPublication(projects, caller);
 
       expect(grant.branch).toBe("fix/TASK-42-changes");
       expect(grant.project).toBe(engine.options.projectDirectory);
@@ -538,7 +538,10 @@ test(
       );
 
       await expect(
-        resolveCrewPublication({ ...worker, messageID: unrelatedTurn }),
+        resolveCrewPublication(projects, {
+          ...worker,
+          messageID: unrelatedTurn,
+        }),
       ).rejects.toThrow("current native turn of the placed assignment");
       await expect(grant.verifyTurn()).rejects.toThrow(
         "current native turn of the placed assignment",
@@ -546,11 +549,10 @@ test(
 
       engine.state.uncertain(task.id);
       expect(grant.guard).toThrow("no longer active");
-      await expect(resolveCrewPublication(caller)).rejects.toThrow(
+      await expect(resolveCrewPublication(projects, caller)).rejects.toThrow(
         "no longer active",
       );
     } finally {
-      disable();
       await projects.close();
       await f.close();
     }
@@ -1342,6 +1344,7 @@ async function nativeHost(
   f: Awaited<ReturnType<typeof fixture>>,
   options: CrewOptions = f.options,
   permit: (request: unknown) => boolean = () => true,
+  entry = plugin,
 ) {
   const scope = Effect.runSync(Scope.make());
 
@@ -1432,9 +1435,7 @@ async function nativeHost(
 
   try {
     await Effect.runPromise(
-      plugin
-        .effect(stub("") as EffectPlugin.Context)
-        .pipe(Scope.provide(scope)),
+      entry.effect(stub("") as EffectPlugin.Context).pipe(Scope.provide(scope)),
     );
 
     return {
@@ -1452,12 +1453,77 @@ async function nativeHost(
   }
 }
 
+test("signed entry registers publication beside dispatch and checks the native session", async () => {
+  const f = await fixture();
+  const projects = await CrewProjects.open(f.options, f.factory);
+
+  const { task } = await projects.run(
+    {
+      op: "dispatch",
+      crew: "worker",
+      project: "stargate",
+      text: "Check publication",
+      publicationBranch: "fix/TASK-42-changes",
+    },
+    f.captain(),
+  );
+
+  await projects.close();
+
+  if (!task) {
+    throw new Error("Missing assigned task");
+  }
+
+  const host = await nativeHost(f, f.options, undefined, signedPlugin);
+
+  try {
+    expect(host.tools.has("stargate_crew")).toBe(true);
+    const publish = host.tools.get("stargate_crew_publish");
+
+    if (!publish) {
+      throw new Error("Missing signed tool");
+    }
+
+    const attempt = (session: string, agent: string) =>
+      Effect.runPromise(
+        Effect.flip(
+          publish.execute(
+            { headline: "Test" },
+            {
+              sessionID: Session.ID.make(session),
+              agent: Agent.ID.make(agent),
+              messageID: SessionMessage.ID.make("msg_project"),
+              id: Tool.CallID.make("call_project"),
+              progress: () => Effect.void,
+            },
+          ),
+        ),
+      );
+
+    expect((await attempt("ses_captain", "build")).message).toContain(
+      "assigned OpenCode worker session",
+    );
+    // The restored worker reaches placement verification before GitHub access.
+    expect(
+      (await attempt(task.workerSessionID, "crew-worker")).message,
+    ).toContain("current native turn of the placed assignment");
+    expect(host.assertions.at(-1)).toMatchObject({
+      action: "stargate_crew",
+      resources: ["publish"],
+    });
+  } finally {
+    await host.close();
+    await f.close();
+  }
+});
+
 test("actual OpenCode V2 plugin routes the configured project and retains native permission/source checks", async () => {
   const f = await fixture();
   const host = await nativeHost(f);
   const { tools, assertions, unexpected } = host;
 
   try {
+    expect(tools.has("stargate_crew_publish")).toBe(false);
     const tool = tools.get("stargate_crew");
 
     if (!tool) {

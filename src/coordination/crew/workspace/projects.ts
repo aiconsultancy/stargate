@@ -40,33 +40,22 @@ import { projectRepository, workspaceRoot } from "./workspace";
 
 const decodeProjectKey = Schema.decodeUnknownResult(effectProjectKeySchema);
 
-const signedPublicationProjects = new Set<CrewProjects>();
-
 export type CrewPublicationCaller = CrewCaller;
 
-/** Resolve through the existing crew authority. Model input never supplies identity,
- * repository, path or branch. Multiple plugin locations may share the same state.
- */
-export async function resolveCrewPublication(caller: CrewPublicationCaller) {
-  const contexts = new Map<string, CrewEngine>();
+/** Only the crew instance which registered this tool can resolve a grant. */
+export async function resolveCrewPublication(
+  projects: CrewProjects,
+  caller: CrewPublicationCaller,
+) {
+  const owner = projects.owner(caller.sessionID);
 
-  for (const projects of signedPublicationProjects) {
-    const owner = projects.owner(caller.sessionID);
-
-    if (owner !== undefined) {
-      const engine = projects.get(owner);
-      contexts.set(engine.state.path, engine);
-    }
-  }
-
-  const engine = contexts.values().next().value;
-
-  if (contexts.size !== 1 || !engine) {
+  if (owner === undefined) {
     throw new CrewError(
       "Signed publication requires an assigned OpenCode worker session.",
     );
   }
 
+  const engine = projects.get(owner);
   await engine.authorize(caller);
   const peer = engine.state.peerBySession(caller.sessionID);
   const task = peer && engine.state.activeTask(peer.crewID);
@@ -295,14 +284,6 @@ export class CrewProjects {
       );
       throw error;
     }
-  }
-
-  public enableSignedPublication() {
-    signedPublicationProjects.add(this);
-
-    return () => {
-      signedPublicationProjects.delete(this);
-    };
   }
 
   public get enabled() {

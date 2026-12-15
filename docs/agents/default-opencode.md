@@ -664,12 +664,14 @@ background scheduler: a queue left without polling stays pending.
 
 ### Optional signed GitHub publication
 
-An operator can install the separate `plugins/opencode/github` plugin for a
-delegate captain with a configured GitHub App. The root-owned App registry
+For a delegate captain with a configured GitHub App, install
+`plugins/opencode/github` **in place of** the root crew package, with the
+same crew options. Load only one crew entry. This keeps dispatch and
+publication in the same project context even on isolated plugin hosts. The root-owned App registry
 must set `crewCheckout` to the captain's exact checkout for each participating
 repository, with `directPublication: false` for the captain. Register the
 same protected registry through `STARGATE_GITHUB_APP_CONFIG` in the
-OpenCode engine environment. Leave the plugin unloaded for other ships.
+OpenCode engine environment. Use the root crew package for other ships.
 
 For a publication assignment, the captain passes the exact feature branch as
 `publicationBranch` on `stargate_crew` dispatch. That grant is kept with the

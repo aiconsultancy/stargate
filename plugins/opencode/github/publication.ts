@@ -18,6 +18,7 @@ import { spawnGit } from "../../../src/coordination/crew/workspace/git-runner";
 import {
   resolveCrewPublication,
   type CrewPublicationCaller,
+  type CrewProjects,
 } from "../../../src/coordination/crew/workspace/projects";
 
 export const signedCommitInput = Schema.Struct({
@@ -259,11 +260,12 @@ export async function publishWorktree(
 }
 
 export async function publishCrewCommit(
+  projects: CrewProjects,
   raw: unknown,
   caller: CrewPublicationCaller,
 ) {
   const { project, worktree, branch, guard, verifyTurn } =
-    await resolveCrewPublication(caller);
+    await resolveCrewPublication(projects, caller);
 
   try {
     const { adapter, repository } = await createCrewAdapter(
