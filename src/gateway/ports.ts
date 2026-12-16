@@ -157,6 +157,8 @@ export interface GatewayTransport {
   source(input: Incoming): PromptSourceContext["source"] | undefined;
   /** Prompt prefix naming the sender when no source line is sent. */
   note(job: Job): string | undefined;
+  /** Registration policy only. Never include chat content or sender evidence. */
+  readonly fleetInstructions?: string;
   instructions?(job: Job): string;
   turnStatus?(job: Job): IrcTurnStatus | undefined;
   progressRequest?(job: Job): string | undefined;

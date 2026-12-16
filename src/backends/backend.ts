@@ -248,6 +248,11 @@ export interface AgentBackend {
     title: string;
     signal: AbortSignal;
   }): Promise<string>;
+  /** True only when the verified pin supplies the full policy outside chat history. */
+  syncFleetInstructions?(
+    policy: string | undefined,
+    signal: AbortSignal,
+  ): Promise<boolean>;
   /** Read native state before the gateway submits a new turn. */
   checkPromptAdmission?(sessionId: string, signal: AbortSignal): Promise<void>;
   prompt(
@@ -512,6 +517,8 @@ export type BackendContext = {
   log?: Pick<Logger, "info" | "warn">;
   /** Verify the stored policy before prompting a restricted participant session. */
   participant?: true;
+  /** A shared root cannot retain transport-specific guidance. */
+  sharedPin?: boolean;
   workingAgreement?: {
     createNotice(): (conversationID: string) => Promise<string | undefined>;
     owns(conversationID: string): boolean;

@@ -71,6 +71,7 @@ const lockCommand: NonNullable<
 type Call = { input: string; text: string; context?: PromptSourceContext };
 
 class Native implements AgentBackend {
+  syncFleetInstructions?: NonNullable<AgentBackend["syncFleetInstructions"]>;
   readonly calls: Call[] = [];
   readonly makers = new Map<string, NativeMaker[]>();
   readonly finishedCrew = new Map<
@@ -1187,6 +1188,34 @@ test("fleet results: explicit peer chat remains agent context and forged native/
   ).toHaveLength(0);
 });
 
+test("fleet guidance stays separate from verified Teams and IRC inputs when installed", async () => {
+  const f = await world();
+  const policies: (string | undefined)[] = [];
+
+  const install = async (policy: string | undefined) => {
+    policies.push(policy);
+
+    return true;
+  };
+
+  f.atlas.syncFleetInstructions = install;
+  f.captain.syncFleetInstructions = install;
+  await f.begin();
+  await f.processNext(f.targetIrc.gateway, f.captainStore);
+  expect(policies).toEqual([
+    f.teams.transport.fleetInstructions,
+    f.targetIrc.registration.transport.fleetInstructions,
+  ]);
+  expect(policies[0]).toContain("Fleet rank: rear_admiral");
+  expect(policies[1]).toContain("Fleet rank: captain");
+  expect(policies.join("")).not.toContain("Implement the agreed issue");
+  expect(f.atlas.calls[0]?.text).not.toContain("Fleet rank:");
+  expect(f.atlas.calls[0]?.context?.source.authority).toBe("human");
+  expect(f.captain.calls[0]?.text).not.toContain("Fleet rank:");
+  expect(f.captain.calls[0]?.text).toContain("Implement the agreed issue");
+  expect(f.captain.calls[0]?.context?.source.authority).toBe("agent");
+});
+
 test("fleet results stay disabled when not opted in", async () => {
   const f = await world(false);
   await f.begin();
@@ -1194,7 +1223,7 @@ test("fleet results stay disabled when not opted in", async () => {
   expect(f.packets[0]).toContain("] @captain: ");
   const job = await f.processNext(f.targetIrc.gateway, f.captainStore);
   expect(job.fleet).toBeUndefined();
-  expect(f.targetIrc.registration.transport.instructions?.(job)).toContain(
+  expect(f.captain.calls[0]?.text).toContain(
     "Tag another fleet agent with its current @nick",
   );
   await f.targetResults.poll(signal());

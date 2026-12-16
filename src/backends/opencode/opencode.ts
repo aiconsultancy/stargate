@@ -88,6 +88,7 @@ import {
 } from "./opencode-history";
 import { OpenCodeQuestions } from "./questions";
 import { OpenCodeReviews } from "./reviews";
+import { syncFleetInstructions } from "./instruction-context";
 
 type Config = typeof opencodeBackendSchema.Type;
 
@@ -431,6 +432,7 @@ export class OpenCodeBackend implements AgentBackend {
     crewActivity?: OpenCodeCrewActivity,
     private readonly log?: BackendContext["log"],
     private readonly participant?: true,
+    private readonly sharedPin = false,
   ) {
     const options = {
       baseUrl: config.url,
@@ -971,6 +973,22 @@ export class OpenCodeBackend implements AgentBackend {
     }
 
     return { status: "uncertain" };
+  }
+
+  public async syncFleetInstructions(
+    policy: string | undefined,
+    signal: AbortSignal,
+  ) {
+    if (!this.sessionID || this.participant) {
+      return false;
+    }
+
+    return syncFleetInstructions(
+      this.serverClient,
+      this.sessionID,
+      this.sharedPin ? undefined : policy,
+      signal,
+    );
   }
 
   public async checkPromptAdmission(sessionId: string, signal: AbortSignal) {
