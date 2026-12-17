@@ -129,12 +129,14 @@ export class CaptainTranscriptRecords {
 
     // Native ownership selects both source and delivery mode. Digest catch-ups
     // Commit as locally delivered rows, never as pending Slack work.
+    // Only the recovery row retains IRC progress provenance.
     for (const reply of input.replies) {
       if (
         this.db
           .query(`INSERT OR IGNORE INTO jobs
-        (eventId,botKey,conversation,channel,thread,replyParent,user,project_chat_context,text,status,response,output_files,deferDelivery,sent)
-        SELECT ?,botKey,conversation,channel,thread,replyParent,user,project_chat_context,'',
+        (eventId,botKey,conversation,channel,thread,replyParent,ircRequestChannel,user,project_chat_context,text,status,response,output_files,deferDelivery,sent)
+        SELECT ?,botKey,conversation,channel,thread,replyParent,
+        CASE WHEN reply_wait_until IS NOT NULL THEN ircRequestChannel END,user,project_chat_context,'',
         ${storedReplyStatus},?,?,deferDelivery,
         CASE WHEN deferDelivery=1 THEN ? ELSE 0 END
         FROM jobs WHERE botKey=? AND id=?`)
@@ -149,6 +151,32 @@ export class CaptainTranscriptRecords {
       ) {
         throw new TranscriptConflict();
       }
+    }
+
+    this.reconcileReplies(input);
+  }
+
+  /** An inconsistent projection may already include later native work.
+   * Keep the previous cursor until the outbox includes the missing job's
+   * reply or the bounded wait expires. All changes share the cursor transaction.
+   */
+  private reconcileReplies(input: CaptainTranscript) {
+    const waiting = this.db
+      .query<{ id: number; until: number }, [string, string]>(
+        `SELECT id,reply_wait_until AS until FROM jobs
+         WHERE botKey=? AND pinned_session=? AND reply_wait_until IS NOT NULL`,
+      )
+      .all(input.botKey, input.sessionID);
+
+    for (const { id, until } of waiting) {
+      if (
+        Date.now() < until &&
+        !input.replies.some((reply) => reply.job === id)
+      ) {
+        throw new TranscriptConflict();
+      }
+
+      this.db.query("UPDATE jobs SET reply_wait_until=NULL WHERE id=?").run(id);
     }
   }
 

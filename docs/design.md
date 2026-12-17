@@ -590,6 +590,18 @@ for queued and running captain requests and never broadcasts to old mappings.
 Targeted per-thread transcript repair does not support pinned captains and
 fails without writing state.
 
+For an IRC request, a public OpenCode prompt result and an empty answer in
+settled history can disagree. A newer native turn can already be visible.
+The gateway retries the history read after 100, 200 and 400 ms and checks
+the current job's own public entries. When they remain unavailable, the
+delayed response records a 30-second deadline in `jobs.reply_wait_until`.
+The original job, its native input and its pinned session identify the wait.
+Until that deadline, a cursor update must also queue the missing job's
+reply in the same transaction. A stale read rolls back and catch-up backs
+off. This also applies after a restart. After the deadline, other replies
+can proceed even if the missing answer never became readable. The gateway
+does not publish unverified text to fill that gap.
+
 ### Ordinary thread-scoped bots
 
 A mapped OpenCode session can continue after its Slack turn ends. Background

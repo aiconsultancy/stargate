@@ -2,6 +2,9 @@ import type { FleetJob, NativeMaker } from "../coordination/fleet/protocol";
 import type { NotificationContext } from "../notifications/preferences/notifications";
 import type { InboundReaction } from "../shared/reactions";
 import type { RequestFailure } from "../shared/request-failure";
+import type { TurnStage } from "../shared/turn-progress";
+import type { PublishedFile } from "../chat/attachments/attachments";
+import type { CaptainTranscript } from "./captain-transcript-store";
 import type { JobStatus } from "./job-status";
 import type { ProjectChatInput } from "./project-chat-input";
 
@@ -54,4 +57,14 @@ export type Job = Incoming & {
   failure?: RequestFailure | null;
   input?: string | null;
   makers?: NativeMaker[];
+  progressStage?: TurnStage | null;
+};
+
+export type ReplyOptions = {
+  keep?: number;
+  transcript?: { from: string | undefined; cursor: string };
+  captain?: CaptainTranscript;
+  replyWaitUntil?: number;
+  outcome?: "delayed" | "no-output";
+  files?: PublishedFile[];
 };

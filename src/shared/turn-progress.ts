@@ -4,6 +4,8 @@ const descriptions = {
   clarified: "OpenCode closed the clarification.",
   waiting: "Waiting for a clarification answer.",
   completed: "OpenCode finished this request.",
+  delayed: "Stargate could not yet confirm a reply in session history.",
+  "no-output": "OpenCode finished this request without a reply.",
   submitting: "OpenCode has not confirmed receipt.",
   accepted:
     "OpenCode accepted the request. Delivery to the model is unconfirmed.",

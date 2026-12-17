@@ -5,7 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lockInstance } from "../src/app/runtime";
 import { openStore } from "../src/app/open-store";
-import { JobTransitionRefused, type Store } from "../src/gateway/store";
+import {
+  JobTransitionRefused,
+  type Store,
+  TranscriptConflict,
+} from "../src/gateway/store";
 
 test("state survives reopening and exclusive lock prevents two owners", async () => {
   const directory = await mkdtemp(join(tmpdir(), "stargate-test-"));
@@ -124,6 +128,63 @@ function queued(store: Store, eventId = "event") {
 
   return job.id;
 }
+
+test("captain reply waits migrate, survive restart and expire without blocking later work", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "stargate-reply-"));
+  const path = join(directory, "state.sqlite");
+
+  try {
+    const initial = openStore(path);
+    const id = queued(initial);
+    initial.captainCursor("bot", "pin");
+    const from = initial.baselineCaptain("bot", "pin", "start");
+    initial.close();
+    const legacy = new Database(path);
+    legacy.exec(
+      "DROP INDEX jobs_waiting_reply; ALTER TABLE jobs DROP COLUMN reply_wait_until",
+    );
+    legacy.close();
+    const migrated = openStore(path);
+    expect(migrated.running(id, "hello", "pin")).toBe(true);
+    migrated.saveInput("bot", id, "prompt", "pin");
+
+    const later = {
+      botKey: "bot",
+      sessionID: "pin",
+      from,
+      cursor: "later",
+      owner: null,
+      replies: [],
+    };
+
+    const replyWaitUntil = Date.now() + 30_000;
+    expect(() =>
+      migrated.respond(id, [], "history", { captain: later, replyWaitUntil }),
+    ).toThrow(TranscriptConflict);
+    expect(migrated.captainCursor("bot", "pin")).toEqual(from);
+    migrated.respond(id, [], "history", { replyWaitUntil, outcome: "delayed" });
+    migrated.finish(id);
+    migrated.close();
+    const resumed = openStore(path);
+
+    try {
+      expect(resumed.requestProgress("bot", id)[0]?.stage).toBe("delayed");
+      expect(() => resumed.appendCaptainTranscript(later)).toThrow(
+        TranscriptConflict,
+      );
+      expect(resumed.captainCursor("bot", "pin")).toEqual(from);
+      const expired = new Database(path);
+      expired.exec("UPDATE jobs SET reply_wait_until=1");
+      expired.close();
+      expect(resumed.appendCaptainTranscript(later)).toBe(true);
+      expect(resumed.captainCursor("bot", "pin").cursor).toBe("later");
+    } finally {
+      resumed.close();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("a reply is stored only for a running job", () => {
   const store = openStore(":memory:");

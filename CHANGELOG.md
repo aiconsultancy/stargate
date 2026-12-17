@@ -22,6 +22,11 @@
 
 ### Changes
 
+- IRC retries OpenCode history when a later turn appears before a request's
+  own answer. Empty turns no longer add a placeholder message to chat.
+  Eligible notices report delayed and empty replies. Quiet registrations
+  and servers without message tags omit both notices. If history stays
+  incomplete, the shared cursor can move on after 30 seconds.
 - Captains can schedule a durable command-channel check-in. A missed acknowledgement wakes the rear admiral once after ten minutes.
 
 - An IRC registration with Fleet Control can serve bounded OpenCode history over
