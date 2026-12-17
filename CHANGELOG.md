@@ -17,10 +17,16 @@
     registration's pinned OpenCode engine.
   - GitHub App registry entries can select an exact protected squash-merge target. Existing `mergeCheckout` entries still use their repository’s default branch.
   - `crewCheckout` opts a repository into signed crew publication via a separately installed OpenCode plugin.
+  - `team.crew[].scheduling` defaults to `shared`. Choose `human` to reserve a worker for explicit requests. `agentDispatch.humanDirectedCaptains` defaults to no exclusions and keeps listed captains out of automatic Ready offers.
 - Default changes: none.
 - Enabled by default: none.
 
 ### Changes
+
+- Captains can reserve crew for human-directed work and hand off staged
+  interactive edits for signed publication. An optional hand-off binds a
+  request to its session, branch, HEAD and workspace fingerprint. Retrying
+  the same request points back to the existing task.
 
 - IRC retries OpenCode history when a later turn appears before a request's
   own answer. Empty turns no longer add a placeholder message to chat.
