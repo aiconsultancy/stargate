@@ -48,6 +48,25 @@ qualifies. A crew completion wake can still return a
 [deferred crew result](#deferred-crew-results) in its final answer, which
 needs no fleet tool.
 
+## Fleet instructions and compaction
+
+Stargate keeps the complete IRC or Teams fleet policy in the OpenCode
+session instruction entry `stargate.fleet` when one registration owns the
+pinned session. Reserve this key for Stargate. OpenCode supplies the entry
+to the model and carries it across compaction, even if the summary omits
+every rule. Earlier copies in chat history remain until normal compaction.
+
+Before each new gateway turn, Stargate checks the entry on the verified
+session. It writes and reads back any change, including removal when the
+policy is disabled or the pin becomes shared. A failed verification stops
+the turn before submission. After changing a registration, let the gateway
+process a turn before using that session directly.
+
+Shared pins, unpinned sessions and adapters without session instructions
+retain the complete inline policy. Sender identity, original message
+references, project permissions and attachments stay with each request.
+Admission, human approval and native tool checks still apply independently.
+
 ## Configure the gateway and plugin
 
 The optional IRC `fleetControl` object declares a private socket, shared private

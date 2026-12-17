@@ -1,3 +1,4 @@
+import { ClientError, type OpenCodeClient } from "@opencode/client";
 import { posix, win32 } from "node:path";
 import { Result, Schema } from "effect";
 import { settingsStruct } from "../../config/settings-schema";
@@ -128,4 +129,77 @@ export function isNativeInstructionContext(
   }
 
   return true;
+}
+
+const fleetKey = "stargate.fleet";
+
+/**
+ * OpenCode folds API instruction entries into its system baseline on compaction.
+ * Check the actual session on every turn, including the first after a restart.
+ * Never infer installation from a previous prompt, transcript or summary.
+ */
+export async function syncFleetInstructions(
+  client: OpenCodeClient,
+  sessionID: string,
+  policy: string | undefined,
+  signal: AbortSignal,
+) {
+  const entries = client.experimental.session.instructions.entry;
+
+  const read = async () => {
+    const list = await entries.list({ sessionID }, { signal });
+
+    const value = list.find((entry) => entry.key === fleetKey);
+
+    if (value && typeof value.value !== "string") {
+      throw new Error("Invalid fleet instructions");
+    }
+
+    return value?.value;
+  };
+
+  signal.throwIfAborted();
+
+  try {
+    const current = await read().catch(async (error: unknown) => {
+      // A non-JSON response alone cannot establish that the route is absent.
+      if (
+        error instanceof ClientError &&
+        error.reason === "UnsupportedContentType"
+      ) {
+        const { version } = await client.server.info({ signal });
+
+        if (Bun.semver.satisfies(version, ">=2.0.0 <2.3.0")) {
+          return false;
+        }
+      }
+
+      throw error;
+    });
+
+    if (current === false) {
+      return false;
+    }
+
+    if (current !== policy) {
+      if (policy === undefined) {
+        await entries.remove({ sessionID, key: fleetKey }, { signal });
+      } else {
+        await entries.put(
+          { sessionID, key: fleetKey, value: policy },
+          { signal },
+        );
+      }
+
+      if ((await read()) !== policy) {
+        throw new Error("Policy mismatch");
+      }
+    }
+
+    return policy !== undefined;
+  } catch {
+    // Never submit a conflicting inline copy after an uncertain native write.
+    signal.throwIfAborted();
+    throw new Error("Cannot verify OpenCode fleet instructions");
+  }
 }

@@ -393,6 +393,11 @@ test("a Slack decision resolved during startup reaches Fleet Audit after IRC bin
   const running = Effect.runPromise(
     serve({ dataDirectory, bots: [pinned], irc: [irc] }, silent, stop.signal, {
       ...dependencies,
+      backend: (config, context) => {
+        expect(context.sharedPin).toBe(true);
+
+        return dependencies.backend(config, context);
+      },
       slack: (config, log) => ({
         ...dependencies.slack(config, log),
         async start(_accept, _log, controls) {

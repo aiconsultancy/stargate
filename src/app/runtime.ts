@@ -426,12 +426,23 @@ export function listenForReload(
   };
 }
 
+function registrationPins(config: ServeConfig) {
+  return [
+    ...config.bots,
+    ...(config.teams ?? []),
+    ...(config.irc ?? []),
+  ].flatMap(({ backend }) =>
+    backend.type === "opencode" && backend.sessionID ? [backend.sessionID] : [],
+  );
+}
+
 /** Each registration's backend, with its Fleet API turn activity recorder. */
 function registrationBackends(
   config: ServeConfig,
   log: Logger,
   dependencies: RuntimeDependencies,
 ) {
+  const pins = registrationPins(config);
   // Officer turn activity is collected only for the Fleet API to serve.
   const activity = config.api ? createActivityHub() : undefined;
 
@@ -458,6 +469,12 @@ function registrationBackends(
           {
             dataDirectory,
             log: log.child({ backend: registration.id }),
+            ...(registration.backend.type === "opencode" &&
+              registration.backend.sessionID && {
+                sharedPin:
+                  pins.indexOf(registration.backend.sessionID) !==
+                  pins.lastIndexOf(registration.backend.sessionID),
+              }),
             ...(activity && {
               activity: activity.recorder(registration.id),
               ...(registration.role !== "crew" &&
@@ -781,16 +798,7 @@ export function serve(
             Effect.promise(async () => {
               const control = new DrainRuntime({
                 dataDirectory: config.dataDirectory,
-                pinnedSessions: () =>
-                  [
-                    ...config.bots.map((bot) => bot.backend),
-                    ...(config.teams ?? []).map((teams) => teams.backend),
-                    ...(config.irc ?? []).map((irc) => irc.backend),
-                  ].flatMap((backend) =>
-                    "sessionID" in backend && backend.sessionID
-                      ? [backend.sessionID]
-                      : [],
-                  ),
+                pinnedSessions: () => registrationPins(config),
                 discover: () => discoverCrews(config as Config, true),
                 warn: (message) => {
                   log.warn(message);

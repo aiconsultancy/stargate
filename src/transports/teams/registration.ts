@@ -247,7 +247,7 @@ export class TeamsRegistration {
         };
       },
       note: () => {},
-      instructions: (job) => teamsProjectInstructions(config, job),
+      ...teamsProjectInstructions(config),
     };
     this.delivery = {
       ...(presence && {

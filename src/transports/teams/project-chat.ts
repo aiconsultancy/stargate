@@ -478,11 +478,12 @@ async function agentProjectFiles(
   return { documents: [], missingLibraryFile: uploaded || referenced };
 }
 
-export function teamsProjectInstructions(config: TeamsConfig, job: Job) {
-  return [
-    job.projectChat && projectChatInstructions(job.projectChat),
-    config.fleetPolicy && fleetInstructions(config.fleetPolicy),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+export function teamsProjectInstructions(config: TeamsConfig) {
+  return {
+    ...(config.fleetPolicy && {
+      fleetInstructions: fleetInstructions(config.fleetPolicy),
+    }),
+    instructions: (job: Job) =>
+      job.projectChat ? projectChatInstructions(job.projectChat) : "",
+  };
 }

@@ -108,7 +108,11 @@ import {
 } from "./store";
 import { LiveReply } from "./streaming";
 import { startTurnFeedback } from "./quota-notice";
-import { ThreadContextUnavailable, withThreadContext } from "./thread-context";
+import {
+  type ThreadContext,
+  ThreadContextUnavailable,
+  withThreadContext,
+} from "./thread-context";
 import {
   type Transcriber,
   TranscriptionUnavailable,
@@ -2526,17 +2530,6 @@ export class Gateway {
           signal.throwIfAborted();
           const pinned = this.backend.sessionID;
           session = pinned ? undefined : this.store.session(job.conversation);
-          let text = job.text;
-
-          if (job.notification?.note) {
-            text = `${job.notification.note}\n\n${text}`;
-          }
-
-          const instructions = transport.instructions?.(job);
-
-          if (instructions) {
-            text = `${instructions}\n\n${text}`;
-          }
 
           // Chat messages only. Digest runs have no thread.
           const source = job.deferDelivery
@@ -2545,6 +2538,65 @@ export class Gateway {
 
           const sourceContext: PromptSourceContext | undefined =
             pinned && source ? { source } : undefined;
+
+          let history: ThreadContext | undefined;
+
+          // Greybeard: pinned turns carry IDs only; missing history needs explicit retrieval.
+          if (!pinned && !session && bot) {
+            // Roots (including scheduled runs) have no earlier thread messages.
+            if (
+              bot.threadContext &&
+              source &&
+              !source.reaction &&
+              source.message !== job.thread
+            ) {
+              if (!this.slack.threadContext) {
+                throw new ThreadContextUnavailable();
+              }
+
+              history = await this.slack.threadContext({
+                channel: job.channel,
+                thread: job.thread,
+                before: source.message,
+                user: job.user,
+                botUser: this.identity.user,
+                appId: bot.slack.appId,
+                team: this.identity.team,
+                signal,
+              });
+
+              signal.throwIfAborted();
+            }
+          }
+
+          session = await this.ensureTurnSession(
+            session,
+            pinned,
+            job,
+            `${botDisplayName(config)} (${job.deferDelivery ? "scheduled" : transport.name} ${job.channel})`,
+            signal,
+          );
+
+          signal.throwIfAborted();
+          await this.backend.checkPromptAdmission?.(session, signal);
+          signal.throwIfAborted();
+
+          const policy = transport.fleetInstructions;
+
+          const installed =
+            pinned &&
+            (await this.backend.syncFleetInstructions?.(policy, signal));
+
+          signal.throwIfAborted();
+
+          let text = [
+            transport.instructions?.(job),
+            installed ? undefined : policy,
+            job.notification?.note,
+            job.text,
+          ]
+            .filter((part) => part !== undefined && part !== "")
+            .join("\n\n");
 
           // Unpinned adapters, including Pi, do not receive ordinary source context.
           if (!pinned && source?.reaction) {
@@ -2565,46 +2617,9 @@ export class Gateway {
             text = `${textMentionNote(job.textMention)}\n\n${text}`;
           }
 
-          // Greybeard: pinned turns carry IDs only; missing history needs explicit retrieval.
-          if (!pinned && !session && bot) {
-            // Roots (including scheduled runs) have no earlier thread messages.
-            if (
-              bot.threadContext &&
-              source &&
-              !source.reaction &&
-              source.message !== job.thread
-            ) {
-              if (!this.slack.threadContext) {
-                throw new ThreadContextUnavailable();
-              }
-
-              const history = await this.slack.threadContext({
-                channel: job.channel,
-                thread: job.thread,
-                before: source.message,
-                user: job.user,
-                botUser: this.identity.user,
-                appId: bot.slack.appId,
-                team: this.identity.team,
-                signal,
-              });
-
-              text = withThreadContext(text, history);
-              signal.throwIfAborted();
-            }
+          if (history) {
+            text = withThreadContext(text, history);
           }
-
-          session = await this.ensureTurnSession(
-            session,
-            pinned,
-            job,
-            `${botDisplayName(config)} (${job.deferDelivery ? "scheduled" : transport.name} ${job.channel})`,
-            signal,
-          );
-
-          signal.throwIfAborted();
-          await this.backend.checkPromptAdmission?.(session, signal);
-          signal.throwIfAborted();
 
           if (!pinned && transport.sessionReady) {
             await transport.sessionReady(session, signal).catch(() => {});
