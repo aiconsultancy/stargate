@@ -280,11 +280,16 @@ async function closePull(
       field(result, "state") === "closed" &&
         field(result, "merged") === false &&
         field(result, "head", "sha") === head,
-      "PR closure at the expected head is unconfirmed. Inspect the remote state before retrying.",
+      "GitHub may have changed the PR, but did not confirm an unmerged close at the expected head. Inspect the remote state before retrying.",
     );
   }
 
-  return { pullRequest: request.pr, headSHA: head, closed: true };
+  return {
+    pullRequest: request.pr,
+    headSHA: head,
+    closed: true,
+    alreadyClosed: state === "closed",
+  };
 }
 
 async function publishCommit(

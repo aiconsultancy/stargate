@@ -373,10 +373,19 @@ test("closing an App PR sends only the closed state and a retry reads it back", 
   };
 
   expect(() => officerRequest(closeArgs)).toThrow("--expected-head");
+  expect(() =>
+    officerRequest([...closeArgs, "--expected-head", head, "--input", "/tmp"]),
+  ).toThrow("unavailable");
   const result = { pullRequest: 8, headSHA: head, closed: true };
 
-  expect(await runGitHubOperation(adapter, closeRequest)).toEqual(result);
-  expect(await runGitHubOperation(adapter, closeRequest)).toEqual(result);
+  expect(await runGitHubOperation(adapter, closeRequest)).toEqual({
+    ...result,
+    alreadyClosed: false,
+  });
+  expect(await runGitHubOperation(adapter, closeRequest)).toEqual({
+    ...result,
+    alreadyClosed: true,
+  });
   expect(requests).toEqual(["GET", "PATCH", "GET"]);
 });
 
@@ -412,7 +421,7 @@ test("close reports an unconfirmed outcome if the head moved during the write", 
       : pull;
 
   await expect(runGitHubOperation(adapter, closeRequest)).rejects.toThrow(
-    "closure at the expected head is unconfirmed",
+    "did not confirm an unmerged close at the expected head",
   );
 });
 
