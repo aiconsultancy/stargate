@@ -66,6 +66,13 @@ until compaction even after an entry changes. Stargate refuses to reuse a
 session with a conflicting entry, including on retry. Do not edit or delete
 the reserved entry manually, as that hides the conflict from Stargate.
 
+**Upgrading from the first implementation in #483:** Before resuming
+intake, pin a fresh session for any officer whose entry may have changed
+or been removed, including automatic removal after disabling the policy
+or sharing the pin. If the history is uncertain, use a fresh pin. The
+entry list cannot identify an old system baseline after removal. Sessions
+that have only ever used inline guidance can keep their existing pins.
+
 Shared pins, unpinned sessions and adapters without session instructions
 retain the complete inline policy. Sender identity, original message
 references, project permissions and attachments stay with each request.
