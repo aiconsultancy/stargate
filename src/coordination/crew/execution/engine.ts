@@ -3402,13 +3402,70 @@ export class CrewEngine {
     }
   }
 
+  private async verifyHandoff(
+    input: Extract<CrewInput, { op: "dispatch" }>,
+    caller: CrewCaller,
+  ) {
+    const handoff = input.handoff;
+
+    if (!handoff) {
+      return;
+    }
+
+    this.state.checkHandoff(handoff.requestID);
+    const current = this.state.peer(input.crew);
+    const directory = this.options.worktrees[input.crew];
+
+    if (!input.humanRequest || !input.publicationBranch) {
+      throw new CrewError(
+        "A hand-off needs a human request and an exact publication branch.",
+      );
+    }
+
+    if (
+      !directory ||
+      this.member(input.crew).backend ||
+      current?.status !== "ready" ||
+      current.sessionID !== handoff.sessionID
+    ) {
+      throw new CrewError(
+        "A hand-off needs an existing OpenCode session in the configured worktree.",
+      );
+    }
+
+    if (input.queue || this.state.queuedTasks(input.crew).length > 0) {
+      throw new CrewError(
+        "A hand-off requires no queue. Finish pending assignments first.",
+      );
+    }
+
+    const root = await workspaceRoot(
+      directory,
+      this.options.captainDirectory,
+      this.options.projectDirectory,
+      caller.signal,
+    );
+
+    const snapshot = await inspectWorkspace(root, input.crew, caller.signal);
+
+    if (
+      root !== resolve(directory) ||
+      snapshot.head !== handoff.head ||
+      snapshot.branch !== input.publicationBranch ||
+      snapshot.fingerprint !== handoff.fingerprint ||
+      snapshot.nested
+    ) {
+      throw new CrewError(
+        "Hand-off workspace changed or is ambiguous. Inspect the branch, HEAD and changes again.",
+      );
+    }
+  }
+
   private async dispatch(
     input: Extract<CrewInput, { op: "dispatch" }>,
     caller: CrewCaller,
     assignmentPreamble: string,
   ): Promise<CrewResult> {
-    const messageID = caller.messageID;
-    const held = this.drain();
     const branch = input.publicationBranch;
     const member = this.member(input.crew);
 
@@ -3419,49 +3476,15 @@ export class CrewEngine {
     }
 
     if (input.handoff) {
-      this.state.checkHandoff(input.handoff.requestID);
-      const current = this.state.peer(input.crew);
-      const directory = this.options.worktrees[input.crew];
-
-      if (
-        !directory ||
-        !input.humanRequest ||
-        !branch ||
-        member.backend ||
-        input.queue ||
-        held ||
-        current?.status !== "ready" ||
-        current.sessionID !== input.handoff.sessionID ||
-        this.state.queuedTasks(input.crew).length > 0
-      ) {
-        throw new CrewError(
-          "A hand-off needs a human request, an existing OpenCode session, an exact branch and no queue or drain.",
-        );
-      }
-
-      const root = await workspaceRoot(
-        directory,
-        this.options.captainDirectory,
-        this.options.projectDirectory,
-        caller.signal,
-      );
-
-      const snapshot = await inspectWorkspace(root, input.crew, caller.signal);
-
-      if (
-        root !== resolve(directory) ||
-        snapshot.head !== input.handoff.head ||
-        snapshot.branch !== branch ||
-        snapshot.fingerprint !== input.handoff.fingerprint ||
-        snapshot.nested
-      ) {
-        throw new CrewError(
-          "Hand-off workspace changed or is ambiguous. Inspect the branch, HEAD and changes again.",
-        );
-      }
+      await this.verifyHandoff(input, caller);
     }
 
-    const originInputID = await this.dispatchOrigin(caller, messageID);
+    const originInputID = await this.dispatchOrigin(caller, caller.messageID);
+    const held = this.drain();
+
+    if (held && input.handoff) {
+      throw new CrewError("Retry the hand-off after maintenance finishes.");
+    }
 
     const parts = {
       preamble: branch

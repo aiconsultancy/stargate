@@ -127,6 +127,7 @@ export async function resolveCrewPublication(
       );
 
       if (
+        current.nested ||
         current.head !== handoff.head ||
         current.fingerprint !== handoff.fingerprint ||
         current.branch !== branch
