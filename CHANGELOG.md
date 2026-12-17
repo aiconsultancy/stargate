@@ -22,6 +22,10 @@
 
 ### Changes
 
+- IRC retries OpenCode history when a later turn appears before a request's
+  own answer. Empty turns no longer add a placeholder message to chat.
+  Eligible completion notices can carry `+stargate/result=no-output`.
+
 - Captains can schedule a durable command-channel check-in. A missed acknowledgement wakes the rear admiral once after ten minutes.
 
 - An IRC registration with Fleet Control can serve bounded OpenCode history over

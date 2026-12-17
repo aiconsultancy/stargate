@@ -233,6 +233,9 @@ export function initializeStoreSchema(db: Database) {
 
   db.run("CREATE INDEX IF NOT EXISTS jobs_input ON jobs(botKey,input)");
   column("jobs", "pinned_session", "TEXT");
+  column("jobs", "reply_wait_until", "INTEGER");
+  db.run(`CREATE INDEX IF NOT EXISTS jobs_waiting_reply ON jobs(botKey,pinned_session)
+    WHERE reply_wait_until IS NOT NULL`);
   db.run(`CREATE INDEX IF NOT EXISTS jobs_running_pin ON jobs(pinned_session)
     WHERE status='running'`);
   // Newest native message accounted for in Slack; NULL needs a baseline.

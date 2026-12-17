@@ -893,9 +893,19 @@ the suffix `,disconnected` while its event stream is offline. The gateway
 may skip intermediate observations. A follow-up notice that only reports
 the lack of a confirmed backend observation carries no progress stage.
 
+- A pinned OpenCode request can report `reply` with
+  `+stargate/result=delayed` while the gateway waits for its own answer in
+  history. This notice requires no user action. A recovered answer uses the
+  usual reply route, followed by `completed` for the original request once
+  delivery is confirmed.
 - `completed` means the gateway settled the stored successful response using
   its usual delivery receipts. This can follow resumed delivery after a
   restart. An unconfirmed send with a receipt outstanding remains pending.
+  When an OpenCode turn finishes without public text or files, its terminal
+  notice can also carry `+stargate/result=no-output`. The gateway sends no
+  placeholder chat message. An intentional silent directive or a reaction
+  alone keeps the ordinary completion marker. Clients can ignore the extra
+  tag and still fold the notice into the request.
 - `failed` means the gateway stored a known request failure, such as a
   provider rejection, a timeout or an accepted Stop. The error reply has its
   own delivery path and may still be pending. A delivery retry may repeat
@@ -911,6 +921,14 @@ request message ID for a marker. Final replies and native questions keep their
 existing thread routing, and `+typing` remains scoped to the channel or DM.
 See the [loopback IRC transcript](../tests/fixtures/irc-progress.irc) for two
 requests in the same thread, an ordinary notice and the final replies.
+
+If OpenCode reports public text but the final history read has no answer
+for this request, Stargate retries the read. A reply from a later native
+turn does not answer a pinned request. If the answer remains missing,
+the gateway schedules history catch-up. On a pinned session it reports the
+delay through the request's progress notice when enabled.
+It never repeats the prompt. See [pinned captains](design.md#pinned-captains)
+for the recovery window.
 
 ### Agent dispatch tags
 

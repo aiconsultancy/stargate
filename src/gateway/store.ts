@@ -280,7 +280,6 @@ export class Store {
         throw new Error("Native input could not be recorded");
       }
 
-      // Failed initial baselines still have a durable, owned lower bound.
       if (sessionID) {
         this.captainTranscripts.anchorInput(botKey, sessionID, input, id);
       }
@@ -684,6 +683,7 @@ export class Store {
       keep?: number;
       transcript?: { from: string | undefined; cursor: string };
       captain?: CaptainTranscript;
+      replyWaitUntil?: number;
       files?: PublishedFile[];
     } = {},
   ) {
@@ -711,7 +711,7 @@ export class Store {
 
       this.db
         .query(
-          "UPDATE jobs SET started=1,status='responding',response=?,failure=?,sent=0,output_files=? WHERE id=? AND status='running'",
+          "UPDATE jobs SET started=1,status='responding',response=?,failure=?,sent=0,output_files=?,reply_wait_until=? WHERE id=? AND status='running'",
         )
         .run(
           JSON.stringify(response),
@@ -719,10 +719,10 @@ export class Store {
           !cancelled && !failure && options.files?.length
             ? JSON.stringify(options.files)
             : null,
+          cancelled ? null : (options.replyWaitUntil ?? null),
           id,
         );
 
-      // A moved cursor means another writer queued some of this text.
       if (
         options.transcript &&
         this.db

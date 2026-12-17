@@ -137,10 +137,15 @@ const catchUpReadMs = 5 * 60 * 1000;
 // Short retries let a just-settled turn receive its final completion mark.
 const finalReadDelaysMs = [100, 200, 400];
 
+// A bad history projection must not strand later requests on a shared pin.
+const replyWaitMs = 30_000;
+
 const gapNote =
   "_Stargate could not find its last delivered message in session history; earlier replies may be missing. This reply starts at your request._";
 
 type FinalTranscript = Transcript & { gap?: true; anchored?: true };
+
+type ExpectedReply = { job: number; captain: CaptainCursor | undefined };
 
 /** True when a settled message of this turn asked for no Slack post. */
 function transcriptSilent(entries: readonly TranscriptEntry[]) {
@@ -1713,17 +1718,11 @@ export class Gateway {
   }
 
   /** Resolve native input boundaries, never the latest queued Slack source. */
-  private captainTranscript(
-    sessionID: string,
+  private captainEntries(
     from: CaptainCursor,
     read: FinalTranscript,
     current?: number,
-  ): {
-    commit: CaptainTranscript;
-    text: string;
-    files: PublishedFile[];
-    silent: boolean;
-  } {
+  ) {
     let owner = read.anchored && current !== undefined ? current : from.owner;
     const groups: { job: number; entries: TranscriptEntry[] }[] = [];
 
@@ -1756,6 +1755,22 @@ export class Gateway {
     const own = groups
       .filter((group) => group.job === current)
       .flatMap((group) => group.entries);
+
+    return { groups, owner, own };
+  }
+
+  private captainTranscript(
+    sessionID: string,
+    from: CaptainCursor,
+    read: FinalTranscript,
+    current?: number,
+  ): {
+    commit: CaptainTranscript;
+    text: string;
+    files: PublishedFile[];
+    silent: boolean;
+  } {
+    const { groups, owner, own } = this.captainEntries(from, read, current);
 
     return {
       text: transcriptReply(own),
@@ -1859,11 +1874,23 @@ export class Gateway {
     }
   }
 
-  /** Retries briefly for final completion marks; typed loss is not retried. */
+  /** A newer native turn can be visible before the prompt's own answer.
+   * Never advance a shared cursor past that gap or use another input's text.
+   */
+  private hasReply(read: FinalTranscript, expected: ExpectedReply) {
+    const entries = expected.captain
+      ? this.captainEntries(expected.captain, read, expected.job).own
+      : read.entries;
+
+    return Boolean(transcriptReply(entries));
+  }
+
+  /** Retry missing completion marks and missing public answers. */
   private async settledRead(
     session: string,
     after: string,
     signal: AbortSignal,
+    expected?: ExpectedReply,
   ): Promise<Transcript | TranscriptUnavailable | undefined> {
     let read: Transcript | undefined;
 
@@ -1875,6 +1902,17 @@ export class Gateway {
 
         read =
           (await this.backend.transcript?.(session, after, signal)) ?? read;
+
+        if (
+          read &&
+          expected &&
+          !this.hasReply(
+            after === latestInput ? { ...read, anchored: true } : read,
+            expected,
+          )
+        ) {
+          read = undefined;
+        }
 
         if (read && !read.pending) {
           return read;
@@ -1902,9 +1940,10 @@ export class Gateway {
     session: string,
     from: string | undefined,
     signal: AbortSignal,
+    expected?: ExpectedReply,
   ): Promise<FinalTranscript | undefined> {
     if (from !== undefined) {
-      const read = await this.settledRead(session, from, signal);
+      const read = await this.settledRead(session, from, signal, expected);
 
       if (read && !(read instanceof TranscriptUnavailable)) {
         return read;
@@ -1919,7 +1958,12 @@ export class Gateway {
       }
     }
 
-    const anchored = await this.settledRead(session, latestInput, signal);
+    const anchored = await this.settledRead(
+      session,
+      latestInput,
+      signal,
+      expected,
+    );
 
     if (!anchored || anchored instanceof TranscriptUnavailable) {
       return;
@@ -2327,6 +2371,87 @@ export class Gateway {
     return created;
   }
 
+  /** Choose a delivery only after matching the answer to settled history. */
+  private settledReply(
+    job: Job,
+    transport: GatewayTransport,
+    turn: {
+      pinned: string | undefined;
+      from: string | undefined;
+      transcript: FinalTranscript | undefined;
+      own: string;
+      answerText: string;
+      promptSilent: boolean;
+      silent: boolean;
+      reacted: boolean;
+      ircTurn: boolean;
+      files: PublishedFile[];
+    },
+  ) {
+    const { transcript, pinned, from, own, answerText, ircTurn } = turn;
+    const answer = this.followUpAnswer(job.id, answerText);
+    const empty = !answer.trim();
+
+    const unread = transcript
+      ? transcript.pending && empty
+      : from !== undefined ||
+        (pinned !== undefined && this.backend.transcript !== undefined);
+
+    if (unread || transcript?.pending) {
+      this.queueTranscript(this.catchUpKey(job.conversation));
+    }
+
+    const deferred = unread && !turn.promptSilent;
+    const waitForReply = ircTurn && pinned && own.trim();
+    const quiet = turn.reacted || turn.silent;
+    let output: ReplyChunk[];
+
+    if (deferred) {
+      output = waitForReply ? [] : [statusText(job, "history", transport)];
+    } else if (empty && (quiet || ircTurn)) {
+      output = [];
+    } else {
+      output = this.prepare(answer, Boolean(transcript) && !empty);
+    }
+
+    const keep = this.retainTranscriptReply(output, {
+      transcript,
+      pinned,
+      deferred,
+      own,
+      answerText,
+      user: job.user,
+    });
+
+    return {
+      output,
+      keep,
+      failure: deferred ? ("history" as const) : undefined,
+      noOutput:
+        !deferred && ircTurn && empty && !quiet && turn.files.length === 0,
+      replyWaitUntil: waitForReply ? Date.now() + replyWaitMs : undefined,
+    };
+  }
+
+  /** Recheck the original request's progress policy on a recovered outbox row. */
+  private progressSource(job: Job): Job {
+    if (job.ircRequestChannel && job.eventId.startsWith("transcript:")) {
+      const source = this.store.jobByEvent(
+        this.key,
+        `${job.channel}:${job.thread}`,
+      );
+
+      if (
+        source?.failure === "history" &&
+        source.ircRequestChannel === job.ircRequestChannel
+      ) {
+        return source;
+      }
+    }
+
+    return job;
+  }
+
   private async processTurn(
     held: Job,
     shutdown: AbortSignal,
@@ -2378,11 +2503,12 @@ export class Gateway {
     const job: Job =
       held.gate === "spoken" ? { ...classified, gate: "admitted" } : classified;
 
-    const turnStatus = transport.turnStatus?.(job);
+    const source = this.progressSource(job);
+    const turnStatus = transport.turnStatus?.(source);
 
     const request =
       !job.deferDelivery && turnStatus && turnStatus !== "quiet"
-        ? transport.progressRequest?.(job)
+        ? transport.progressRequest?.(source)
         : undefined;
 
     const publishOutcome = (outcome: RequestOutcome) => {
@@ -2416,6 +2542,7 @@ export class Gateway {
 
     let output: ReplyChunk[];
     let failure = job.failure ?? undefined;
+    let noOutput = false;
 
     if (job.status === "queued") {
       // Intake may have extended a queued IRC burst after ready() returned.
@@ -2482,6 +2609,7 @@ export class Gateway {
       let captainCommit: CaptainTranscript | undefined;
       let keep = 0;
       let files: PublishedFile[] = [];
+      let replyWaitUntil: number | undefined;
 
       const reply = (text: string, complete: boolean) => {
         if (job.deferDelivery) {
@@ -2770,8 +2898,18 @@ export class Gateway {
           const own = reply(settled, true);
           const ownReply = parseReactionReply(settled);
 
+          const ircTurn =
+            transport.name === "irc" &&
+            config.backend.type === "opencode" &&
+            !job.deferDelivery;
+
           if (this.backend.transcript) {
-            transcript = await this.finalTranscript(session, from, signal);
+            transcript = await this.finalTranscript(
+              session,
+              from,
+              signal,
+              ircTurn && own.trim() ? { job: job.id, captain } : undefined,
+            );
           }
 
           signal.throwIfAborted();
@@ -2796,43 +2934,21 @@ export class Gateway {
               ? this.transcriptText(transcript)
               : own;
 
-          const answer = this.followUpAnswer(job.id, answerText);
           silent = ownReply.silent || owned?.silent === true;
-
-          // Unread or unsettled text is never posted without its cursor.
-          const unread = transcript
-            ? transcript.pending && !answer.trim()
-            : from !== undefined ||
-              (pinned !== undefined && this.backend.transcript !== undefined);
-
-          if (unread || transcript?.pending) {
-            this.queueTranscript(this.catchUpKey(job.conversation));
-          }
-
-          // This request's own reply is silent: there is no text to wait for.
-          const deferred = unread && !ownReply.silent;
           activity?.finish();
-
-          if (deferred) {
-            failure = "history";
-            output = [statusText(job, failure, transport)];
-          } else {
-            output =
-              (reacted || silent) && !answer.trim()
-                ? []
-                : transcript && answer.trim()
-                  ? this.prepare(answer, true)
-                  : this.prepare(answer);
-          }
-
-          keep = this.retainTranscriptReply(output, {
-            transcript,
-            pinned,
-            deferred,
-            own,
-            answerText,
-            user: job.user,
-          });
+          ({ output, keep, failure, noOutput, replyWaitUntil } =
+            this.settledReply(job, transport, {
+              transcript,
+              pinned,
+              from,
+              own,
+              answerText,
+              promptSilent: ownReply.silent,
+              silent,
+              reacted,
+              ircTurn,
+              files,
+            }));
         } catch (error) {
           feedback.stopNotice();
 
@@ -2931,7 +3047,7 @@ export class Gateway {
 
         // A reaction-only reply has no answer to preserve until delivery settles.
         // A silent reply stays silent, also when its optional reaction fails.
-        if (output.length === 0 && !silent) {
+        if (output.length === 0 && reacted && !silent && !failure) {
           await reactionTask;
 
           if (!reactionDelivered) {
@@ -2945,6 +3061,7 @@ export class Gateway {
           output = this.store.respond(job.id, output, failure, {
             keep,
             ...(captainCommit && { captain: captainCommit }),
+            ...(failure === "history" && replyWaitUntil && { replyWaitUntil }),
             files,
             ...(transcript &&
               !this.backend.sessionID && {
@@ -2956,12 +3073,14 @@ export class Gateway {
             throw error;
           }
 
-          // Another writer moved the cursor: catch-up delivers from there.
+          // A moved cursor or an earlier missing reply requires catch-up.
+          // Protect this job too if the next projection omits its answer.
           failure = "history";
           output = this.store.respond(
             job.id,
-            [statusText(job, failure, transport)],
+            replyWaitUntil ? [] : [statusText(job, failure, transport)],
             failure,
+            replyWaitUntil ? { replyWaitUntil } : {},
           );
           this.queueTranscript(this.catchUpKey(job.conversation));
         }
@@ -2992,8 +3111,10 @@ export class Gateway {
     // When its error reply remains unconfirmed.
     if (failure && knownRequestFailure(failure)) {
       publishOutcome("failed");
+    } else if (delivered && failure === "history" && output.length === 0) {
+      publishOutcome("delayed");
     } else if (delivered && !failure) {
-      publishOutcome("completed");
+      publishOutcome(noOutput ? "no-output" : "completed");
     }
   }
 

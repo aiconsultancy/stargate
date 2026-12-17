@@ -170,6 +170,14 @@ function planTarget(channel: string) {
   return isIrcChannel(channel) ? channel : "n".repeat(32);
 }
 
+const outcomeText: Record<RequestOutcome, string> = {
+  completed: "Stargate completed this request.",
+  delayed:
+    "The reply is delayed while Stargate checks session history. The request was not repeated.",
+  failed: "Stargate could not complete this request.",
+  "no-output": "Stargate completed this request without a reply.",
+};
+
 export class IrcDelivery implements TransportDelivery {
   public constructor(
     private readonly client: IrcClient,
@@ -343,11 +351,9 @@ export class IrcDelivery implements TransportDelivery {
     await this.turnNotice(
       channel,
       request,
-      outcome === "completed"
-        ? "Stargate completed this request."
-        : "Stargate could not complete this request.",
+      outcomeText[outcome],
       () => !signal.aborted && allowed(),
-      { request, stage: outcome },
+      outcomeProgress(request, outcome),
     );
   }
 
@@ -425,6 +431,10 @@ export class IrcDelivery implements TransportDelivery {
     if (progress && tags["+draft/reply"]) {
       tags["+stargate/progress"] =
         progress.stage + (progress.disconnected ? ",disconnected" : "");
+
+      if ("result" in progress && progress.result) {
+        tags["+stargate/result"] = progress.result;
+      }
     }
 
     if (terminal && !tags["+stargate/progress"]) {
@@ -784,8 +794,24 @@ type NoticeProgress = { request: string } & (
       stage: "received" | Exclude<TurnStage, "completed">;
       disconnected?: boolean;
     }
-  | { stage: RequestOutcome; disconnected?: never }
+  | { stage: "completed"; disconnected?: never; result?: "no-output" }
+  | { stage: "reply"; disconnected?: never; result: "delayed" }
+  | { stage: "failed"; disconnected?: never }
 );
+
+function outcomeProgress(
+  request: string,
+  outcome: RequestOutcome,
+): NoticeProgress {
+  switch (outcome) {
+    case "no-output":
+      return { request, stage: "completed", result: outcome };
+    case "delayed":
+      return { request, stage: "reply", result: outcome };
+    default:
+      return { request, stage: outcome };
+  }
+}
 
 /** A backend event is an observation, even if the backend says it ended. */
 function observedProgress(

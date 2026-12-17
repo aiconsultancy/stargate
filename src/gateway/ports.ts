@@ -27,7 +27,7 @@ export type DeliveryUnit = {
 
 export type IrcTurnStatus = "notice" | "live" | "quiet";
 
-export type RequestOutcome = "completed" | "failed";
+export type RequestOutcome = "completed" | "failed" | "no-output" | "delayed";
 
 /** A verified reaction target a transport may publish a reaction onto. */
 export type ReactionTargetRequest = {

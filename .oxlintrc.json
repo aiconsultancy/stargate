@@ -1173,7 +1173,7 @@
         "eslint/max-statements": [
           "error",
           {
-            "max": 186
+            "max": 182
           }
         ]
       }
