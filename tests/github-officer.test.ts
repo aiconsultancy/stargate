@@ -152,6 +152,9 @@ test("the standalone CLI loads a configured adapter and performs a repository ch
     expect(await mcp.exited).toBe(0);
     expect(replies[0]?.result.serverInfo.name).toBe("github-officer");
     expect(replies[1]?.result.tools).toMatchObject([{ name: "operate" }]);
+    expect(
+      replies[1]?.result.tools[0].inputSchema.properties.operation.enum,
+    ).toContain("pr-close");
     expect(JSON.parse(replies[2]?.result.content[0].text)).toEqual({
       repository: "example/project",
       read: true,
@@ -349,6 +352,69 @@ const mergeRequest = officerRequest([
   "--pr",
   "8",
 ]);
+
+const closeArgs = ["pr-close", "--repo", "project", "--pr", "8"];
+const closeRequest = officerRequest([...closeArgs, "--expected-head", head]);
+
+test("closing an App PR sends only the closed state and a retry reads it back", async () => {
+  const { adapter, pull } = fixture();
+  const requests: string[] = [];
+
+  adapter.json = async (repo, scope, path, options) => {
+    expect([repo, scope, path]).toEqual(["project", "pr", pullPath]);
+    requests.push(options?.method ?? "GET");
+
+    if (options) {
+      expect(options).toEqual({ method: "PATCH", body: { state: "closed" } });
+      pull.state = "closed";
+    }
+
+    return structuredClone(pull);
+  };
+
+  expect(() => officerRequest(closeArgs)).toThrow("--expected-head");
+  const result = { pullRequest: 8, headSHA: head, closed: true };
+
+  expect(await runGitHubOperation(adapter, closeRequest)).toEqual(result);
+  expect(await runGitHubOperation(adapter, closeRequest)).toEqual(result);
+  expect(requests).toEqual(["GET", "PATCH", "GET"]);
+});
+
+test("close refuses another author's PR, a changed head, a merged PR and writes by a read-only officer", async () => {
+  const { adapter, pull, writes } = fixture(base);
+
+  await expect(runGitHubOperation(adapter, closeRequest)).rejects.toThrow(
+    "head differs",
+  );
+  pull.head.sha = head;
+  pull.user.login = "fixture-peer[bot]";
+  await expect(runGitHubOperation(adapter, closeRequest)).rejects.toThrow(
+    "own unmerged App PR",
+  );
+  pull.user.login = "fixture-owner[bot]";
+  pull.state = "closed";
+  pull.merged = true;
+  await expect(runGitHubOperation(adapter, closeRequest)).rejects.toThrow(
+    "own unmerged App PR",
+  );
+  adapter.policy.writeRepositories = [];
+  await expect(runGitHubOperation(adapter, closeRequest)).rejects.toThrow(
+    "no configured write policy",
+  );
+  expect(writes).toEqual([]);
+});
+
+test("close reports an unconfirmed outcome if the head moved during the write", async () => {
+  const { adapter, pull } = fixture();
+  adapter.json = async (_repo, _scope, _path, options) =>
+    options
+      ? { ...pull, state: "closed", head: { ...pull.head, sha: base } }
+      : pull;
+
+  await expect(runGitHubOperation(adapter, closeRequest)).rejects.toThrow(
+    "closure at the expected head is unconfirmed",
+  );
+});
 
 test("a repository check requests metadata and read-only content without PR access", () => {
   expect(permissions("check")).toEqual({ metadata: "read", contents: "read" });

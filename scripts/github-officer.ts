@@ -15,6 +15,7 @@ export const requiredOptions = {
   "pr-create": ["input"],
   "pr-status": ["pr"],
   "pr-edit": ["pr", "expected-head", "input"],
+  "pr-close": ["pr", "expected-head"],
   publish: ["input"],
   review: ["pr", "proof-id"],
   merge: ["pr"],
@@ -33,6 +34,7 @@ Usage: fleet-github <operation> --repo <repository-key> [options]
   pr-create      Open a pull request (--input)
   pr-status      Read PR state and checks (--pr)
   pr-edit        Edit the current App's PR (--pr, --expected-head, --input)
+  pr-close       Close the current App's PR (--pr, --expected-head)
   ready          Mark the current App's PR ready (--pr)
   review-context Save the exact review context (--pr, --output)
   review         Publish the current officer's verified review (--pr, --proof-id)

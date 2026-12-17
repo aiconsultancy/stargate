@@ -218,6 +218,12 @@ officer whose harness uses MCP. The adapter exports `createAdapter(repository)`
 with the identity, policy, transport and native reviews defined by
 `scripts/github-wire.ts`.
 
+A captain can use `pr-close --repo PROJECT --pr NUMBER --expected-head SHA`
+for an unmerged PR opened by its own App in a writable repository. The command
+checks the full head SHA before sending the close request and checks the result.
+GitHub can accept a new commit between those checks. If the result is uncertain,
+check the PR state and head before retrying.
+
 The included `github-local-app.ts` reads the operator-selected root-owned
 registry from `STARGATE_GITHUB_APP_CONFIG`. Registry keys are OS usernames.
 Each row contains `home`, `login`, `role`, `contents`, `directPublication`,
