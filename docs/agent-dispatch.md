@@ -65,6 +65,26 @@ no agent turn. Upgrade the captains with the rear admiral so the crew plugin
 can answer. A request with an uncertain server receipt waits until its next
 reminder window before it can repeat.
 
+## Human-directed crew
+
+Set `"scheduling": "human"` on each reserved member in the captain's
+`team.crew`. A missing value or `"shared"` keeps the standard policy.
+The capacity probe skips reserved members. Mixed ships still answer for
+idle shared crew. To exclude a whole ship from Ready offers, also add
+its IRC **account** to the rear admiral's
+`agentDispatch.humanDirectedCaptains`, for example `["ouzel"]`. Configure
+both settings together. A restarted dispatcher checks this exclusion again
+before assigning an old offer. Direct notices and decision messages still
+reach the captain.
+
+Human-directed members remain on the roster and keep their sessions.
+Existing tasks and queues survive policy changes. Allow earlier work to
+finish before handing the session over. Select a reserved member only on a
+human request and set `humanRequest: true` on captain dispatch. This flag
+signals scheduling intent. It does not authenticate a person, change session
+access or authorise a GitHub operation. For interactive changes, see
+[publication hand-off](agents/default-opencode.md#interactive-publication-hand-off).
+
 ## Waiting on a person
 
 Assignment requests, reminders, legacy assignment notices and Ready offers

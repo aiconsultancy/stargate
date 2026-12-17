@@ -476,6 +476,15 @@ test("an unreachable captain's notice waits for a later poll", async () => {
   expect(f.chat.transcript()).toEqual(["assigned PRJ-1 -> example-captain-a"]);
 });
 
+test("ready offers skip human-directed captains without changing availability", async () => {
+  const f = await fixture({ humanDirectedCaptains: ["example-captain-a"] });
+  f.api.add({ id: "i1", identifier: "PRJ-1", readyForAgents: true });
+  await f.dispatcher.step(signal);
+  expect(f.chat.offers().map((offer) => offer.account)).toEqual([
+    "example-captain-b",
+  ]);
+});
+
 test("offers rotate the first captain per issue and skip unavailable captains", async () => {
   const f = await fixture();
   f.api.agent(CAPTAIN_B).available = false;

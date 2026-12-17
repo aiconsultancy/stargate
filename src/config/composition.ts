@@ -259,6 +259,7 @@ export const agentDispatchSchema = settingsStruct({
       }),
     ),
   ),
+  humanDirectedCaptains: Schema.optional(Schema.Array(ircAccount)),
   captainAccounts: dispatchCaptainAccounts(ircAccount),
   pollIntervalSeconds: dispatchSeconds(30, 3600).pipe(
     settingsDefault(agentDispatchDefaults.pollIntervalSeconds),

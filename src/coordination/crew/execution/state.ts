@@ -234,6 +234,10 @@ export class CrewState {
           stop TEXT NOT NULL CHECK(stop IN ('pending','confirmed','unconfirmed')),
           stopDetail TEXT, createdAt INTEGER NOT NULL, stoppedAt INTEGER
         );
+        CREATE TABLE IF NOT EXISTS publication_handoffs (
+          requestID TEXT PRIMARY KEY, taskID TEXT UNIQUE NOT NULL REFERENCES tasks(id),
+          head TEXT NOT NULL, fingerprint TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS pi_task_conversations (
           taskID TEXT PRIMARY KEY REFERENCES tasks(id),
           conversationID TEXT NOT NULL
@@ -916,6 +920,18 @@ export class CrewState {
 
   public task(id: string): CrewTask | null {
     return this.taskRecords.task(id);
+  }
+
+  public checkHandoff(requestID: string) {
+    this.taskRecords.checkHandoff(requestID);
+  }
+
+  public publicationHandoff(taskID: string) {
+    return this.db
+      .query<{ head: string; fingerprint: string }, [string]>(
+        "SELECT head, fingerprint FROM publication_handoffs WHERE taskID=?",
+      )
+      .get(taskID);
   }
 
   public publicationBranch(taskID: string) {

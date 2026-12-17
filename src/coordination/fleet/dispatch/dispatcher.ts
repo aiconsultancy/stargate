@@ -81,6 +81,12 @@ export class AgentDispatcher {
     });
   }
 
+  private humanDirected(account: string) {
+    return this.settings.humanDirectedCaptains?.some((name) =>
+      this.same(name, account),
+    );
+  }
+
   private get settings() {
     return this.options.settings;
   }
@@ -518,7 +524,9 @@ export class AgentDispatcher {
     const candidates = tracked.order.slice(position).flatMap((id, offset) => {
       const captain = roster.captains.get(id);
 
-      return captain?.available && captain.reachable
+      return captain?.available &&
+        captain.reachable &&
+        !this.humanDirected(captain.account)
         ? [{ captain, index: position + offset }]
         : [];
     });
@@ -987,6 +995,11 @@ export class AgentDispatcher {
           offer.captain,
         );
 
+        if (captain && this.humanDirected(captain.account)) {
+          refused = "reserved";
+          break;
+        }
+
         if (!captain || !this.same(captain.account, offer.account)) {
           refused = captain ? "account" : "captain";
           break;
@@ -1128,7 +1141,7 @@ export class AgentDispatcher {
     this.options.ledger.save(declined);
     this.options.log.info(
       { issue: tracked.identifier, captain: offer.account, reason },
-      "Agent dispatch refused an acceptance: the user is no longer this fleet's captain under the answering account",
+      "Agent dispatch refused an acceptance after checking the captain and scheduling policy",
     );
     await this.announce(
       {
