@@ -996,6 +996,7 @@ export async function tempDirectory() {
 }
 
 export type FixtureOptions = {
+  humanDirectedCaptains?: readonly string[];
   recheckIdentity?: boolean;
   ladder?: number[];
   decisionOutcomeDms?: boolean;
@@ -1054,6 +1055,9 @@ export async function fixture(options: FixtureOptions = {}) {
         }),
         recheckIdentity: options.recheckIdentity ?? false,
         retryLadderMs: options.ladder ?? [HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR],
+        ...(options.humanDirectedCaptains && {
+          humanDirectedCaptains: options.humanDirectedCaptains,
+        }),
         captainAccount: (name) => `example-${name}`,
         enrolled: (account) => enrolled.has(account),
       },

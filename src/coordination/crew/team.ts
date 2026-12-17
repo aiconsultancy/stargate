@@ -99,6 +99,7 @@ export const teamSchema = settingsStruct({
     Schema.Array(
       settingsStruct({
         ...agentFields,
+        scheduling: Schema.optional(Schema.Literals(["human", "shared"])),
         role: Schema.Trim.check(
           Schema.isMinCodePoints(1),
           Schema.isMaxCodePoints(1000),

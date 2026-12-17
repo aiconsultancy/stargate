@@ -182,9 +182,10 @@ export function assignmentControl(
 }
 
 /** Why an acceptance was refused at the assignment write. */
-export type RefusedReason = "captain" | "account";
+export type RefusedReason = "captain" | "account" | "reserved";
 
 const refusedText: Record<RefusedReason, string> = {
+  reserved: "is reserved for human requests",
   captain: "is no longer a captain in this fleet",
   account: "its captain agent no longer maps to that chat account",
 };

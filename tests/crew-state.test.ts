@@ -267,3 +267,40 @@ test(
   },
   diskIntegrationTimeoutMs,
 );
+
+test("a publication request survives restart and cannot reserve a second task", async () => {
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-crew-state-"));
+  let state = await CrewState.open(directory, "custom", "identity-v2");
+
+  try {
+    const peer = state.reservePeer("builder");
+
+    const parts = {
+      preamble: "",
+      assignment: "Publish",
+      publicationBranch: "feature/example",
+      handoff: {
+        requestID: "handoff-1",
+        head: "a".repeat(40),
+        fingerprint: "b".repeat(64),
+      },
+    };
+
+    const task = state.reserveTask(peer, "captain", parts);
+
+    if (!task) {
+      throw new Error("Missing task");
+    }
+
+    state.complete(task.id, peer.sessionID, "Published");
+    state.release(task.id);
+    state.close();
+    state = await CrewState.open(directory, "custom", "identity-v2");
+    expect(() => state.reserveTask(peer, "captain", parts)).toThrow(task.id);
+    expect(state.activeTask(peer.crewID)).toBeNull();
+    expect(state.publicationHandoff(task.id)?.head).toBe(parts.handoff.head);
+  } finally {
+    state.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -54,6 +54,22 @@ export const crewInputBranches = Schema.Union([
     op: Schema.Literal("dispatch"),
     crew: agentIDSchema,
     text: crewText,
+    humanRequest: Schema.optional(Schema.Boolean),
+    handoff: Schema.optional(
+      settingsStruct({
+        requestID: Schema.String.check(
+          settingsPattern(/^[a-zA-Z0-9._-]{1,100}$/),
+        ),
+        sessionID: Schema.String.check(
+          Schema.isMinCodePoints(1),
+          Schema.isMaxCodePoints(200),
+        ),
+        head: Schema.String.check(
+          settingsPattern(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/),
+        ),
+        fingerprint: Schema.String.check(settingsPattern(/^[a-f0-9]{64}$/)),
+      }),
+    ),
     publicationBranch: Schema.optional(
       Schema.String.check(
         settingsPattern(/^[A-Za-z0-9][A-Za-z0-9/_.-]{0,180}$/),

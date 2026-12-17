@@ -321,6 +321,95 @@ async function fixture(crewCount = 1, inspection?: InspectionConnector) {
   };
 }
 
+test("personal crew accept explicit requests and bind a hand-off to a reviewed workspace", async () => {
+  const f = await fixture(2);
+
+  const team = Schema.decodeUnknownSync(teamSchema)({
+    ...f.options.team,
+    crew: f.options.team?.crew.map((member) =>
+      member.id === "worker" ? { ...member, scheduling: "human" } : member,
+    ),
+  });
+
+  const projects = await CrewProjects.open({ ...f.options, team }, f.factory);
+
+  try {
+    const captain = f.captain();
+    const crew = "worker";
+    const engine = projects.default;
+
+    const peer = (await projects.run({ op: "ensure", crew }, captain))
+      .peers?.[0];
+
+    const workspace = (await projects.run({ op: "workspace", crew }, captain))
+      .workspace;
+
+    if (!peer || !workspace?.branch) {
+      throw new Error("Missing session or branch");
+    }
+
+    expect(await engine.hasDispatchCapacity(captain.signal)).toBe(false);
+    await projects.run({ op: "ensure", crew: "worker2" }, captain);
+    expect(await engine.hasDispatchCapacity(captain.signal)).toBe(true);
+
+    const input = {
+      op: "dispatch",
+      crew,
+      text: "Review staged edits for TASK-42",
+      publicationBranch: workspace.branch,
+    };
+
+    await expect(projects.run(input, captain)).rejects.toThrow(
+      "explicit human request",
+    );
+
+    const handoff = {
+      requestID: "request-42",
+      sessionID: peer.sessionID,
+      head: workspace.head,
+      fingerprint: workspace.fingerprint,
+    };
+
+    const request = { ...input, humanRequest: true, handoff };
+
+    await expect(
+      projects.run(
+        { ...request, handoff: { ...handoff, sessionID: "other" } },
+        captain,
+      ),
+    ).rejects.toThrow("existing OpenCode session");
+    await expect(
+      projects.run({ ...request, queue: true }, captain),
+    ).rejects.toThrow("no queue");
+    await expect(
+      projects.run({ ...request, publicationBranch: "wrong" }, captain),
+    ).rejects.toThrow("workspace changed");
+    await expect(
+      projects.run(
+        { ...request, handoff: { ...handoff, head: "0".repeat(40) } },
+        captain,
+      ),
+    ).rejects.toThrow("workspace changed");
+    const task = (await projects.run(request, captain)).task;
+
+    if (!task) {
+      throw new Error("Missing assignment");
+    }
+
+    await expect(projects.run(request, captain)).rejects.toThrow(task.id);
+    expect(engine.state.activeTask(crew)?.id).toBe(task.id);
+    expect(task.workerSessionID).toBe(peer.sessionID);
+    expect(engine.state.publicationHandoff(task.id)?.fingerprint).toBe(
+      workspace.fingerprint,
+    );
+    expect(engine.state.publicationBranch(task.id)).toBe(workspace.branch);
+    expect(f.prompts).toHaveLength(1);
+  } finally {
+    await projects.close();
+    await f.close();
+  }
+});
+
 function identity(engine: CrewEngine) {
   const db = new Database(engine.state.path, { readonly: true });
 

@@ -196,6 +196,9 @@ export function startAgentDispatch(
       retryLadderMs: dispatch.retryLadderSeconds.map(
         (seconds) => seconds * 1000,
       ),
+      ...(dispatch.humanDirectedCaptains && {
+        humanDirectedCaptains: dispatch.humanDirectedCaptains,
+      }),
       captainAccount: (name) => dispatch.captainAccounts[name] ?? name,
       enrolled: (account) =>
         enrolled.some((entry) => client.fold(entry) === client.fold(account)),

@@ -63,11 +63,11 @@ test("crew SDK advertisements retain frozen input and Pi contracts", () => {
       crewOpenCodeInput()["~standard"].jsonSchema.input({
         target: "draft-2020-12",
       }),
-      "7de248de239c1fccceaf4b46cf1dec13910ec00e2d08a9be9ebd3d2a492d3359",
+      "93348f7add15926ad0420cb4e3a4caae547997f1056be47b0a44732b195119c8",
     ],
     [
       crewPiParameters(),
-      "115879885436d97329e07114c249e04144e01c0fcd201ea58b51bc464d7ad47b",
+      "e7a4621ed2532f0192b2fbad86dd714e85d0a6585541e8e00d0aa4a917e6132c",
     ],
     [
       CrewRecovery.methods.run.input["~standard"].jsonSchema.input({
@@ -77,7 +77,7 @@ test("crew SDK advertisements retain frozen input and Pi contracts", () => {
     ],
   ] as const;
 
-  // Canonical SDK contracts include the optional dispatch publication branch. Array order stays.
+  // Dispatch adds humanRequest and handoff. Recovery is unchanged.
   for (const [json, hash] of values) {
     expect(
       createHash("sha256").update(settingsCanonical(json)).digest("hex"),
@@ -85,6 +85,32 @@ test("crew SDK advertisements retain frozen input and Pi contracts", () => {
   }
 
   expect(Schema.isSchema(CrewRecovery.methods.run.input)).toBe(true);
+});
+
+test("dispatch advertises an optional human request and validates the hand-off", async () => {
+  const standard = crewOpenCodeInput()["~standard"];
+
+  const input = {
+    op: "dispatch",
+    crew: "worker",
+    text: "Publish the staged edits",
+    humanRequest: true,
+    publicationBranch: "feature/example",
+    handoff: {
+      requestID: "req-42",
+      sessionID: "ses_worker",
+      head: "a".repeat(40),
+      fingerprint: "b".repeat(64),
+    },
+  };
+
+  expect(await standard.validate(input)).toEqual({ value: input });
+  expect(
+    await standard.validate({
+      ...input,
+      handoff: { ...input.handoff, head: "short" },
+    }),
+  ).toHaveProperty("issues");
 });
 
 test("crew envelope preserves native field transforms but not top-level defaults", async () => {

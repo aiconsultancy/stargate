@@ -696,6 +696,30 @@ ruleset where unsigned updates must be rejected on the server. On managed
 fleets where the captain and crew share a Linux user, the GitHub App and
 native OpenCode credentials are also shared.
 
+### Interactive publication hand-off
+
+1. Use the existing managed OpenCode crew session for the project. Prepare
+   the feature branch, test and stage the intended files. Stop editing.
+   Send the captain the issue, project, branch, session and requested change
+   by the usual chat or crew mail route. Use a unique request ID and keep
+   it across retries. A crew name alone does not identify the requester.
+2. The captain checks the requester, inspects the session and calls
+   `stargate_crew` with `op: "workspace"` for this member and project.
+   Review the diff, branch and HEAD. Wait until the worker is idle and the
+   queue is empty. Do not reset or replace a session with outstanding edits.
+3. Dispatch the reviewed task with `humanRequest: true`, the exact
+   `publicationBranch` and `handoff` containing `requestID`, `sessionID`,
+   `head` and `fingerprint` copied from the request and inspection. Supply
+   the issue and verified requester in the assignment text. Keep queueing
+   off. Ask the worker to call `stargate_crew_publish` without editing.
+4. The project records the request ID with the task. Repeating an accepted
+   request cannot create another assignment. Inspect its status and the
+   remote head before retrying. Even failed or abandoned tasks retain their
+   request ID. Use a new ID only after confirming the old task stopped and
+   checking the remote result. Changes to HEAD, branch or the workspace
+   fingerprint require a new review and request. The captain verifies the
+   signed commit and checks for an existing PR before opening one.
+
 ### Persistent sessions and tasks
 
 OpenCode stores session transcripts and selected models. Stargate's separate crew

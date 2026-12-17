@@ -89,6 +89,7 @@ export type DispatchSettings = {
   recheckIdentity: boolean;
   /** Waits between rounds; one more round than entries, then give up. */
   retryLadderMs: readonly number[];
+  humanDirectedCaptains?: readonly string[];
   /** IRC (or other transport) account for an API agent name. */
   captainAccount(name: string): string;
   /** Only enrolled fleet agent accounts are ever addressed. */
@@ -511,7 +512,6 @@ export class DispatchPolling {
     }
   }
 
-  /** Captains are the roster's agents of rank captain, with their chat accounts. */
   private captainsOf(roster: FleetRoster, at: number): Roster {
     const captains = new Map<string, Captain>();
 

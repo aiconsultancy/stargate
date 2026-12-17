@@ -36,7 +36,11 @@ import { MAX_CREW_PROJECTS } from "../input/project-options";
 import { effectProjectKeySchema } from "../protocol/project-key";
 import { CrewError } from "../execution/state";
 import { defaultTeam } from "../team";
-import { projectRepository, workspaceRoot } from "./workspace";
+import {
+  inspectWorkspace,
+  projectRepository,
+  workspaceRoot,
+} from "./workspace";
 
 const decodeProjectKey = Schema.decodeUnknownResult(effectProjectKeySchema);
 
@@ -112,7 +116,28 @@ export async function resolveCrewPublication(
     );
   }
 
+  const handoff = engine.state.publicationHandoff(task.id);
+
   const verifyTurn = async () => {
+    if (handoff) {
+      const current = await inspectWorkspace(
+        worktree,
+        peer.crewID,
+        caller.signal,
+      );
+
+      if (
+        current.nested ||
+        current.head !== handoff.head ||
+        current.fingerprint !== handoff.fingerprint ||
+        current.branch !== branch
+      ) {
+        throw new CrewError(
+          "Hand-off has changed. Request a fresh review before publication.",
+        );
+      }
+    }
+
     guard();
     await engine.verifyPublicationTurn(task, caller);
     guard();

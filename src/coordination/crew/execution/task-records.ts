@@ -18,6 +18,7 @@ export type TaskAssignment = {
   preamble: string;
   assignment: string;
   publicationBranch?: string;
+  handoff?: { requestID: string; head: string; fingerprint: string };
 };
 
 export const assignmentPrompt = ({ preamble, assignment }: TaskAssignment) =>
@@ -129,6 +130,20 @@ export class CrewTaskRecords {
       .get(crewID);
   }
 
+  public checkHandoff(requestID: string) {
+    const prior = this.db
+      .query<{ taskID: string }, [string]>(
+        "SELECT taskID FROM publication_handoffs WHERE requestID=?",
+      )
+      .get(requestID);
+
+    if (prior) {
+      throw new CrewError(
+        `Hand-off already assigned to ${prior.taskID}. Check status before retrying.`,
+      );
+    }
+  }
+
   public reserveTask(
     peer: Peer,
     captainID: string,
@@ -157,6 +172,17 @@ export class CrewTaskRecords {
         const task = this.task(id);
 
         if (task) {
+          if (input.handoff) {
+            const { requestID, head, fingerprint } = input.handoff;
+
+            this.checkHandoff(requestID);
+            this.db
+              .query(
+                "INSERT INTO publication_handoffs (requestID, taskID, head, fingerprint) VALUES (?,?,?,?)",
+              )
+              .run(requestID, id, head, fingerprint);
+          }
+
           this.recordPublicationBranch(id, input.publicationBranch);
           this.reporting.assignment(task, assignmentPrompt(input));
           this.activity.assignment(task, input.assignment);
