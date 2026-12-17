@@ -24,6 +24,7 @@
 
 ### Changes
 
+- The GitHub officer tool can close unmerged pull requests opened by its App.
 - Captains can reserve crew for human-directed work and hand off staged
   interactive edits for signed publication. An optional hand-off binds a
   request to its session, branch, HEAD and workspace fingerprint. Retrying

@@ -238,12 +238,58 @@ async function status(
   };
 }
 
+function authoredByApp(result: unknown, adapter: GitHubAdapter) {
+  return field(result, "user", "login") === `${adapter.policy.app}[bot]`;
+}
+
 function ownPull(result: unknown, adapter: GitHubAdapter) {
   check(
-    field(result, "state") === "open" &&
-      field(result, "user", "login") === `${adapter.policy.app}[bot]`,
+    field(result, "state") === "open" && authoredByApp(result, adapter),
     "Select your own open App PR.",
   );
+}
+
+async function closePull(
+  adapter: GitHubAdapter,
+  request: OfficerRequest,
+  endpoint: string,
+) {
+  const { repo } = request;
+  const head = sha(request.expected_head);
+  const pull = await adapter.json(repo, "pr", endpoint);
+  const state = field(pull, "state");
+
+  check(
+    authoredByApp(pull, adapter) &&
+      field(pull, "merged") === false &&
+      (state === "open" || state === "closed"),
+    "Select your own unmerged App PR.",
+  );
+  check(
+    field(pull, "head", "sha") === head,
+    "PR head differs from expected SHA.",
+  );
+
+  if (state === "open") {
+    const result = await adapter.json(repo, "pr", endpoint, {
+      method: "PATCH",
+      body: { state: "closed" },
+    });
+
+    check(
+      field(result, "state") === "closed" &&
+        field(result, "merged") === false &&
+        field(result, "head", "sha") === head,
+      "GitHub may have changed the PR, but did not confirm an unmerged close at the expected head. Inspect the remote state before retrying.",
+    );
+  }
+
+  return {
+    pullRequest: request.pr,
+    headSHA: head,
+    closed: true,
+    alreadyClosed: state === "closed",
+  };
 }
 
 async function publishCommit(
@@ -430,6 +476,9 @@ export async function runGitHubOperation(
       return push(adapter, fullName, request);
     case "pr-status":
       return status(adapter, repo, root, endpoint);
+    case "pr-close":
+      return closePull(adapter, request, endpoint);
+
     case "pr-edit": {
       const changes = await input(request.input, 1024 * 1024);
       const head = sha(request.expected_head);
