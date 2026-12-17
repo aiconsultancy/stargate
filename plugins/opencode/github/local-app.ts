@@ -247,6 +247,7 @@ async function installedOfficer() {
   const current = (
     await protectedRegistry(text(process.env["STARGATE_GITHUB_APP_CONFIG"]))
   )[username];
+
   check(current, "Use an installed officer with a configured GitHub App.");
 
   return { current, uid };
@@ -267,9 +268,11 @@ export async function createCrewAdapter(
   beforeWrite: () => void,
 ) {
   const officer = await installedOfficer();
+
   const repositories = Object.entries(officer.current.repos).filter(
     ([, repo]) => repo.crewCheckout === projectDirectory,
   );
+
   const repository = repositories[0]?.[0];
 
   check(

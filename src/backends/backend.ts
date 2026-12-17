@@ -6,6 +6,8 @@ import type {
   CheckoutDiffInput,
   CrewGit,
   CrewGitInput,
+  CrewTurns,
+  CrewTurnsInput,
   FleetCrewStatusInput,
   FleetCrewStatusRead,
 } from "../coordination/crew/reporting/fleet-status";
@@ -33,11 +35,23 @@ import type {
   UpdateSnapshot,
 } from "../automation/maintenance/update-notice";
 
-/** Compact source identity; IRC optionally adds `;r=<encoded thread root>`. */
+/** Compact source identity; IRC and Teams optionally add `;r=<encoded thread root>`. */
 export function sourceLine({ source }: PromptSourceContext) {
   const value = encodeURIComponent;
 
-  return `s=${source.transport ?? "slack"};c=${value(source.channel)};t=${value(source.thread)};m=${value(source.message)};u=${value(source.user)}${source.sender ? `;k=${source.sender}` : ""}${source.authority ? `;a=${source.authority}` : ""}${source.reference ? `;e=${value(source.reference)}` : ""}${source.transport === "irc" && validMsgid(source.replyParent) ? `;r=${value(source.replyParent)}` : ""}${source.reaction ? `;reaction=${value(source.reaction.name)};action=${source.reaction.action}` : ""}`;
+  const replyParent =
+    source.transport === "irc"
+      ? validMsgid(source.replyParent)
+        ? source.replyParent
+        : undefined
+      : source.transport === "teams" &&
+          source.replyParent &&
+          source.replyParent.length <= 512 &&
+          !/[\r\n\0]/.test(source.replyParent)
+        ? source.replyParent
+        : undefined;
+
+  return `s=${source.transport ?? "slack"};c=${value(source.channel)};t=${value(source.thread)};m=${value(source.message)};u=${value(source.user)}${source.sender ? `;k=${source.sender}` : ""}${source.authority ? `;a=${source.authority}` : ""}${source.reference ? `;e=${value(source.reference)}` : ""}${replyParent ? `;r=${value(replyParent)}` : ""}${source.reaction ? `;reaction=${value(source.reaction.name)};action=${source.reaction.action}` : ""}`;
 }
 
 /**
@@ -69,7 +83,7 @@ export type PromptSourceContext = {
     message: string;
     /** A Slack reaction targets this message; it is not a message of its own. */
     reaction?: Pick<InboundReaction, "name" | "action">;
-    /** IRC thread root only; separate from this request's message identity. */
+    /** IRC or Teams thread root; separate from this request's message identity. */
     replyParent?: string;
     user: string;
     /** `captain`: a verified peer captain; `crew`: this ship's IRC account. */
@@ -327,6 +341,14 @@ export interface AgentBackend {
     input: CrewGitInput,
     signal: AbortSignal,
   ): Promise<CrewGit | undefined>;
+  /**
+   * Crew worker peer sessions and recent task input attribution (including
+   * `originInputID`), read by the crew plugin. Undefined when unavailable.
+   */
+  crewTurns?(
+    input: CrewTurnsInput,
+    signal: AbortSignal,
+  ): Promise<CrewTurns | undefined>;
   /**
    * One crew diff page, computed by the crew plugin as the captain.
    * Undefined when the plugin cannot serve diffs; throws when it fails.

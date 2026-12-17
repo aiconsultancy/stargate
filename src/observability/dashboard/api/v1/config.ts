@@ -63,6 +63,7 @@ const fields = {
   ),
   pullRequestRepositories: Schema.optional(pullRequestRepositories),
   fleetName: Schema.optional(Schema.Trim.check(fleetNameMinimum)),
+  sessionFlow: Schema.optional(Schema.Boolean),
 };
 
 const configFields = Schema.Struct(fields);
@@ -164,7 +165,11 @@ function typeIssue(
   const value = valueAt(root, path);
 
   const expected =
-    path.length === 1 && arrayFields.has(String(field)) ? "array" : "string";
+    path.length === 1 && arrayFields.has(String(field))
+      ? "array"
+      : path.length === 1 && field === "sessionFlow"
+        ? "boolean"
+        : "string";
 
   issues.push({
     path,

@@ -1101,6 +1101,26 @@ Set `irc[].features.liveProgress: false` to omit this field. Entries come from
 turns with live status observations. Each entry has the gateway request ID,
 a fixed lifecycle stage, observation timestamp, job status, a fixed failure code when applicable, and flags for stale
 observations and a disconnected OpenCode event stream. Staleness describes an
-active request whose last observation is over a minute old. The Fleet heartbeat
-describes the API connection. Request entries exclude question text, private
+active request whose last observation is over a minute old. The Fleet heartbeat describes the API connection. Request entries exclude question text, private
 reasoning, tool arguments, tool results and provider errors.
+
+## Session Flow (opt-in)
+
+Set `"sessionFlow": true` under the top-level `api` object and restart Stargate
+to enable read-only Session Flow graph, durable transcript, and per-session file
+diff routes on the operator listener. The setting defaults to `false`; when off,
+`api.sessionFlow` is omitted from `gateway.features` and all routes below return
+`404`. Officer Unix sockets (`fleet-api.sock`) always return `404` on these
+routes regardless of configuration.
+
+| Route                                                  | Method    | Description                                                                                                                 |
+| ------------------------------------------------------ | --------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `/api/v1/session-flow?age=1h\|6h\|24h\|7d\|all`        | GET, HEAD | Correlated Rear Admiral → Captain → Crew → recursive sub-agent/sub-session graph and canonical IRC/Slack/Teams threads.     |
+| `/api/v1/session-flow/sessions/{sessionId}/transcript` | GET, HEAD | Durable paginated `SessionHistory` transcript (`cursor`, `limit` 1–50, `detail=summary\|full`) across OpenCode, Claude, Pi. |
+| `/api/v1/session-flow/sessions/{sessionId}/diff`       | GET, HEAD | Bounded OpenCode V2 `session.diff` patches (max 64 files, 2 MiB total); returns `200` with `supported: false` on Claude/Pi. |
+
+Every route requires the operator bearer token, returns `Cache-Control: no-store`
+and `X-Content-Type-Options: nosniff`, refuses non-`GET`/`HEAD` methods with
+`405`, and verifies session ownership up to ancestor depth 8 (returning `404`
+for foreign sessions). Live OpenCode sub-agent and nested sub-session turns
+stream over `/api/v1/events` (`agent-activity`) with `session.parent` lineage.

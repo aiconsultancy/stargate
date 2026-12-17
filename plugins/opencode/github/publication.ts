@@ -110,9 +110,11 @@ export async function publishWorktree(
   );
   const head = sha(await line(["rev-parse", "--verify", "HEAD"]));
   const diff = await git(argsForDiff(head));
+
   const entries = new TextDecoder("utf-8", { fatal: true })
     .decode(diff)
     .split("\0");
+
   entries.pop();
 
   check(
@@ -126,6 +128,7 @@ export async function publishWorktree(
 
   for (let index = 0; index < entries.length; index += 2) {
     const path = text(entries[index + 1]);
+
     const change =
       /^:([0-7]{6}) ([0-7]{6}) [a-f0-9]{40} ([a-f0-9]{40}) ([AMD])$/.exec(
         text(entries[index]),
@@ -161,6 +164,7 @@ export async function publishWorktree(
   );
 
   const encoded = encodeURIComponent(branch);
+
   const rules = list(
     await adapter.json(
       repository,
@@ -175,6 +179,7 @@ export async function publishWorktree(
   );
 
   const endpoint = `${root}/branches/${encoded}`;
+
   let remote = await adapter.json(repository, "check", endpoint, {
     allowMissing: true,
   });
@@ -204,6 +209,7 @@ export async function publishWorktree(
         body: { ref, sha: head },
       },
     );
+
     check(
       field(created, "ref") === ref && field(created, "object", "sha") === head,
       "Branch creation unconfirmed. Inspect remote state before retrying.",
@@ -243,6 +249,7 @@ export async function publishWorktree(
       },
     },
   });
+
   const commit = field(result, "data", "createCommitOnBranch", "commit");
   check(
     graphqlOk(result) &&
@@ -273,6 +280,7 @@ export async function publishCrewCommit(
       caller.signal,
       guard,
     );
+
     const input = Schema.decodeUnknownSync(signedCommitInput)(raw);
 
     const receipt = await publishWorktree(

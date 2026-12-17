@@ -4,6 +4,8 @@ import { Effect, Predicate, Schema, SchemaIssue } from "effect";
 export const HISTORY_PAGE = 50;
 export const HISTORY_TEXT = 20_000;
 export const HISTORY_PARTS = 100;
+export const MAX_SESSION_DIFF_FILES = 64;
+export const MAX_SESSION_DIFF_BYTES = 2 * 1024 * 1024;
 
 /**
  * A crew configuration's member contexts: its configured members times its
@@ -180,6 +182,15 @@ export const historyEntryPageSchema = exactStruct({
 
 export type HistoryEntryPage = typeof historyEntryPageSchema.Type;
 
+export type HistoryFileDiff = {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  additions: number;
+  deletions: number;
+  patch: string;
+  truncated?: true;
+};
+
 /**
  * Read-only transcript access for one backend. Implementations never prompt,
  * fork, schedule or change a session, and never log transcript content.
@@ -201,6 +212,15 @@ export interface SessionHistory {
     input: HistoryEntriesInput,
     signal: AbortSignal,
   ): Promise<HistoryEntryPage>;
+  /** Optional per-session unified file diffs (e.g. OpenCode V2 `session.diff`). */
+  diff?(
+    sessionID: string,
+    signal: AbortSignal,
+  ): Promise<{
+    files: HistoryFileDiff[];
+    totalFiles: number;
+    truncated?: true;
+  }>;
 }
 
 /** Clip one part body to HISTORY_TEXT code points and UTF-16 units; never split a surrogate pair. */

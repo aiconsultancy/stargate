@@ -27,8 +27,10 @@ import { createReadSlot, readWithDeadline } from "../../lib/read-deadline";
 import { type Identity, backendFingerprint } from "../../shared/registration";
 import {
   HISTORY_PAGE,
+  type HistoryFileDiff,
   type HistorySession,
   type SessionHistory,
+  piHistoryPrefix,
 } from "../../shared/session-history";
 import type { RequestFailure } from "../../shared/request-failure";
 
@@ -489,45 +491,66 @@ export function dashboardSource(
     return sessions;
   }
 
+  async function allowedMember(
+    ship: DashboardShip,
+    history: SessionHistory,
+    sessionID: string,
+    signal: AbortSignal,
+  ): Promise<{ allowed: boolean; member: string | null }> {
+    let crewById: Map<string, string | null> | undefined;
+    const visited = new Set<string>();
+    let current = sessionID;
+
+    for (let depth = 0; depth <= MAX_DEPTH; depth++) {
+      if (visited.has(current)) {
+        return { allowed: false, member: null };
+      }
+
+      visited.add(current);
+
+      if (
+        current === ship.backend.sessionID ||
+        store.transcript.ownsSession(ship.key, current)
+      ) {
+        return { allowed: true, member: null };
+      }
+
+      // Unreadable crew roots deny crew sessions; they never widen access.
+      if (!crewById) {
+        const listed = await crewSessions(ship, history, signal).catch(
+          () => [],
+        );
+
+        crewById = new Map(
+          listed.map((session) => [session.id, session.member ?? null]),
+        );
+      }
+
+      signal.throwIfAborted();
+
+      if (crewById.has(current)) {
+        return { allowed: true, member: crewById.get(current) ?? null };
+      }
+
+      const [session] = await history.describe([current], signal);
+
+      if (session?.id !== current || !session.parentID) {
+        return { allowed: false, member: null };
+      }
+
+      current = session.parentID;
+    }
+
+    return { allowed: false, member: null };
+  }
+
   async function allowed(
     ship: DashboardShip,
     history: SessionHistory,
     sessionID: string,
     signal: AbortSignal,
   ): Promise<boolean> {
-    let crewIDs: Set<string> | undefined;
-    let current = sessionID;
-
-    for (let depth = 0; depth < MAX_DEPTH; depth++) {
-      if (
-        current === ship.backend.sessionID ||
-        store.transcript.ownsSession(ship.key, current)
-      ) {
-        return true;
-      }
-
-      // Unreadable crew roots deny crew sessions; they never widen access.
-      crewIDs ??= new Set(
-        (await crewSessions(ship, history, signal).catch(() => [])).map(
-          (session) => session.id,
-        ),
-      );
-      signal.throwIfAborted();
-
-      if (crewIDs.has(current)) {
-        return true;
-      }
-
-      const [session] = await history.describe([current], signal);
-
-      if (session?.id !== current || !session.parentID) {
-        return false;
-      }
-
-      current = session.parentID;
-    }
-
-    return false;
+    return (await allowedMember(ship, history, sessionID, signal)).allowed;
   }
 
   async function scopedHistory(
@@ -945,10 +968,92 @@ export function dashboardSource(
 
       return history?.entries(input, signal);
     },
+
+    async findSessionOwner(sessionID: string, signal: AbortSignal) {
+      for (const ship of ships) {
+        const history = ship.backend.history;
+
+        if (!history) {
+          continue;
+        }
+
+        try {
+          const check = await allowedMember(ship, history, sessionID, signal);
+
+          if (check.allowed) {
+            const isPiDurable = sessionID.startsWith(piHistoryPrefix);
+
+            return {
+              agentId: ship.bot.id,
+              member: check.member,
+              backend: isPiDurable ? "pi-durable" : ship.bot.backend.type,
+              diffsSupported: history.diff !== undefined && !isPiDurable,
+            };
+          }
+        } catch {
+          signal.throwIfAborted();
+        }
+      }
+
+      return;
+    },
+
+    async sessionDiff(
+      id: string,
+      sessionID: string,
+      signal: AbortSignal,
+    ): Promise<
+      | {
+          supported: boolean;
+          files: HistoryFileDiff[];
+          totalFiles: number;
+          truncated?: true;
+        }
+      | undefined
+    > {
+      const history = await scopedHistory(id, sessionID, signal);
+
+      if (!history) {
+        return;
+      }
+
+      if (!history.diff || sessionID.startsWith(piHistoryPrefix)) {
+        return { supported: false, files: [], totalFiles: 0 };
+      }
+
+      const result = await history.diff(sessionID, signal);
+
+      return { supported: true, ...result };
+    },
   } satisfies DashboardSource & {
     fleetBackend: (id: string) => AgentBackend | undefined;
     invalidateFleetCrew: () => void;
     retireFleetBackend: (backend: AgentBackend) => void;
+    findSessionOwner: (
+      sessionID: string,
+      signal: AbortSignal,
+    ) => Promise<
+      | {
+          agentId: string;
+          member: string | null;
+          backend: DashboardShip["bot"]["backend"]["type"];
+          diffsSupported: boolean;
+        }
+      | undefined
+    >;
+    sessionDiff: (
+      id: string,
+      sessionID: string,
+      signal: AbortSignal,
+    ) => Promise<
+      | {
+          supported: boolean;
+          files: HistoryFileDiff[];
+          totalFiles: number;
+          truncated?: true;
+        }
+      | undefined
+    >;
     /**
      * The shared sample is always unfiltered, with bounded task text:
      * unredacted unless the ordinary view is asked for.
@@ -970,4 +1075,10 @@ export function dashboardSource(
 export type DashboardFleetSource = Pick<
   ReturnType<typeof dashboardSource>,
   "fleetBackend" | "fleetWithCrew" | "shipWithCrew" | "children"
->;
+> &
+  Partial<
+    Pick<
+      ReturnType<typeof dashboardSource>,
+      "entries" | "findSessionOwner" | "sessionDiff"
+    >
+  >;

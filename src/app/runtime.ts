@@ -748,6 +748,57 @@ function bindRegistrationHistory(
  * failure stops every bot and fails the program, so the service manager
  * restarts it.
  */
+function sessionFlowDeps(
+  ships: readonly DashboardShip[],
+  store: Store,
+  fleetControls: readonly FleetControl[],
+) {
+  return {
+    botKey: (registration: { config: { id: string } }) =>
+      ships.find((ship) => ship.bot.id === registration.config.id)?.key,
+    recentJobs: (botKey: string, limit: number) =>
+      store.transcript.recentFlowJobs(botKey, limit),
+    recentDispatches: (limit: number) => {
+      const seen = new Set<string>();
+      const result = [];
+
+      for (const control of fleetControls) {
+        for (const dispatch of control.recentDispatches(limit)) {
+          if (!seen.has(dispatch.dispatchID)) {
+            seen.add(dispatch.dispatchID);
+            result.push(dispatch);
+          }
+        }
+      }
+
+      return result.slice(0, limit);
+    },
+  };
+}
+
+function wireFleetControlRecorders(
+  ship: IrcShip,
+  relatedTeams: readonly TeamsRegistration[],
+  control: FleetControl,
+  controls: FleetControl[],
+) {
+  controls.push(control);
+
+  ship.sourceRecorder = (source) => {
+    control.recordSource(source);
+  };
+
+  ship.offerRecorder = (offer) => {
+    control.recordOffer(offer);
+  };
+
+  for (const team of relatedTeams) {
+    team.sourceRecorder = (source) => {
+      control.recordSource(source);
+    };
+  }
+}
+
 export function serve(
   config: ServeConfig,
   log: Logger,
@@ -1288,6 +1339,7 @@ export function serve(
       };
 
       const ircBindings = new Map<string, IrcBinding>();
+      const fleetControls: FleetControl[] = [];
 
       for (const irc of config.irc ?? []) {
         const ship = yield* Effect.promise(() => backends.irc(irc, store));
@@ -1385,19 +1437,7 @@ export function serve(
             ),
           );
 
-          ship.sourceRecorder = (source) => {
-            control.recordSource(source);
-          };
-
-          ship.offerRecorder = (offer) => {
-            control.recordOffer(offer);
-          };
-
-          for (const team of relatedTeams) {
-            team.sourceRecorder = (source) => {
-              control.recordSource(source);
-            };
-          }
+          wireFleetControlRecorders(ship, relatedTeams, control, fleetControls);
 
           if (control.resultsEnabled) {
             ship.assignmentRecorder = (input, fold) =>
@@ -1559,6 +1599,7 @@ export function serve(
               },
               opencodeVersion: (signal) => openCodeVersion(ships, signal),
               activity: backends.activity,
+              sessionFlow: sessionFlowDeps(ships, store, fleetControls),
               signal: viewers.signal,
               ...(notify && {
                 composeRoutes: (token: string) => {

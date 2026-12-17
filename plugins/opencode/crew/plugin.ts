@@ -100,6 +100,7 @@ type RegisterPublisher = (
   ctx: Plugin.Context,
   projects: CrewProjects,
 ) => Promise<void>;
+
 const plugin = {
   id: "stargate.crew",
   async setup(ctx: Plugin.Context, registerPublisher?: RegisterPublisher) {

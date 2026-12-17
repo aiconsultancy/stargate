@@ -11,6 +11,10 @@ import {
 import { dirname, resolve } from "node:path";
 import { Schema } from "effect";
 import {
+  type FleetDispatchRecord,
+  readRecentDispatches,
+} from "./ledger-queries";
+import {
   type DispatchOffer,
   type DispatchResult,
   type FleetCompletion,
@@ -43,6 +47,8 @@ type ReviewRow = {
   state: "reserved" | "admitted" | "uncertain" | "completed";
   proof: string | null;
 };
+
+export type { FleetDispatchRecord } from "./ledger-queries";
 
 export type ReviewRecord = {
   binding: FleetReviewBinding;
@@ -1087,5 +1093,10 @@ export class FleetLedger {
       .map((row) =>
         Schema.decodeUnknownSync(reviewProofSchema)(JSON.parse(row.proof)),
       );
+  }
+
+  /** Read-only recent fleet dispatches with origin/target correlation metadata. */
+  public recentDispatches(limit = 200): FleetDispatchRecord[] {
+    return readRecentDispatches(this.db, limit);
   }
 }
