@@ -93,39 +93,45 @@ test("a fresh client reuses only the exact policy on that pin and restores missi
   f.values.clear();
   expect(await sync("ses_one", policy)).toBe(true);
   expect(await sync("ses_two", "another role")).toBe(true);
-  expect(await sync("ses_one", "changed checkout")).toBe(true);
-  expect(f.values.get("ses_one")).toBe("changed checkout");
-  expect(await sync("ses_one")).toBe(false);
-  expect([...f.values]).toEqual([["ses_two", "another role"]]);
-  expect(f.writes).toEqual(["PUT", "PUT", "PUT", "PUT", "DELETE"]);
+  expect(f.writes).toEqual(["PUT", "PUT", "PUT"]);
+  expect(await sync("ses_empty")).toBe(false);
 });
 
-test("an unconfirmed policy replacement or removal stops admission", async () => {
+test("changes and removal require a fresh pin, even on retry with a new client", async () => {
   using f = fixture();
-  f.refuse();
-  f.values.set("ses_one", "stale");
-  const client = OpenCode.make({ baseUrl: f.url });
+  f.values.set("ses_one", policy);
 
-  for (const value of [policy, undefined]) {
+  for (const value of ["changed checkout", undefined, "changed checkout"]) {
     await expect(
       syncFleetInstructions(
-        client,
+        OpenCode.make({ baseUrl: f.url }),
         "ses_one",
         value,
         AbortSignal.timeout(2000),
       ),
-    ).rejects.toThrow("Cannot verify");
+    ).rejects.toThrow("fresh OpenCode session");
   }
 
+  expect(f.values.get("ses_one")).toBe(policy);
+  expect(f.writes).toEqual([]);
+});
+
+test("an unconfirmed policy installation stops admission", async () => {
+  using f = fixture();
+  f.refuse();
+  const client = OpenCode.make({ baseUrl: f.url });
+
+  await expect(
+    syncFleetInstructions(client, "ses_one", policy, AbortSignal.timeout(2000)),
+  ).rejects.toThrow("Cannot verify");
   await expect(
     syncFleetInstructions(client, "ses_one", policy, AbortSignal.abort()),
   ).rejects.toThrow();
-  expect(f.writes).toEqual(["PUT", "DELETE"]);
+  expect(f.writes).toEqual(["PUT"]);
 });
 
-test("a shared pin clears a previous exclusive policy and keeps guidance inline", async () => {
+test("a shared pin refuses a previous exclusive policy and uses inline guidance on a clean session", async () => {
   using f = fixture();
-  f.values.set("ses_one", policy);
 
   const backend = await createBackend(
     {
@@ -143,7 +149,11 @@ test("a shared pin clears a previous exclusive policy and keeps guidance inline"
     expect(
       await backend.syncFleetInstructions?.(policy, AbortSignal.timeout(2000)),
     ).toBe(false);
-    expect(f.writes).toEqual(["DELETE"]);
+    f.values.set("ses_one", policy);
+    await expect(
+      backend.syncFleetInstructions?.(policy, AbortSignal.timeout(2000)),
+    ).rejects.toThrow("fresh OpenCode session");
+    expect(f.writes).toEqual([]);
   } finally {
     await backend.close();
   }

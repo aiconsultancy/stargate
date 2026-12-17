@@ -181,25 +181,27 @@ export async function syncFleetInstructions(
       return false;
     }
 
-    if (current !== policy) {
-      if (policy === undefined) {
-        await entries.remove({ sessionID, key: fleetKey }, { signal });
-      } else {
-        await entries.put(
-          { sessionID, key: fleetKey, value: policy },
-          { signal },
-        );
-      }
+    if (current === undefined && policy !== undefined) {
+      await entries.put(
+        { sessionID, key: fleetKey, value: policy },
+        { signal },
+      );
 
       if ((await read()) !== policy) {
         throw new Error("Policy mismatch");
       }
     }
 
-    return policy !== undefined;
+    // OpenCode keeps the old system baseline until compaction.
+    // Keep a conflicting entry intact so retries fail closed too.
+    if (current === undefined || current === policy) {
+      return policy !== undefined;
+    }
   } catch {
     // Never submit a conflicting inline copy after an uncertain native write.
     signal.throwIfAborted();
     throw new Error("Cannot verify OpenCode fleet instructions");
   }
+
+  throw new Error("Fleet instructions changed. Pin a fresh OpenCode session.");
 }

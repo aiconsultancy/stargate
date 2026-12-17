@@ -57,10 +57,21 @@ to the model and carries it across compaction, even if the summary omits
 every rule. Earlier copies in chat history remain until normal compaction.
 
 Before each new gateway turn, Stargate checks the entry on the verified
-session. It writes and reads back any change, including removal when the
-policy is disabled or the pin becomes shared. A failed verification stops
-the turn before submission. After changing a registration, let the gateway
-process a turn before using that session directly.
+session. It installs a missing entry and reads it back. Failed verification
+stops the turn before submission.
+
+Pin a fresh session before changing or disabling the policy or sharing a
+previously dedicated pin. OpenCode can keep the earlier system instructions
+until compaction even after an entry changes. Stargate refuses to reuse a
+session with a conflicting entry, including on retry. Do not edit or delete
+the reserved entry manually, as that hides the conflict from Stargate.
+
+**Upgrading from the first implementation in #483:** Before resuming
+intake, pin a fresh session for any officer whose entry may have changed
+or been removed, including automatic removal after disabling the policy
+or sharing the pin. If the history is uncertain, use a fresh pin. The
+entry list cannot identify an old system baseline after removal. Sessions
+that have only ever used inline guidance can keep their existing pins.
 
 Shared pins, unpinned sessions and adapters without session instructions
 retain the complete inline policy. Sender identity, original message
