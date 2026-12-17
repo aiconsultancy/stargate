@@ -1,6 +1,4 @@
 import { hostname } from "node:os";
-import { Semaphore } from "effect";
-import { abortable, runAbortable } from "../../../../../lib/effect";
 import type {
   HistoryEntriesInput,
   HistoryEntryPage,
@@ -499,12 +497,77 @@ async function collectRegistrationFlowData(
   return { agent, crew, crewTasks, jobs };
 }
 
+function createConcurrencyLimiter(limit: number) {
+  let active = 0;
+  const waiters: (() => void)[] = [];
+
+  const acquire = (signal: AbortSignal): Promise<void> => {
+    if (signal.aborted) {
+      return Promise.reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException("Aborted", "AbortError"),
+      );
+    }
+
+    if (active < limit) {
+      active += 1;
+
+      return Promise.resolve();
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        const index = waiters.indexOf(grant);
+
+        if (index !== -1) {
+          waiters.splice(index, 1);
+        }
+
+        reject(
+          signal.reason instanceof Error
+            ? signal.reason
+            : new DOMException("Aborted", "AbortError"),
+        );
+      };
+
+      const grant = () => {
+        signal.removeEventListener("abort", onAbort);
+        active += 1;
+        resolve();
+      };
+
+      signal.addEventListener("abort", onAbort, { once: true });
+      waiters.push(grant);
+    });
+  };
+
+  const release = () => {
+    active -= 1;
+    const next = waiters.shift();
+    next?.();
+  };
+
+  return async <T>(
+    signal: AbortSignal,
+    work: (reading: AbortSignal) => Promise<T>,
+  ): Promise<T> => {
+    await acquire(signal);
+
+    try {
+      return await work(signal);
+    } finally {
+      release();
+    }
+  };
+}
+
 /** Compose the runtime `SessionFlowSource` backed by `dashboardSource`, `store`, and `FleetControl`. */
 export function createRuntimeSessionFlowSource(
   deps: SessionFlowRuntimeDeps,
 ): SessionFlowSource {
   const now = deps.now ?? Date.now;
-  const childReads = Semaphore.makeUnsafe(4);
+  const limitChildRead = createConcurrencyLimiter(4);
 
   return {
     async flow(age, signal) {
@@ -542,38 +605,33 @@ export function createRuntimeSessionFlowSource(
         updatedSince: number | undefined,
         readingSignal: AbortSignal,
       ): Promise<readonly SessionFlowChildSession[]> =>
-        runAbortable(
-          childReads.withPermit(
-            abortable(async (reading) => {
-              const page = await deps.dashboard.children(
-                agentId,
-                {
-                  parentID,
-                  limit: 25,
-                  ...(updatedSince !== undefined && { updatedSince }),
-                },
-                reading,
-              );
+        limitChildRead(readingSignal, async (reading) => {
+          const page = await deps.dashboard.children(
+            agentId,
+            {
+              parentID,
+              limit: 25,
+              ...(updatedSince !== undefined && { updatedSince }),
+            },
+            reading,
+          );
 
-              return (page?.sessions ?? []).map((child) => ({
-                id: child.id,
-                ...(child.parentID !== undefined && {
-                  parentID: child.parentID,
-                }),
-                ...(child.title !== undefined && { title: child.title }),
-                ...(child.agent !== undefined && { agent: child.agent }),
-                ...(child.model !== undefined && { model: child.model }),
-                ...(child.createdAt !== undefined && {
-                  createdAt: child.createdAt,
-                }),
-                ...(child.updatedAt !== undefined && {
-                  updatedAt: child.updatedAt,
-                }),
-              }));
+          return (page?.sessions ?? []).map((child) => ({
+            id: child.id,
+            ...(child.parentID !== undefined && {
+              parentID: child.parentID,
             }),
-          ),
-          readingSignal,
-        );
+            ...(child.title !== undefined && { title: child.title }),
+            ...(child.agent !== undefined && { agent: child.agent }),
+            ...(child.model !== undefined && { model: child.model }),
+            ...(child.createdAt !== undefined && {
+              createdAt: child.createdAt,
+            }),
+            ...(child.updatedAt !== undefined && {
+              updatedAt: child.updatedAt,
+            }),
+          }));
+        });
 
       return correlateSessionFlow({
         fleetName,
