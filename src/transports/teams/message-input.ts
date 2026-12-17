@@ -119,6 +119,11 @@ export function teamsJobInput(input: {
 
   const conversation = activity.conversation.id;
 
+  const replyParent =
+    activity.replyToId && activity.replyToId !== activity.id
+      ? activity.replyToId
+      : undefined;
+
   return {
     incoming: {
       eventId,
@@ -126,6 +131,7 @@ export function teamsJobInput(input: {
       conversation: JSON.stringify([key, conversation]),
       channel: conversation,
       thread: activity.id,
+      ...(replyParent && { replyParent }),
       ...(config.livePresence !== false && {
         received: activity.timestamp
           ? Date.parse(activity.timestamp)
@@ -142,6 +148,27 @@ export function teamsJobInput(input: {
         ? (activity.replyToId ?? activity.id)
         : null,
     ]),
+  };
+}
+
+/** Project base Teams source metadata (including reply parent when distinct). */
+export function teamsJobSourceFields(job: {
+  channel: string;
+  eventId: string;
+  thread: string;
+  user: string;
+  replyParent?: string | null;
+}) {
+  const message = job.eventId.slice(job.channel.length + 1);
+
+  return {
+    transport: "teams" as const,
+    channel: job.channel,
+    thread: job.thread,
+    message,
+    user: job.user,
+    ...(job.replyParent &&
+      job.replyParent !== job.thread && { replyParent: job.replyParent }),
   };
 }
 

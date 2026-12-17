@@ -441,3 +441,68 @@ test("a report over the crew limits is refused at its boundary", () => {
     }),
   ).toThrow();
 });
+
+test("crew turns project originInputID from tasks when recorded", async () => {
+  const { state, peer } = await fixture("turns-origin");
+  const mario = peer("mario");
+  const db = new Database(state.path, { strict: true });
+
+  try {
+    db.query(
+      `INSERT INTO tasks (id,crewID,workerSessionID,originCaptainID,originInputID,inputID,status,released)
+      VALUES (?,?,?,?,?,?,?,?)`,
+    ).run(
+      "task-with-origin",
+      "mario",
+      mario,
+      "captain-session",
+      "msg-captain-origin-42",
+      "in-worker-42",
+      "running",
+      0,
+    );
+  } finally {
+    db.close();
+  }
+
+  const report = Schema.decodeUnknownSync(crewTurnsSchema)(
+    crewTurns(
+      [
+        {
+          project: null,
+          namespace: "turns-origin",
+          members: new Set(["mario"]),
+          turns: state.turns,
+        },
+      ],
+      {},
+    ),
+  );
+
+  expect(report.tasks).toEqual([
+    {
+      taskID: "task-with-origin",
+      member: "mario",
+      project: null,
+      workerSessionID: mario,
+      originCaptainID: "captain-session",
+      originInputID: "msg-captain-origin-42",
+      status: "running",
+      inputIDs: ["in-worker-42"],
+    },
+  ]);
+
+  const byInput = crewTurns(
+    [
+      {
+        project: null,
+        namespace: "turns-origin",
+        members: new Set(["mario"]),
+        turns: state.turns,
+      },
+    ],
+    { inputID: "in-worker-42" },
+  );
+
+  expect(byInput.tasks[0]?.originInputID).toBe("msg-captain-origin-42");
+});

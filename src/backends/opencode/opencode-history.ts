@@ -1,6 +1,8 @@
 import {
+  type FileDiffInfo,
   type MessageListInput,
   type ModelRef,
+  type SessionDiffInput,
   type SessionGetInput,
   type SessionInfo,
   type SessionListInput,
@@ -15,8 +17,11 @@ import {
   type HistoryChildrenInput,
   type HistoryEntriesInput,
   type HistoryEntry,
+  type HistoryFileDiff,
   type HistoryPart,
   type HistorySession,
+  MAX_SESSION_DIFF_BYTES,
+  MAX_SESSION_DIFF_FILES,
   type SessionHistory,
   clipHistory,
   historyChildrenInputSchema,
@@ -70,6 +75,10 @@ export interface OpenCodeHistoryClient {
   session: {
     get(input: SessionGetInput, request: Request): Promise<Session>;
     list(input: SessionListInput, request: Request): Promise<Page<Session>>;
+    diff?(
+      input: SessionDiffInput,
+      request: Request,
+    ): Promise<readonly FileDiffInfo[]>;
   };
   message: {
     list(
@@ -471,6 +480,69 @@ export class OpenCodeHistory implements SessionHistory {
         }),
         ...cursor,
       });
+    });
+  }
+
+  public diff(sessionID: string, signal: AbortSignal) {
+    return this.read(signal, async () => {
+      if (sessionID.startsWith(piHistoryPrefix) || !this.client.session.diff) {
+        return { files: [], totalFiles: 0 };
+      }
+
+      let raw: readonly FileDiffInfo[];
+
+      try {
+        raw = await this.client.session.diff({ sessionID }, { signal });
+      } catch (error) {
+        signal.throwIfAborted();
+
+        if (isSessionNotFoundError(error)) {
+          return { files: [], totalFiles: 0 };
+        }
+
+        throw error;
+      }
+
+      const files: HistoryFileDiff[] = [];
+      let bytes = 0;
+      let truncated = raw.length > MAX_SESSION_DIFF_FILES;
+
+      for (const item of raw.slice(0, MAX_SESSION_DIFF_FILES)) {
+        const remaining = MAX_SESSION_DIFF_BYTES - bytes;
+
+        if (remaining <= 0) {
+          truncated = true;
+          break;
+        }
+
+        let patch = item.patch;
+        let fileTruncated = false;
+
+        if (Buffer.byteLength(patch, "utf8") > remaining) {
+          patch = Buffer.from(patch, "utf8")
+            .subarray(0, remaining)
+            .toString("utf8")
+            .replace(/\uFFFD+$/, "");
+          fileTruncated = true;
+          truncated = true;
+        }
+
+        bytes += Buffer.byteLength(patch, "utf8");
+        files.push({
+          path: item.file.slice(0, 4096),
+          status: item.status,
+          additions: Math.max(0, Math.trunc(item.additions)),
+          deletions: Math.max(0, Math.trunc(item.deletions)),
+          patch,
+          ...(fileTruncated && { truncated: true as const }),
+        });
+      }
+
+      return {
+        files,
+        totalFiles: raw.length,
+        ...(truncated && { truncated: true as const }),
+      };
     });
   }
 }

@@ -10,6 +10,7 @@ import {
   type TeamsIntakeLog,
   prepareTeamsMessage,
   teamsJobInput,
+  teamsJobSourceFields,
 } from "./message-input";
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
@@ -203,6 +204,8 @@ export class TeamsRegistration {
             job.fleet.originEvent,
           );
 
+          const timerReplyParent = job.replyParent ?? original?.replyParent;
+
           return {
             transport: "teams",
             channel: job.channel,
@@ -210,6 +213,10 @@ export class TeamsRegistration {
             message: job.eventId,
             user: config.id,
             authority: "agent",
+            ...(timerReplyParent &&
+              timerReplyParent !== job.thread && {
+                replyParent: timerReplyParent,
+              }),
             ...(original &&
               this.sourceRecorder && {
                 reference: fleetSourceReference(
@@ -228,21 +235,20 @@ export class TeamsRegistration {
           return resultSource;
         }
 
-        const { channel, thread, user } = job;
-        const { key, sourceRecorder } = this;
-        const message = job.eventId.slice(channel.length + 1);
+        const base = teamsJobSourceFields(job);
 
         return {
-          transport: "teams",
-          channel,
-          thread,
-          message,
-          user,
-          ...(sourceRecorder && {
-            reference: fleetSourceReference("teams", key, channel, message),
+          ...base,
+          ...(this.sourceRecorder && {
+            reference: fleetSourceReference(
+              "teams",
+              this.key,
+              base.channel,
+              base.message,
+            ),
           }),
           ...(config.fleetPolicy && {
-            authority: fleetAuthority(config.fleetPolicy, user),
+            authority: fleetAuthority(config.fleetPolicy, base.user),
           }),
         };
       },

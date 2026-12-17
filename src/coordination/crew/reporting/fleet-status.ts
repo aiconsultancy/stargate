@@ -231,6 +231,8 @@ export const crewTurnsSchema = exactStruct({
       project: Schema.NullOr(effectProjectKeySchema),
       workerSessionID: nativeID,
       originCaptainID: nativeID,
+      /** Captain input ID that spawned this task; absent on older plugins or legacy rows. */
+      originInputID: Schema.optional(Schema.NullOr(nativeID)),
       status: taskStatusSchema,
       /** Every input sent for the task: the assignment first, then resumes. */
       inputIDs: Schema.Array(nativeID).check(

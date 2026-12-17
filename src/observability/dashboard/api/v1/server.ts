@@ -30,6 +30,7 @@ import {
   officerTarget,
   shipRoute,
 } from "./officers";
+import { type SessionFlowApi, sessionFlowRoute } from "./session-flow/routes";
 import { apiToken } from "./token";
 import {
   type ApiV1Source,
@@ -63,6 +64,11 @@ type Options = {
    * the diff routes answer 404.
    */
   crewDiff?: CrewDiffApi;
+  /**
+   * Session Flow graph, transcripts, and diffs, for the operator listener only
+   * behind `api.sessionFlow`. Absent, all Session Flow routes answer 404.
+   */
+  sessionFlow?: SessionFlowApi;
   fleetReadMs?: number;
   routes?: readonly ApiRoute[];
   /** Compose trusted producer policies against the exact loaded operator token. */
@@ -223,6 +229,7 @@ type FleetCore = Pick<ApiV1Source, "crew" | "ship" | "shipIdentities"> & {
   diff: ApiV1Diff;
   activity?: Options["activity"];
   crewDiff?: Options["crewDiff"];
+  sessionFlow?: Options["sessionFlow"] | undefined;
   readFleet: ApiV1Source["fleet"];
   completeFleet: (
     fleet: V1Snapshot["fleet"],
@@ -407,6 +414,29 @@ async function answer(
         : Response.json(result, { headers });
     }
 
+    if (sessionFlowRoute.test(pathname)) {
+      const flowApi = core.sessionFlow;
+
+      if (!flowApi) {
+        return empty(404);
+      }
+
+      const pending = startHttpRead(read, (reading) =>
+        flowApi.read(pathname, url.searchParams, reading),
+      );
+
+      if (!pending) {
+        return empty(503);
+      }
+
+      const result = await pending;
+      read.throwIfAborted();
+
+      return typeof result === "number" || method === "HEAD"
+        ? empty(typeof result === "number" ? result : 200)
+        : Response.json(result, { headers });
+    }
+
     const detail = readDetail(core, url, (run) => startHttpRead(read, run));
 
     if (typeof detail !== "object") {
@@ -460,14 +490,23 @@ async function officerRequest(
 
   const path = officerTarget(target);
 
-  // Crew diffs are the operator's only: refused by route, before any read.
-  if (path === undefined || crewDiffRoute.test(path)) {
+  // Crew diffs and Session Flow are the operator's only: refused by route, before any read.
+  if (
+    path === undefined ||
+    crewDiffRoute.test(path) ||
+    sessionFlowRoute.test(path)
+  ) {
     return new Response(null, { status: 404, headers });
   }
 
-  // Nor turn activity. The core keeps crew diffs: the route check above is
-  // What refuses them, and its test proves it.
-  return answer({ ...core, activity: undefined }, readers, request, headers);
+  // Nor turn activity or Session Flow. The core keeps crew diffs: the route
+  // Check above is what refuses them, and its test proves it.
+  return answer(
+    { ...core, activity: undefined, sessionFlow: undefined },
+    readers,
+    request,
+    headers,
+  );
 }
 
 export async function startApiV1Server(options: Options) {
@@ -554,6 +593,7 @@ export async function startApiV1Server(options: Options) {
     diff: options.diff,
     ...(options.activity && { activity: options.activity }),
     ...(options.crewDiff && { crewDiff: options.crewDiff }),
+    sessionFlow: options.sessionFlow,
     readFleet: async (signal, captureShipRead, crewDeadline) => ({
       ...(await source.fleet(signal, captureShipRead, crewDeadline)),
       name: fleetName,
@@ -587,6 +627,7 @@ export async function startApiV1Server(options: Options) {
   const officerCore: FleetCore = {
     ...core,
     activity: undefined,
+    sessionFlow: undefined,
     crew: (id, member, signal) => source.officer.crew(id, member, signal),
     ship: (id, signal) => source.officer.ship(id, signal),
     readFleet: async (signal, captureShipRead, crewDeadline) => ({

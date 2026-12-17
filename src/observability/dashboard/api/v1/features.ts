@@ -67,6 +67,9 @@ export function gatewayFeatures(config: ApiV1Config): V1Feature[] {
       config.api !== undefined,
       true,
     ),
+    ...(config.api?.sessionFlow === true
+      ? [flag("api.sessionFlow", "Session Flow", true, false)]
+      : []),
     flag(
       "cronjobs",
       "File-backed cron",

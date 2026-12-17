@@ -3,10 +3,12 @@ import { Schema } from "effect";
 import {
   type CheckoutDiffInput,
   type CrewGitInput,
+  type CrewTurnsInput,
   type FleetCrewStatusInput,
   type FleetCrewStatusRead,
   checkoutDiffSchema,
   crewGitSchema,
+  crewTurnsSchema,
   fleetCrewStatusInputSchema,
   fleetCrewStatusOutputSchema,
 } from "../../coordination/crew/reporting/fleet-status";
@@ -81,6 +83,7 @@ export class OpenCodeCrewStatus {
   private fleetStatusProbeMs = 400;
 
   private crewGitRetryAt = 0;
+  private crewTurnsRetryAt = 0;
   private checkoutDiffRetryAt = 0;
   private taskTextRetryAt = 0;
 
@@ -139,6 +142,40 @@ export class OpenCodeCrewStatus {
       // Older plugins lack the method. Probe again after an upgrade.
       if (isMethodNotFound(error)) {
         this.crewGitRetryAt = performance.now() + 60_000;
+      }
+
+      return;
+    }
+  }
+
+  /**
+   * Crew peers and recent task input attribution read by the crew plugin.
+   * Undefined when the plugin is older, unreachable or slow.
+   */
+  public async crewTurns(input: CrewTurnsInput, signal: AbortSignal) {
+    signal.throwIfAborted();
+
+    if (performance.now() < this.crewTurnsRetryAt) {
+      return;
+    }
+
+    try {
+      const result = await readWithDeadline(
+        signal,
+        crewGitTimeoutMs,
+        (reading) =>
+          this.client.rpc(CrewReporting).crewTurns(input, {
+            location: { directory: this.directory() },
+            signal: reading,
+          }),
+      ).result;
+
+      return Schema.decodeUnknownSync(crewTurnsSchema)(result);
+    } catch (error) {
+      signal.throwIfAborted();
+
+      if (isMethodNotFound(error)) {
+        this.crewTurnsRetryAt = performance.now() + 60_000;
       }
 
       return;

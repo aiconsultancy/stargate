@@ -14,6 +14,11 @@ import {
   createApiV1Source,
   crewDiffSource,
 } from "./projection";
+import {
+  type SessionFlowRuntimeDeps,
+  createRuntimeSessionFlowSource,
+  createSessionFlowApi,
+} from "./session-flow/routes";
 import { startApiV1Server } from "./server";
 
 type RuntimeApiOptions = Pick<
@@ -24,6 +29,9 @@ type RuntimeApiOptions = Pick<
   opencodeVersion: OpenCodeVersionLookup;
   log: Pick<Logger, "info" | "error">;
   activity?: ActivityHub | undefined;
+  sessionFlow?:
+    | Omit<SessionFlowRuntimeDeps, "dashboard" | "config">
+    | undefined;
 };
 
 export { createActivityHub } from "./activity";
@@ -61,6 +69,7 @@ export async function startRuntimeApi({
   opencodeVersion,
   log,
   activity,
+  sessionFlow,
   ...server
 }: RuntimeApiOptions) {
   // Each officer with a Subspace socket also gets a Fleet API socket. The
@@ -79,6 +88,16 @@ export async function startRuntimeApi({
       }),
       // Only the token listener serves it: officers' sockets never do.
       ...(config.api && { crewDiff: crewDiffApi(crewDiffSource(projection)) }),
+      ...(config.api?.sessionFlow === true &&
+        sessionFlow && {
+          sessionFlow: createSessionFlowApi(
+            createRuntimeSessionFlowSource({
+              dashboard: projection.dashboard,
+              config: projection.config,
+              ...sessionFlow,
+            }),
+          ),
+        }),
       source: createApiV1Source(projection),
       diff: diffEvents,
       gateway: {

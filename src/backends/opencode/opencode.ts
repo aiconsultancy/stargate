@@ -65,6 +65,7 @@ import type { CrewStatusInput } from "../../shared/crew-status";
 import type {
   CheckoutDiffInput,
   CrewGitInput,
+  CrewTurnsInput,
   FleetCrewStatusInput,
 } from "../../coordination/crew/reporting/fleet-status";
 import { quotaObservationSchema, quotaSnapshotSchema } from "../quota/quota";
@@ -535,6 +536,10 @@ export class OpenCodeBackend implements AgentBackend {
 
   public crewGit(input: CrewGitInput, signal: AbortSignal) {
     return this.crewStatusProbe.crewGit(input, signal);
+  }
+
+  public crewTurns(input: CrewTurnsInput, signal: AbortSignal) {
+    return this.crewStatusProbe.crewTurns(input, signal);
   }
 
   public checkoutDiff(input: CheckoutDiffInput, signal: AbortSignal) {

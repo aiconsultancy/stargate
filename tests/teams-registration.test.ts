@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
 import { dirname, join } from "node:path";
 import { Result, Schema } from "effect";
+import { sourceLine } from "../src/backends/backend";
 import { teamsSchema } from "../src/config";
 import type { OutgoingActivity as Outgoing } from "../src/transports/teams/connector";
 import {
@@ -1379,6 +1380,68 @@ test("pasted screenshots are durable inputs even when the personal message has n
         },
       }),
     ).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
+test("Teams channel replies stamp replyParent in sourceLine without changing reply delivery", async () => {
+  const f = registrationFixture({ fleet: true });
+
+  try {
+    const channelReply = activity({
+      id: "reply-activity-2",
+      replyToId: "thread-root-1",
+      entities: [{ type: "mention", mentioned: activity().recipient }],
+      conversation: {
+        id: "19:channel-conv@thread.tacv2",
+        conversationType: "channel",
+        tenantId: TENANT_ID,
+      },
+      channelData: {
+        tenant: { id: TENANT_ID },
+        channel: { id: "allowed-channel" },
+      },
+    });
+
+    const job = await f.running(channelReply, "input-reply-2");
+    expect(job.thread).toBe("reply-activity-2");
+    expect(job.replyParent).toBe("thread-root-1");
+    expect(f.registration.transport.turnStatus?.(job)).toBe("notice");
+
+    const source = f.registration.transport.source?.(job);
+    expect(source).toEqual({
+      transport: "teams",
+      channel: "19:channel-conv@thread.tacv2",
+      thread: "reply-activity-2",
+      message: "reply-activity-2",
+      user: HUMAN,
+      replyParent: "thread-root-1",
+      authority: "human",
+    });
+
+    if (!source) {
+      throw new Error("Teams source context missing");
+    }
+
+    expect(sourceLine({ source })).toContain(";r=thread-root-1");
+
+    await f.registration.delivery.post(
+      job.channel,
+      job.thread,
+      "Channel reply",
+    );
+    expect(f.sent).toEqual([
+      {
+        service: SERVICE_URL,
+        conversation: "19:channel-conv@thread.tacv2",
+        activity: {
+          type: "message",
+          text: "Channel reply",
+          replyToId: "reply-activity-2",
+        },
+      },
+    ]);
   } finally {
     await f.close();
   }

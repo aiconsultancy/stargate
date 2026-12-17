@@ -1,7 +1,45 @@
 import type { Database } from "bun:sqlite";
+import type { RequestFailure } from "../shared/request-failure";
 import type { ReplyChunk } from "../shared/slack-format";
 import type { JobStatus } from "./job-status";
 import { decodeProjectChat } from "./row-codec";
+
+/** Bounded read-only correlation record for Session Flow graph assembly. */
+export type FlowJobRecord = {
+  id: number;
+  eventId: string;
+  botKey: string;
+  conversation: string;
+  channel: string;
+  ircRequestChannel: string | null;
+  thread: string;
+  replyParent: string | null;
+  user: string;
+  status: JobStatus;
+  failure: RequestFailure | null;
+  input: string | null;
+  pinnedSession: string | null;
+  sessionId: string | null;
+  received: number | null;
+  progressAt: number | null;
+  snippet: string;
+};
+
+function jobSnippet(text: string): string {
+  const cleaned = text.trim();
+
+  if (!cleaned) {
+    return "";
+  }
+
+  const lines = cleaned.split(/\r?\n/);
+
+  const first = lines[0]?.trim().startsWith("s=")
+    ? (lines.slice(1).find((line) => line.trim().length > 0) ?? "")
+    : (lines[0] ?? "");
+
+  return first.trim().slice(0, 140);
+}
 
 export class TranscriptRecords {
   public constructor(private readonly db: Database) {}
@@ -145,5 +183,45 @@ export class TranscriptRecords {
       WHERE s.session_id=? AND j.botKey=? LIMIT 1`)
         .get(sessionID, botKey) !== null
     );
+  }
+
+  /** Recent jobs with session mapping and thread root metadata, newest first. */
+  public recentFlowJobs(botKey: string, limit: number): FlowJobRecord[] {
+    const capped = Math.max(1, Math.min(limit, 500));
+
+    return this.db
+      .query<
+        {
+          id: number;
+          eventId: string;
+          botKey: string;
+          conversation: string;
+          channel: string;
+          ircRequestChannel: string | null;
+          thread: string;
+          replyParent: string | null;
+          user: string;
+          status: JobStatus;
+          failure: RequestFailure | null;
+          input: string | null;
+          pinnedSession: string | null;
+          sessionId: string | null;
+          received: number | null;
+          progressAt: number | null;
+          text: string;
+        },
+        [string, number]
+      >(
+        `SELECT j.id,j.eventId,j.botKey,j.conversation,j.channel,
+          j.ircRequestChannel,j.thread,j.replyParent,j.user,j.status,j.failure,
+          j.input,j.pinned_session AS pinnedSession,s.session_id AS sessionId,
+          j.received,j.progressAt,substr(j.text,1,512) AS text
+        FROM jobs j LEFT JOIN sessions s ON s.conversation=j.conversation
+        WHERE j.botKey=? AND (j.gate IS NULL OR j.gate='admitted')
+          AND j.failure IS NOT 'muted'
+        ORDER BY j.id DESC LIMIT ?`,
+      )
+      .all(botKey, capped)
+      .map(({ text, ...row }) => ({ ...row, snippet: jobSnippet(text) }));
   }
 }

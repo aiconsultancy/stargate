@@ -318,11 +318,13 @@ type TaskRow = {
   crewID: string;
   workerSessionID: string;
   originCaptainID: string;
+  originInputID: string | null;
   inputID: string;
   status: CrewTurnsTask["status"];
 };
 
-const columns = "id,crewID,workerSessionID,originCaptainID,inputID,status";
+const columns =
+  "id,crewID,workerSessionID,originCaptainID,originInputID,inputID,status";
 
 const settled = new Set<string>(["completed", "abandoned", "cancelled"]);
 
@@ -407,8 +409,8 @@ export class CrewTurnStore {
 
     const resumed = this.db
       .query<TaskRow & { idleAt: number }, [string | null, number, number]>(
-        `SELECT t.id,t.crewID,t.workerSessionID,t.originCaptainID,t.inputID,
-          t.status,r.idleAt
+        `SELECT t.id,t.crewID,t.workerSessionID,t.originCaptainID,t.originInputID,
+          t.inputID,t.status,r.idleAt
         FROM (${latest}) t JOIN task_resume_attempts r ON r.taskID=t.id
         ORDER BY r.idleAt DESC LIMIT ?3`,
       )
@@ -437,6 +439,7 @@ export class CrewTurnStore {
       member: row.crewID,
       workerSessionID: row.workerSessionID,
       originCaptainID: row.originCaptainID,
+      ...(row.originInputID && { originInputID: row.originInputID }),
       status: row.status,
       inputIDs: [row.inputID, ...resumes],
     };

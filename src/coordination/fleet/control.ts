@@ -314,6 +314,10 @@ export class FleetControl {
     this.ledger.acknowledgeResult(this.options.sessionID, dispatchID);
   }
 
+  public recentDispatches(limit = 200) {
+    return this.ledger.recentDispatches(limit);
+  }
+
   private resultOrigin(source: VerifiedSource) {
     if (!this.resultsEnabled) {
       return;
