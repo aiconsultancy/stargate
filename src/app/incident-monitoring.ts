@@ -1,4 +1,6 @@
 import { Effect } from "effect";
+import { channelStatus } from "./channel-status";
+import type { Config } from "../config/composition";
 import {
   type AgentDispatchHost,
   startAgentDispatch,
@@ -145,21 +147,33 @@ export const openFleetAutomation = ({
   dispatch,
   store,
   summaryDestination,
-  watches,
+  config: { subspaceAgents: agents, incidentMonitoring: watches = [] },
   supervise,
 }: {
   dispatch: AgentDispatchHost;
   store: Store;
   summaryDestination?: MorningSummaryDestination | undefined;
-  watches: readonly IncidentMonitoringConfig[];
+  config: Pick<Config, "subspaceAgents" | "incidentMonitoring">;
   supervise: (
     log: Logger,
     worker: "gateway",
-    run: (signal: AbortSignal) => Promise<void>,
+    run: Effect.Effect<void> | ((signal: AbortSignal) => Promise<void>),
   ) => Effect.Effect<void>;
 }) =>
   Effect.gen(function* () {
     const workers: { key: string; work: Effect.Effect<void> }[] = [];
+
+    if (agents?.channelStatus) {
+      const log = dispatch.log.child({ channelStatus: true });
+      workers.push({
+        key: "channel-status:reconcile",
+        work: supervise(
+          log,
+          "gateway",
+          channelStatus(agents, dispatch.allowed, log),
+        ),
+      });
+    }
 
     const dispatcher = yield* Effect.acquireRelease(
       Effect.sync(() =>

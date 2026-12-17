@@ -329,6 +329,11 @@ read-only [Fleet API socket](api.md#officers), `fleet-api.sock`, in the same
 directory; that file name is therefore refused as a `socketPath`. See
 [Subspace API agent identity](subspace-agents.md).
 
+Optional [channel status](subspace-agents.md#channel-status) is off by
+default. Set `subspaceAgents.channelStatus` to an object to enable it. Its
+`intervalMinutes` controls the Starbase summary interval (default 240,
+range 1–1440). All listed officers must have a signing socket.
+
 ## Backend configuration
 
 ### API-backed project chat

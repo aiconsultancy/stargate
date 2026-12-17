@@ -561,6 +561,73 @@ for (const variant of ["absent", "enabled: false"] as const) {
   });
 }
 
+test("runtime: the channel status worker uses the captain's own signed socket", async () => {
+  const stub = stubApi();
+  const socketPath = await officerSocket();
+  const fleetId = "ee4dcf8d-d483-4846-9a7f-4b2a6898776b";
+  const route = `/api/v1/fleets/${fleetId}/channel-status/reconcile`;
+
+  stub.handler = (request) => {
+    switch (request.path) {
+      case enrol:
+        return enrolled(request);
+      case "/api/v1/me":
+        return Response.json({
+          kind: "agent",
+          agentRank: "captain",
+          userId: "captain-a",
+          fleetId,
+        });
+      case route:
+        return Response.json({ changed: true, revision: 1, nextDueAt: null });
+      default:
+        return new Response(null, { status: 404 });
+    }
+  };
+
+  const gateway = await runGateway(
+    section(stub.url, [captain("captain-a", { socketPath })], {
+      channelStatus: {},
+    }),
+  );
+
+  expect(gateway.outcome).toBe("started");
+  await until(
+    () =>
+      gateway.lines.some((line) => line.includes("Channel status reconciled")),
+    3000,
+    "signed status receipt",
+  );
+  await gateway.stop();
+
+  const writes = stub.requests.filter(({ path }) => path === route);
+  expect(writes).toHaveLength(1);
+  const [write] = writes;
+
+  if (!write) {
+    throw new Error("Missing signed write");
+  }
+
+  expect(write.method).toBe("POST");
+  expect(write.body).toBe("{}");
+
+  const bundle = join(
+    gateway.dataDirectory,
+    "subspace-agents",
+    "captain-a.pem",
+  );
+
+  const key = parseBundle(await readFile(bundle, "utf8"));
+
+  const verified = await verifyAgentToken(
+    bearer(write),
+    key.certificate,
+    stub.url,
+  );
+
+  expect(verified.payload.sub).toBe(key.fingerprint);
+});
+
 test("runtime: enabled, keys are made, the socket signs, enrolment runs in the background and a Claude officer gets the bridge", async () => {
   const stub = stubApi();
   const socketPath = await officerSocket();

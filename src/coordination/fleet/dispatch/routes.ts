@@ -26,8 +26,10 @@ const assignmentStates = {
 };
 
 export const dispatchRoutes = {
-  /** The authenticated identity: the rear admiral agent. */
+  /** The authenticated officer. */
   me: () => `${prefix}/me`,
+  reconcileChannelStatus: (fleetId: string) =>
+    `${prefix}/fleets/${segment(fleetId)}/channel-status/reconcile`,
   /** A fleet by slug or UUID, with its agents' rank and availability. */
   fleet: (reference: string) => `${prefix}/fleets/${segment(reference)}`,
   initiatives: (cursor?: string) => `${prefix}/initiatives?${page(cursor)}`,
@@ -175,6 +177,42 @@ export type FleetOfferRequest = {
   timeoutSeconds: number;
   release?: true;
 };
+
+export const issueActivitySchema = Schema.Struct({
+  lastActivityAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  updatedAt: Schema.DateTimeUtcFromString,
+});
+
+export const decisionActivitySchema = Schema.Struct({
+  projectId: Schema.String,
+  recordedByUserId: Schema.String,
+  updatedAt: Schema.DateTimeUtcFromString,
+});
+
+export const initiativeActivitySchema = Schema.Struct({
+  items: Schema.Array(
+    Schema.Struct({
+      initiativeId: Schema.String.check(Schema.isUUID()),
+      name: Schema.String,
+      evidence: Schema.Array(
+        Schema.Struct({
+          kind: Schema.Literals(["issue", "decision", "pullRequest"]),
+          reference: Schema.String,
+          title: Schema.String,
+          state: Schema.String,
+          occurredAt: Schema.String,
+        }),
+      ),
+    }),
+  ),
+  nextAfter: Schema.NullOr(Schema.String.check(Schema.isUUID())),
+});
+
+export const channelStatusSchema = Schema.Struct({
+  changed: Schema.Boolean,
+  revision: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+  nextDueAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+});
 
 export const fleetOfferSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("legacy") }),

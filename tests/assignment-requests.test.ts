@@ -778,6 +778,28 @@ function requestFixture(
   });
 }
 
+test("a late assignment after the last blocker clears triggers a single handover across a restart", async () => {
+  const f = await fixture();
+  const asks: string[] = [];
+  const work = requestFixture(f, asks);
+  f.api.add({ id: "next", identifier: "EX-1", blocked: true });
+
+  try {
+    await work.poll([captain], signal);
+    f.api.change("next", { blocked: false });
+    await work.poll([captain], signal);
+    expect(asks).toEqual([]);
+    f.api.change("next", { assigneeId: CAPTAIN_A });
+    await work.poll([captain], signal);
+    expect(asks).toEqual(["next"]);
+    f.clock.advance(6 * MINUTE);
+    await requestFixture(f, asks).poll([captain], signal);
+    expect(asks).toEqual(["next"]);
+  } finally {
+    f.ledger.close();
+  }
+});
+
 test("assigned scans reset a ladder on closure and skip per-issue reads for work that is not due", async () => {
   const f = await fixture();
   const asks: string[] = [];
