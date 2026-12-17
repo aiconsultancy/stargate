@@ -826,6 +826,14 @@ const subspaceOfficerSchema = settingsStruct({
  */
 export const subspaceAgentsSchema = settingsStruct({
   enabled: Schema.Literal(true),
+  /** Presence enables signed status updates. Only Starbase uses the interval. */
+  channelStatus: Schema.optional(
+    settingsStruct({
+      intervalMinutes: Schema.Int.check(
+        Schema.isBetween({ minimum: 1, maximum: 1440 }),
+      ).pipe(settingsDefault(240)),
+    }),
+  ),
   api: settingsStruct({
     /**
      * The API's origin, with no path: its routes are `/api/v1/` and `/mcp`.
@@ -894,7 +902,18 @@ export const subspaceAgentsSchema = settingsStruct({
   officers: Schema.mutable(Schema.Array(subspaceOfficerSchema))
     .check(Schema.isMinLength(1))
     .check(Schema.isMaxLength(64)),
-});
+}).check(
+  settingsCheck(({ channelStatus, officers }, context) => {
+    if (channelStatus && officers.some((officer) => !officer.socketPath)) {
+      context.addIssue({
+        code: "custom",
+        path: ["channelStatus"],
+        message:
+          "Channel status requires a signing socketPath for each officer",
+      });
+    }
+  }),
+);
 
 export type SubspaceAgentsConfig = typeof subspaceAgentsSchema.Type;
 

@@ -93,6 +93,60 @@ enabled, `stargate config check` also checks
 that the `api.headersEnv` variables are set. The enrolment token is not
 checked there, because an enrolled fleet no longer needs it.
 
+## Channel status
+
+When the Subspace API supports signed channel status reconciliation, add
+the following member inside the enabled `subspaceAgents` section. Omit
+the member to leave status updates off.
+
+```json
+"channelStatus": { "intervalMinutes": 240 }
+```
+
+Give each officer a separate `socketPath` and restart the gateway. An empty
+object uses the default four-hour interval. Set an integer from 1 to 1440
+minutes to change it. Check that the selected interval matches the fleet
+policy before enabling the worker.
+
+Each minute Stargate verifies the officer's rank and fleet through
+`GET /api/v1/me` and uses the same signing socket to send
+`POST /api/v1/fleets/{fleetId}/channel-status/reconcile`. A captain sends
+`{}`. The rear admiral sends the configured interval and renews the fleet
+lease. Requests start at staggered times and run independently. A failed
+officer cannot hold up the others.
+
+Subspace reads the permitted issue state and renders a ship status only
+when the outcome changes. It owns the persistent Starbase deadline, the
+snapshot and the conditional write. A restart can therefore retry the
+same request without publishing a duplicate or resetting the deadline.
+Unchanged outcomes do not create a revision. The worker sends no work
+text, contacts no model and posts nothing to chat.
+
+For an explicit Starbase refresh, an authorised operator can send
+`{"intervalMinutes":240,"refresh":true}` to the same POST route using
+the rear admiral's signing socket. Use the fleet's configured interval.
+The scheduled worker never sets `refresh`. Chat messages cannot request
+a refresh through this worker.
+
+Keep actual requests and handovers on their existing routes. The
+[assignment dispatcher](agent-dispatch.md) reads assignment and blocking
+state independently of the briefing interval. When the last wait ends,
+an eligible assigned captain can receive the next request, even if the
+assignment arrives later. The dispatch ledger survives restarts. A
+status revision never triggers a second dispatch. Configured assignment
+reminders, the morning briefing and scheduled IRC check-ins keep their
+own settings. Remove recurring prompts that ask officers to repeat
+routine status in chat.
+
+The worker logs the first failure and recovery per officer without the
+response body. A missing route, refused write or malformed receipt is
+retried on the next minute tick. Check enrolment and API support if a
+failure persists. After three minutes without a successful check,
+Subspace marks coverage unverified. After ten minutes, the channel
+returns to its ordinary message view until checks resume.
+To roll back, restore normal message notifications in readers, remove
+`channelStatus` and restart. Existing conversations remain available.
+
 ## Enrolment
 
 ```sh

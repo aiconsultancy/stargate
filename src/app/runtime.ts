@@ -323,8 +323,13 @@ function supervisor(stopped: Deferred.Deferred<void, RuntimeStopped>) {
     supervise: (
       botLog: Logger,
       worker: "gateway" | "cron" | "transport",
-      work: (signal: AbortSignal) => Promise<void>,
-    ) => supervised(botLog, worker, abortable(work)),
+      work: Effect.Effect<void> | ((signal: AbortSignal) => Promise<void>),
+    ) =>
+      supervised(
+        botLog,
+        worker,
+        Effect.isEffect(work) ? work : abortable(work),
+      ),
   };
 }
 
@@ -1457,7 +1462,7 @@ export function serve(
             log,
             ...dependencies.agentDispatch,
           },
-          watches: config.incidentMonitoring ?? [],
+          config,
           supervise,
         })),
       );

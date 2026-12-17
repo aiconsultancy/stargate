@@ -9,9 +9,13 @@ import {
   type AssignmentIssueFilter,
   type FleetOfferRequest,
   type FleetOfferResult,
+  channelStatusSchema,
   commentBody,
+  decisionActivitySchema,
   dispatchRoutes,
   fleetOfferSchema,
+  initiativeActivitySchema,
+  issueActivitySchema,
   issueEdit,
 } from "./routes";
 import { hasHumanDecision } from "./waiting";
@@ -81,25 +85,6 @@ export type ListingPart<T> = { items: T[]; next: string | undefined };
 export type EditResult =
   | { conflict: false; version: number | undefined }
   | { conflict: true };
-
-const initiativeActivitySchema = Schema.Struct({
-  items: Schema.Array(
-    Schema.Struct({
-      initiativeId: Schema.String.check(Schema.isUUID()),
-      name: Schema.String,
-      evidence: Schema.Array(
-        Schema.Struct({
-          kind: Schema.Literals(["issue", "decision", "pullRequest"]),
-          reference: Schema.String,
-          title: Schema.String,
-          state: Schema.String,
-          occurredAt: Schema.String,
-        }),
-      ),
-    }),
-  ),
-  nextAfter: Schema.NullOr(Schema.String.check(Schema.isUUID())),
-});
 
 export type InitiativeUpdateActivity =
   (typeof initiativeActivitySchema.Type.items)[number];
@@ -257,17 +242,6 @@ const fleetSchema = Schema.Struct({
   ),
 });
 
-const issueActivitySchema = Schema.Struct({
-  lastActivityAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  updatedAt: Schema.DateTimeUtcFromString,
-});
-
-const decisionActivitySchema = Schema.Struct({
-  projectId: Schema.String,
-  recordedByUserId: Schema.String,
-  updatedAt: Schema.DateTimeUtcFromString,
-});
-
 const meSchema = Schema.Struct({
   userId: Schema.String,
   kind: Schema.String,
@@ -363,7 +337,7 @@ export type SubspaceApiOptions = (
       headersEnv: Readonly<Record<string, string>>;
     }
   | {
-      /** Local proxy that signs each request as the enrolled rear admiral. */
+      /** Local proxy that signs each request as the enrolled officer. */
       socketPath: string;
       /** Use a separate service socket for decision outcomes. */
       decisionRelay?: true | undefined;
@@ -660,6 +634,35 @@ export class SubspaceApi implements DispatchApi {
     const part = await this.walk(route, from, budget, signal);
 
     return { items: part.items.map(toDispatchIssue), next: part.next };
+  }
+
+  public async reconcileChannelStatus(
+    fleetId: string,
+    intervalMinutes: number | undefined,
+    signal: AbortSignal,
+  ) {
+    if (!this.usesEnrolledIdentity) {
+      throw new DispatchApiError(
+        undefined,
+        "Channel status needs a signing socket",
+      );
+    }
+
+    const { status, text } = await this.request(
+      "POST",
+      dispatchRoutes.reconcileChannelStatus(fleetId),
+      signal,
+      { intervalMinutes },
+    );
+
+    if (status !== 200) {
+      throw new DispatchApiError(
+        status,
+        "Channel status reconciliation failed",
+      );
+    }
+
+    return decode(channelStatusSchema, json(status, text), "channel status");
   }
 
   public async me(signal: AbortSignal): Promise<DispatchIdentity> {
