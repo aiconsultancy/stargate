@@ -875,6 +875,9 @@ you own the request before returning its latest observation. Set
 `features.liveProgress: false` to disable these notices and release the status
 command for ordinary messages. The Fleet API captain summary includes up to 16
 recent observations. Private content stays in the backend.
+The stored stages `delayed` and `no-output` distinguish a missing reply from
+an empty turn. Resumed delivery preserves the empty outcome. A confirmed
+recovery updates the original request to `completed`.
 
 ### Request progress tags
 
@@ -925,10 +928,17 @@ requests in the same thread, an ordinary notice and the final replies.
 If OpenCode reports public text but the final history read has no answer
 for this request, Stargate retries the read. A reply from a later native
 turn does not answer a pinned request. If the answer remains missing,
-the gateway schedules history catch-up. On a pinned session it reports the
-delay through the request's progress notice when enabled.
-It never repeats the prompt. See [pinned captains](design.md#pinned-captains)
-for the recovery window.
+the gateway schedules history catch-up without repeating the prompt. On a
+pinned session it holds the shared cursor for up to 30 seconds. After that
+deadline, a history update can advance the cursor past the missing answer
+so later requests can proceed. The original reply can then be lost.
+See [pinned captains](design.md#pinned-captains) for the recovery rules.
+
+Both the delay and the empty result are progress notices only. Quiet
+registrations, requests without an eligible message ID and servers without
+`message-tags` get no such notice or replacement chat message. An empty
+turn is then silent. A delayed turn can also remain silent if the answer
+never becomes readable. Confirmed replies still follow normal delivery.
 
 ### Agent dispatch tags
 

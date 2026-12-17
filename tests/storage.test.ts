@@ -147,12 +147,6 @@ test("captain reply waits migrate, survive restart and expire without blocking l
     const migrated = openStore(path);
     expect(migrated.running(id, "hello", "pin")).toBe(true);
     migrated.saveInput("bot", id, "prompt", "pin");
-    migrated.respond(id, ["Delayed"], "history", {
-      replyWaitUntil: Date.now() + 30_000,
-    });
-    migrated.finish(id);
-    migrated.close();
-    const resumed = openStore(path);
 
     const later = {
       botKey: "bot",
@@ -163,7 +157,18 @@ test("captain reply waits migrate, survive restart and expire without blocking l
       replies: [],
     };
 
+    const replyWaitUntil = Date.now() + 30_000;
+    expect(() =>
+      migrated.respond(id, [], "history", { captain: later, replyWaitUntil }),
+    ).toThrow(TranscriptConflict);
+    expect(migrated.captainCursor("bot", "pin")).toEqual(from);
+    migrated.respond(id, [], "history", { replyWaitUntil, outcome: "delayed" });
+    migrated.finish(id);
+    migrated.close();
+    const resumed = openStore(path);
+
     try {
+      expect(resumed.requestProgress("bot", id)[0]?.stage).toBe("delayed");
       expect(() => resumed.appendCaptainTranscript(later)).toThrow(
         TranscriptConflict,
       );

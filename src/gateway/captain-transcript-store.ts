@@ -129,6 +129,7 @@ export class CaptainTranscriptRecords {
 
     // Native ownership selects both source and delivery mode. Digest catch-ups
     // Commit as locally delivered rows, never as pending Slack work.
+    // Only the recovery row retains IRC progress provenance.
     for (const reply of input.replies) {
       if (
         this.db
@@ -152,7 +153,6 @@ export class CaptainTranscriptRecords {
       }
     }
 
-    // Let only the recovery row retain IRC progress provenance.
     this.reconcileReplies(input);
   }
 

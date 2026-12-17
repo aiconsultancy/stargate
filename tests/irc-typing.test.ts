@@ -44,7 +44,8 @@ async function setup(
   cleanup.push(() => fake.stop());
   const directory = await mkdtemp(join(tmpdir(), "stargate-irc-typing-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
-  const store = openStore(join(directory, "stargate.sqlite"));
+  const path = join(directory, "stargate.sqlite");
+  const store = openStore(path);
   cleanup.push(() => store.close());
 
   const config = Schema.decodeUnknownSync(ircSchema)({
@@ -127,18 +128,20 @@ async function setup(
 
   const controller = new AbortController();
 
-  const gateway = new Gateway(
-    captain.settings,
-    captain.identity,
-    store,
-    backend,
-    captain.delivery,
-    captain.log,
-    undefined,
-    undefined,
-    captain.transport,
-  );
+  const gatewayFor = (state: typeof store) =>
+    new Gateway(
+      captain.settings,
+      captain.identity,
+      state,
+      backend,
+      captain.delivery,
+      captain.log,
+      undefined,
+      undefined,
+      captain.transport,
+    );
 
+  const gateway = gatewayFor(store);
   let worker: Promise<void> | undefined;
 
   const startWorker = () => {
@@ -164,6 +167,12 @@ async function setup(
     captain,
     backend,
     gateway,
+    reopen() {
+      const state = openStore(path);
+      cleanup.push(() => state.close());
+
+      return { store: state, gateway: gatewayFor(state) };
+    },
     startWorker,
     prompts: () => prompts,
     finish: () => release.resolve(),
@@ -174,11 +183,22 @@ async function setup(
 
 // Exercise the real OpenCode readers with a temporary gap between the prompt
 // Result and the history projection. A native UI turn follows the answer.
-async function replyFixture(visibleAfter: number, answer = "Tank full.") {
+async function replyFixture(
+  visibleAfter: number,
+  answer = "Tank full.",
+  mode?: "quiet" | "untagged" | "restart",
+) {
   const f = await setup({
     role: "captain",
     deferWorker: true,
-    features: { fleetTyping: false, reactions: false },
+    features: {
+      fleetTyping: false,
+      reactions: false,
+      turnStatus: mode !== "quiet",
+    },
+    ...(mode === "untagged" && {
+      caps: ["sasl=PLAIN", "account-tag", "labeled-response", "echo-message"],
+    }),
   });
 
   const config = f.captain.settings.backend;
@@ -294,6 +314,11 @@ async function replyFixture(visibleAfter: number, answer = "Tank full.") {
       throw new Error("Missing request");
     }
 
+    if (mode === "restart") {
+      // Simulate exit after storing the outcome and before confirming delivery.
+      f.store.finish = () => false;
+    }
+
     await f.gateway.process(current, new AbortController().signal);
 
     return { request, job };
@@ -326,6 +351,7 @@ test("IRC reconciles a later native turn without losing the original answer", as
 test("IRC preserves the cursor while an owned answer is missing", async () => {
   const f = await replyFixture(Infinity);
   expect(f.job()?.failure).toBe("history");
+  expect(f.store.requestProgress(f.captain.key)[0]?.stage).toBe("delayed");
   expect(f.cursor()).toBe("before");
   await f.gateway.catchUp(new AbortController().signal);
   expect(f.cursor()).toBe("before");
@@ -356,6 +382,10 @@ test("IRC preserves the cursor while an owned answer is missing", async () => {
     "completion after recovery",
   );
   expect(f.messages().map((line) => line.params[1])).toEqual(["Tank full."]);
+  expect(f.store.requestProgress(f.captain.key)[0]).toMatchObject({
+    stage: "completed",
+    failure: null,
+  });
   expect(f.cursor()).toBe("other");
   expect(f.calls()).toBe(1);
 });
@@ -393,6 +423,7 @@ test("IRC recovers two requests once each when a later answer arrives first", as
 
 test("IRC settles a genuinely empty turn with a tagged notice only", async () => {
   const f = await replyFixture(0, "");
+  expect(f.store.requestProgress(f.captain.key)[0]?.stage).toBe("no-output");
 
   const result = () =>
     progressNotices(f.fake).find(
@@ -406,6 +437,58 @@ test("IRC settles a genuinely empty turn with a tagged notice only", async () =>
   expect(f.cursor()).toBe("other");
   expect(f.calls()).toBe(1);
 });
+
+test("IRC restores the empty outcome after reopening without another prompt", async () => {
+  const f = await replyFixture(0, "", "restart");
+  expect(f.job()?.status).toBe("responding");
+  const restart = f.reopen();
+
+  const job = restart.store.jobByEvent(
+    f.captain.key,
+    `#galactica:${f.request}`,
+  );
+
+  if (!job) {
+    throw new Error("Missing stored response");
+  }
+
+  await restart.gateway.process(job, new AbortController().signal);
+  await until(
+    () =>
+      progressNotices(f.fake).some(
+        (line) => line.tags.get("+stargate/result") === "no-output",
+      ),
+    2000,
+    "resumed empty completion",
+  );
+  expect(f.calls()).toBe(1);
+  expect(f.messages()).toEqual([]);
+});
+
+for (const mode of ["quiet", "untagged"] as const) {
+  for (const empty of [true, false]) {
+    test(`IRC ${mode} sends no fallback for a ${empty ? "text-free" : "delayed"} turn`, async () => {
+      const f = await replyFixture(
+        empty ? 0 : Infinity,
+        empty ? "" : "Tank full.",
+        mode,
+      );
+
+      f.fake.sendTo("galactica", "PING :after-outcome");
+      await until(
+        () =>
+          lineOf(f.fake.received("galactica"), "PONG").some((line) =>
+            line.params.includes("after-outcome"),
+          ),
+        2000,
+        "outcome flushed",
+      );
+      expect(f.messages()).toEqual([]);
+      expect(lineOf(f.fake.received("galactica"), "NOTICE")).toEqual([]);
+      expect(f.calls()).toBe(1);
+    });
+  }
+}
 
 const typing = (lines: readonly string[], target: string) =>
   lineOf(lines, "TAGMSG")

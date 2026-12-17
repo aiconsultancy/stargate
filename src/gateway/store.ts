@@ -33,7 +33,7 @@ import type { QuestionOffer } from "../chat/questions/questions";
 import { QuestionRecords } from "../chat/questions/store";
 import { type RequestFailure, failureText } from "../shared/request-failure";
 import type { ReplyChunk } from "../shared/slack-format";
-import type { Incoming, Job } from "./store-types";
+import type { Incoming, Job, ReplyOptions } from "./store-types";
 import { type JobStatus, pendingJobs, unfinishedJobs } from "./job-status";
 import { QueueAdmission } from "./queue-admission";
 import type { TurnProgress } from "../shared/turn-progress";
@@ -280,6 +280,7 @@ export class Store {
         throw new Error("Native input could not be recorded");
       }
 
+      // Failed initial baselines still have a durable, owned lower bound.
       if (sessionID) {
         this.captainTranscripts.anchorInput(botKey, sessionID, input, id);
       }
@@ -679,13 +680,7 @@ export class Store {
     id: number,
     chunks: ReplyChunk[],
     failure?: RequestFailure,
-    options: {
-      keep?: number;
-      transcript?: { from: string | undefined; cursor: string };
-      captain?: CaptainTranscript;
-      replyWaitUntil?: number;
-      files?: PublishedFile[];
-    } = {},
+    options: ReplyOptions = {},
   ) {
     return this.db.transaction(() => {
       const job = this.db
@@ -705,6 +700,17 @@ export class Store {
 
       const cancelled = job.cancel_requested === 1;
 
+      // A missing answer cannot advance its own cursor.
+      if (options.captain && options.replyWaitUntil !== undefined) {
+        throw new TranscriptConflict();
+      }
+
+      const stage = options.outcome;
+
+      if (!cancelled && stage) {
+        this.saveTurnProgress(id, { stage, observedAt: Date.now() });
+      }
+
       const response = cancelled
         ? [...chunks.slice(0, options.keep ?? 0), cancellationNotice]
         : chunks;
@@ -723,6 +729,7 @@ export class Store {
           id,
         );
 
+      // A moved cursor means another writer queued some of this text.
       if (
         options.transcript &&
         this.db
@@ -929,16 +936,12 @@ export class Store {
   }
 
   public saveTurnProgress(id: number, progress: TurnProgress) {
+    const { stage, observedAt, disconnected } = progress;
     this.db
-      .query(
-        "UPDATE jobs SET progressStage=?,progressAt=?,progressDisconnected=? WHERE id=? AND status='running'",
-      )
-      .run(
-        progress.stage,
-        progress.observedAt,
-        progress.disconnected ? 1 : 0,
-        id,
-      );
+      .query(`UPDATE jobs SET progressStage=?,progressAt=?,progressDisconnected=?,
+       failure=CASE WHEN progressStage='delayed' AND failure='history' THEN NULL ELSE failure END
+       WHERE id=? AND (status='running' OR (status='done' AND ?='completed'))`)
+      .run(stage, observedAt, disconnected ? 1 : 0, id, stage);
   }
   public requestProgress(ship: string, request?: number, at = Date.now()) {
     return this.db

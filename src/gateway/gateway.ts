@@ -2542,7 +2542,7 @@ export class Gateway {
 
     let output: ReplyChunk[];
     let failure = job.failure ?? undefined;
-    let noOutput = false;
+    let noOutput = job.progressStage === "no-output";
 
     if (job.status === "queued") {
       // Intake may have extended a queued IRC burst after ready() returned.
@@ -2879,13 +2879,6 @@ export class Gateway {
 
           feedback.stopNotice();
 
-          if (turnStatus === "live") {
-            this.store.saveTurnProgress(job.id, {
-              stage: "completed",
-              observedAt: Date.now(),
-            });
-          }
-
           // A concurrent native receipt must settle before final link capture.
           await this.followUpTask;
           // History may become readable only as the original turn settles.
@@ -3061,6 +3054,10 @@ export class Gateway {
           output = this.store.respond(job.id, output, failure, {
             keep,
             ...(captainCommit && { captain: captainCommit }),
+            ...(request && noOutput && { outcome: "no-output" as const }),
+            ...(request &&
+              failure === "history" &&
+              replyWaitUntil && { outcome: "delayed" as const }),
             ...(failure === "history" && replyWaitUntil && { replyWaitUntil }),
             files,
             ...(transcript &&
@@ -3080,7 +3077,12 @@ export class Gateway {
             job.id,
             replyWaitUntil ? [] : [statusText(job, failure, transport)],
             failure,
-            replyWaitUntil ? { replyWaitUntil } : {},
+            replyWaitUntil
+              ? {
+                  replyWaitUntil,
+                  ...(request && { outcome: "delayed" as const }),
+                }
+              : {},
           );
           this.queueTranscript(this.catchUpKey(job.conversation));
         }
@@ -3114,6 +3116,16 @@ export class Gateway {
     } else if (delivered && failure === "history" && output.length === 0) {
       publishOutcome("delayed");
     } else if (delivered && !failure) {
+      if (
+        !noOutput &&
+        (turnStatus === "live" || source.progressStage === "delayed")
+      ) {
+        this.store.saveTurnProgress(source.id, {
+          stage: "completed",
+          observedAt: Date.now(),
+        });
+      }
+
       publishOutcome(noOutput ? "no-output" : "completed");
     }
   }

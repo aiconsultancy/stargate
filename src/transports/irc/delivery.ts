@@ -406,10 +406,12 @@ export class IrcDelivery implements TransportDelivery {
       return;
     }
 
-    const terminal =
-      progress?.stage === "completed" || progress?.stage === "failed";
+    const needsTags =
+      progress?.stage === "completed" ||
+      progress?.stage === "failed" ||
+      (progress && "result" in progress);
 
-    if (terminal && !this.client.hasCap("message-tags")) {
+    if (needsTags && !this.client.hasCap("message-tags")) {
       return;
     }
 
@@ -437,7 +439,7 @@ export class IrcDelivery implements TransportDelivery {
       }
     }
 
-    if (terminal && !tags["+stargate/progress"]) {
+    if (needsTags && !tags["+stargate/progress"]) {
       return;
     }
 
@@ -791,7 +793,9 @@ export class IrcDelivery implements TransportDelivery {
 
 type NoticeProgress = { request: string } & (
   | {
-      stage: "received" | Exclude<TurnStage, "completed">;
+      stage:
+        | "received"
+        | Exclude<TurnStage, "completed" | "delayed" | "no-output">;
       disconnected?: boolean;
     }
   | { stage: "completed"; disconnected?: never; result?: "no-output" }
@@ -818,7 +822,12 @@ function observedProgress(
   request: string | undefined,
   progress?: TurnProgress,
 ): NoticeProgress | undefined {
-  if (!request || progress?.stage === "completed") {
+  if (
+    !request ||
+    progress?.stage === "completed" ||
+    progress?.stage === "delayed" ||
+    progress?.stage === "no-output"
+  ) {
     return;
   }
 
