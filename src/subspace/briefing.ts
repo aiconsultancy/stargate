@@ -1,0 +1,681 @@
+import { randomUUID } from "node:crypto";
+import { Option, Schema } from "effect";
+import { readAll, socketRequest } from "./bridge";
+import {
+  type SubspaceOfficer,
+  readPrivateFile,
+  writePrivateFile,
+} from "./files";
+
+const id = Schema.String.check(Schema.isUUID());
+
+const identity = Schema.is(
+  Schema.Struct({
+    kind: Schema.Literal("agent"),
+    userId: id,
+    agentName: Schema.String,
+    agentRank: Schema.Literals(["captain", "rearAdmiral"]),
+    fleetId: id,
+    fleet: Schema.NullOr(Schema.String),
+    shipId: Schema.NullOr(id),
+    ship: Schema.NullOr(Schema.String),
+  }),
+);
+
+const fence = {
+  baseRevision: Schema.NullOr(Schema.Int),
+  audienceVersion: Schema.String.check(Schema.isMinCodePoints(1)),
+  workVersion: Schema.String.check(Schema.isMinCodePoints(1)),
+};
+
+// The API also serves history. Keep older messages out of normal work turns.
+const read = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...fence,
+    confirmed: Schema.Boolean,
+    current: Schema.optional(Schema.Unknown),
+    freshness: Schema.optional(Schema.String),
+    issueReferences: Schema.Array(Schema.String),
+    actions: Schema.Array(Schema.Unknown),
+  }),
+);
+
+const receipt = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...fence,
+    changed: Schema.Boolean,
+    revision: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+    nextDueAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  }),
+);
+
+const hasActionId = Schema.is(Schema.Struct({ id: Schema.String }));
+
+const action = Schema.Struct({
+  id,
+  kind: Schema.Literals(["question", "approval", "merge", "review"]),
+  title: Schema.String,
+  reference: Schema.String,
+  assigneeId: id,
+  reviewerLogin: Schema.optional(Schema.String),
+  urgent: Schema.optional(Schema.Boolean),
+});
+
+const draft = Schema.Struct({
+  ...fence,
+  confirmed: Schema.Boolean,
+  headline: Schema.String,
+  body: Schema.String,
+  nextStep: Schema.String,
+  issueReferences: Schema.Array(Schema.String),
+  actions: Schema.optional(Schema.Array(action)),
+  resolve: Schema.optional(Schema.Array(id)),
+});
+
+const submission = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...draft.fields,
+    replaces: Schema.optional(id),
+    discard: Schema.optional(Schema.Array(id)),
+  }),
+  { onExcessProperty: "error" },
+);
+
+function sameRequest(prior: typeof action.Type, current: typeof action.Type) {
+  return (
+    prior.id === current.id &&
+    prior.kind === current.kind &&
+    prior.reference === current.reference &&
+    prior.assigneeId === current.assigneeId &&
+    prior.reviewerLogin === current.reviewerLogin
+  );
+}
+
+const turn = Schema.Struct({
+  ...fence,
+  beginTurn: Schema.Literal(true),
+  operationId: id,
+});
+
+const stateSchema = Schema.Struct({
+  assignment: Schema.optional(Schema.String),
+  last: Schema.optional(Schema.Struct(fence)),
+  escalation: Schema.optional(id),
+  audienceVersion: Schema.optional(Schema.String),
+  invalidate: Schema.Union([Schema.Boolean, turn]),
+  pending: Schema.optional(
+    Schema.Struct({ token: id, briefing: draft, held: Schema.Boolean }),
+  ),
+});
+
+type State = typeof stateSchema.Type;
+
+const valid = Schema.is(stateSchema);
+
+export class BriefingError extends Error {
+  public constructor(
+    message: string,
+    public readonly status?: number,
+  ) {
+    super(message);
+  }
+}
+
+/** The local operation never accepts a path, identity, deadline or refresh override. */
+async function exchange(
+  socket: string,
+  path: string,
+  input?: string,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(6000);
+
+  const reply = await socketRequest(
+    socket,
+    input ? "POST" : "GET",
+    path,
+    {
+      accept: "application/json",
+      ...(input && { "content-type": "application/json" }),
+    },
+    input ? Buffer.from(input) : undefined,
+    signal ? AbortSignal.any([signal, deadline]) : deadline,
+  );
+
+  if (reply.status !== 200) {
+    reply.body.destroy();
+    throw new BriefingError(
+      reply.status === 409
+        ? "Briefing changed. Read the current briefing and reconcile pending work."
+        : `Briefing unavailable (HTTP ${reply.status}). Check delivery before yielding.`,
+      reply.status,
+    );
+  }
+
+  const bytes = await readAll(reply.body, 1024 * 1024);
+
+  return JSON.parse(bytes.toString("utf8")) as unknown;
+}
+
+/** One durable, private slot per signing socket. Conflicts never rebase themselves. */
+export class BriefingOutbox {
+  private tail = Promise.resolve();
+  private loaded = false;
+  private state: State = { invalidate: false };
+  public constructor(
+    private readonly options: {
+      officer: SubspaceOfficer;
+      socket: string;
+      path: string;
+      origin: string;
+      intervalMinutes: number;
+      fleet?: string | undefined;
+    },
+  ) {}
+
+  private run<T>(operation: () => Promise<T>) {
+    const task = this.tail.then(async () => {
+      if (!this.loaded) {
+        const saved = await readPrivateFile(
+          this.options.path,
+          256 * 1024,
+          "Officer briefing",
+        );
+
+        if (saved) {
+          const value: unknown = JSON.parse(saved);
+
+          if (!valid(value)) {
+            throw new Error("Unreadable briefing outbox");
+          }
+
+          this.state = value;
+        }
+
+        this.loaded = true;
+      }
+
+      await this.adoptEscalation();
+
+      return operation();
+    });
+
+    this.tail = task.then(
+      () => {},
+      () => {},
+    );
+
+    return task;
+  }
+
+  private async save(next: State) {
+    await writePrivateFile(this.options.path, JSON.stringify(next));
+    this.state = next;
+  }
+
+  private async target(signal?: AbortSignal) {
+    try {
+      return await this.lookup(signal);
+    } catch (error) {
+      // A rejected draft may contain valid requests. Only failed authority checks revoke the outbox.
+      if (
+        error instanceof BriefingError &&
+        (error.status === 401 || error.status === 403 || error.status === 404)
+      ) {
+        await this.save({
+          escalation: this.state.escalation,
+          assignment: this.state.assignment,
+          invalidate: this.state.invalidate !== false,
+        });
+      }
+
+      throw error;
+    }
+  }
+
+  private async lookup(signal?: AbortSignal) {
+    const { officer, socket, origin } = this.options;
+    const actor = await exchange(socket, "/api/v1/me", undefined, signal);
+
+    if (
+      !identity(actor) ||
+      actor.agentName !== officer.name ||
+      (this.options.fleet !== undefined &&
+        actor.fleet !== this.options.fleet) ||
+      actor.ship !== (officer.ship ?? null) ||
+      actor.agentRank !== officer.rank ||
+      (officer.rank === "captain") !== Boolean(actor.shipId)
+    ) {
+      throw new BriefingError("Unexpected officer identity.", 403);
+    }
+
+    const assignment = JSON.stringify([
+      origin,
+      actor.userId,
+      actor.fleetId,
+      actor.shipId,
+    ]);
+
+    if (this.state.assignment && this.state.assignment !== assignment) {
+      throw new BriefingError(
+        "Assignment changed. An operator must rebind the officer.",
+        403,
+      );
+    }
+
+    const root = `/api/v1/fleets/${actor.fleetId}/channel-status`;
+
+    const current = Option.getOrUndefined(
+      read(
+        await exchange(
+          socket,
+          actor.shipId ? `${root}?shipId=${actor.shipId}` : root,
+          undefined,
+          signal,
+        ),
+      ),
+    );
+
+    if (!current) {
+      throw new BriefingError(
+        "This API does not support maintained briefings.",
+      );
+    }
+
+    const { baseRevision, workVersion, audienceVersion } = current;
+
+    if (
+      this.state.audienceVersion &&
+      this.state.audienceVersion !== audienceVersion &&
+      (this.state.pending || typeof this.state.invalidate !== "boolean")
+    ) {
+      throw new BriefingError(
+        "Assignment or audience changed. Read the new briefing.",
+        403,
+      );
+    }
+
+    if (
+      !this.state.assignment ||
+      this.state.audienceVersion !== audienceVersion ||
+      this.state.last?.baseRevision !== baseRevision ||
+      this.state.last.workVersion !== workVersion
+    ) {
+      await this.save({
+        ...this.state,
+        assignment,
+        audienceVersion,
+        last: { baseRevision, workVersion, audienceVersion },
+      });
+    }
+
+    return {
+      root,
+      current,
+      owner: {
+        expectedOfficerId: actor.userId,
+        expectedFleetId: actor.fleetId,
+        expectedShipId: actor.shipId,
+      },
+    };
+  }
+
+  private async post(
+    root: string,
+    update:
+      | typeof turn.Type
+      | { briefing: typeof draft.Type }
+      | {
+          expectedOfficerId: string;
+          expectedFleetId: string;
+          expectedShipId: string | null;
+        },
+    signal?: AbortSignal,
+  ) {
+    const { officer, intervalMinutes, socket } = this.options;
+
+    const result = await exchange(
+      socket,
+      `${root}/reconcile`,
+      JSON.stringify({
+        ...(officer.rank === "rearAdmiral" && { intervalMinutes }),
+        ...update,
+      }),
+      signal,
+    );
+
+    const ack = Option.getOrUndefined(receipt(result));
+
+    if (!ack) {
+      throw new BriefingError("Briefing receipt missing.");
+    }
+
+    const { baseRevision, audienceVersion, workVersion } = ack;
+    await this.save({
+      ...this.state,
+      last: { baseRevision, audienceVersion, workVersion },
+      audienceVersion,
+    });
+
+    return {
+      ...ack,
+      nextDueAt:
+        ack.nextDueAt === null
+          ? null
+          : new Date(ack.nextDueAt.epochMilliseconds).toISOString(),
+    };
+  }
+
+  private async invalidate(freshId?: string, signal?: AbortSignal) {
+    const { root, current } = await this.target(signal);
+    signal?.throwIfAborted();
+    let intent = this.state.invalidate;
+
+    if (freshId) {
+      intent = {
+        beginTurn: true,
+        operationId: freshId,
+        baseRevision: current.baseRevision,
+        workVersion: current.workVersion,
+        audienceVersion: current.audienceVersion,
+      };
+    }
+
+    if (
+      typeof intent === "boolean" ||
+      current.audienceVersion !== intent.audienceVersion
+    ) {
+      throw new BriefingError(
+        "Pending turn requires a fresh signed read.",
+        409,
+      );
+    }
+
+    if (freshId) {
+      // A failed preflight started no work. Keep any earlier unresolved intent intact.
+      const pending = this.state.pending;
+      await this.save({
+        ...this.state,
+        invalidate: intent,
+        ...(pending && { pending: { ...pending, held: true } }),
+      });
+    }
+
+    // Only the server can recognise an acknowledgement lost after commit.
+    // Always use the original operation ID and conditions, even when the version advanced.
+    try {
+      await this.post(root, intent, signal);
+    } catch (error) {
+      if (error instanceof BriefingError && error.status === 409) {
+        await this.save({ ...this.state, invalidate: true });
+      }
+
+      throw error;
+    }
+
+    await this.save({ ...this.state, invalidate: false });
+  }
+
+  private async deliver(retry: boolean) {
+    const pending = this.state.pending;
+
+    if (!pending) {
+      return;
+    }
+
+    if (pending.held) {
+      // Check for revocation, but never replay rejected work or renew over it.
+      await this.target();
+      throw new BriefingError("Pending draft requires reconciliation.");
+    }
+
+    if (this.state.invalidate !== false) {
+      throw new BriefingError("Read again to reconcile the pending turn.");
+    }
+
+    const { root, current } = await this.target();
+
+    try {
+      if (current.audienceVersion !== pending.briefing.audienceVersion) {
+        throw new BriefingError("The briefing audience changed.", 403);
+      }
+
+      // Only a lost acknowledgement may need a replay with the exact original base.
+      const advanced = current.baseRevision !== pending.briefing.baseRevision;
+
+      if (
+        advanced ? !retry : current.workVersion !== pending.briefing.workVersion
+      ) {
+        throw new BriefingError(
+          "Stale base. Reconcile the pending draft.",
+          409,
+        );
+      }
+
+      const result = await this.post(root, {
+        briefing: pending.briefing,
+      });
+
+      const { pending: _, ...rest } = this.state;
+      await this.save(rest);
+
+      return result;
+    } catch (error) {
+      const code = error instanceof BriefingError ? error.status : undefined;
+
+      if (code && code >= 400 && code < 500 && code !== 408 && code !== 429) {
+        await this.save({ ...this.state, pending: { ...pending, held: true } });
+      }
+
+      throw error;
+    }
+  }
+
+  public begin(signal: AbortSignal) {
+    return this.run(async () => {
+      signal.throwIfAborted();
+      await this.invalidate(randomUUID(), signal);
+    });
+  }
+
+  // Authenticated dispatch work must not queue behind a stalled signing exchange.
+  // One opaque marker is sufficient. A later escalation also suspends assurance.
+  public async escalate(signal: AbortSignal) {
+    signal.throwIfAborted();
+    await writePrivateFile(this.options.path + ".urgent", randomUUID());
+    void this.retry().catch(() => {
+      // The durable marker also runs before the next renewal.
+    });
+    signal.throwIfAborted();
+  }
+
+  private async adoptEscalation() {
+    const operationId = await readPrivateFile(
+      this.options.path + ".urgent",
+      64,
+      "Officer escalation",
+    );
+
+    if (operationId === undefined || this.state.escalation === operationId) {
+      return;
+    }
+
+    if (!Schema.is(id)(operationId)) {
+      throw new BriefingError("Unreadable escalation marker.");
+    }
+
+    const pending = this.state.pending;
+    await this.save({
+      ...this.state,
+      escalation: operationId,
+      invalidate: this.state.last
+        ? { ...this.state.last, operationId, beginTurn: true }
+        : true,
+      ...(pending && { pending: { ...pending, held: true } }),
+    });
+  }
+
+  private async flush(signal?: AbortSignal) {
+    if (this.state.invalidate !== false) {
+      await this.invalidate(undefined, signal);
+    }
+
+    if (this.state.pending) {
+      await this.deliver(true);
+    }
+  }
+
+  public retry() {
+    return this.run(async () => {
+      await this.flush();
+      await this.target();
+    });
+  }
+
+  public renew(signal: AbortSignal, allowed: () => boolean) {
+    return this.run(async () => {
+      signal.throwIfAborted();
+
+      if (!allowed()) {
+        return;
+      }
+
+      await this.flush(signal);
+      const { root, owner } = await this.target(signal);
+      await this.adoptEscalation();
+      signal.throwIfAborted();
+
+      if (!allowed() || this.state.invalidate !== false) {
+        return;
+      }
+
+      return this.post(root, owner, signal);
+    });
+  }
+
+  public read() {
+    return this.run(async () => {
+      if (this.state.invalidate !== false) {
+        // Only the officer can establish a new fence for a conflicted turn.
+        await this.invalidate(randomUUID());
+      }
+
+      const { current } = await this.target();
+
+      return { ...current, pending: this.state.pending };
+    });
+  }
+
+  public publish(body: Buffer) {
+    return this.run(async () => {
+      if (!this.state.assignment || body.length > 64 * 1024) {
+        throw new BriefingError(
+          "Read your briefing before submitting up to 64 KiB.",
+        );
+      }
+
+      const value = Option.getOrUndefined(
+        submission(JSON.parse(body.toString("utf8"))),
+      );
+
+      if (!value) {
+        throw new BriefingError(
+          "Include workVersion, audienceVersion, baseRevision, headline, body, nextStep, issueReferences and confirmed.",
+        );
+      }
+
+      const pending = this.state.pending;
+
+      if (pending && value.replaces !== pending.token) {
+        throw new BriefingError(
+          "Read and reconcile the pending draft before replacing it.",
+        );
+      }
+
+      if (!pending && value.replaces !== undefined) {
+        throw new BriefingError("Pending draft changed. Read again.");
+      }
+
+      if (value.discard?.length) {
+        if (
+          !pending?.held ||
+          value.discard.some(
+            (key) =>
+              !pending.briefing.actions?.some((entry) => entry.id === key),
+          )
+        ) {
+          throw new BriefingError(
+            "Discard requires an explicitly reconciled held draft.",
+          );
+        }
+
+        const { current } = await this.target();
+
+        if (
+          value.baseRevision !== current.baseRevision ||
+          value.workVersion !== current.workVersion ||
+          current.actions.some(
+            (entry) =>
+              !hasActionId(entry) || value.discard?.includes(entry.id) === true,
+          ) ||
+          value.discard.some(
+            (key) =>
+              value.resolve?.includes(key) === true ||
+              value.actions?.some((entry) => entry.id === key) === true,
+          )
+        ) {
+          throw new BriefingError(
+            "Keep registered requests. Read the current briefing again.",
+          );
+        }
+      }
+
+      if (
+        pending?.briefing.actions?.some(
+          (a) =>
+            !value.actions?.some((b) => sameRequest(a, b)) &&
+            !value.resolve?.includes(a.id) &&
+            !value.discard?.includes(a.id),
+        )
+      ) {
+        throw new BriefingError("Reconcile all pending request IDs.");
+      }
+
+      if (this.state.audienceVersion !== value.audienceVersion) {
+        throw new BriefingError("Audience changed. Read the current briefing.");
+      }
+
+      if (
+        value.discard?.length &&
+        !value.confirmed &&
+        !value.headline &&
+        !value.body &&
+        !value.nextStep &&
+        !value.actions?.length &&
+        !value.resolve?.length
+      ) {
+        // An empty action-only draft cannot be published. Discard its unregistered
+        // Requests locally without confirming, resolving or touching the lease.
+        const { pending: _removed, ...rest } = this.state;
+        await this.save(rest);
+
+        return {
+          changed: false,
+          discarded: true,
+          revision: null,
+          nextDueAt: null,
+        };
+      }
+
+      const { replaces: _, discard: _discard, ...briefing } = value;
+
+      await this.save({
+        ...this.state,
+        pending: { token: randomUUID(), briefing, held: false },
+      });
+
+      return this.deliver(false);
+    });
+  }
+}

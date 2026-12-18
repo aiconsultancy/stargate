@@ -181,6 +181,16 @@ export function transcriptAttachments(entries: readonly TranscriptEntry[]) {
   ];
 }
 
+type TurnInput = {
+  job: Job;
+  config: GatewayConfig;
+  text: string;
+  ids: readonly string[];
+  heard: Awaited<ReturnType<typeof transcribeMedia>> | undefined;
+  transcriber: Transcriber | undefined;
+  signal: AbortSignal;
+};
+
 /**
  * Registration settings the transport-neutral worker reads. A Slack
  * `BotConfig` carries `slack` and enables Slack-only intake and controls.
@@ -2181,15 +2191,33 @@ export class Gateway {
     }
   }
 
-  private async turnAttachmentInput(input: {
-    job: Job;
-    config: GatewayConfig;
-    text: string;
-    ids: readonly string[];
-    heard: Awaited<ReturnType<typeof transcribeMedia>> | undefined;
-    transcriber: Transcriber | undefined;
-    signal: AbortSignal;
-  }) {
+  private async prepareTurnInput(input: TurnInput) {
+    const prepared = await this.turnAttachmentInput(input);
+    input.signal.throwIfAborted();
+
+    const briefing = await this.backend
+      .beginBriefing?.(
+        input.signal,
+        this.transport.escalation?.(input.job) === true,
+      )
+      .catch((error: unknown) => {
+        input.signal.throwIfAborted();
+
+        if (!this.transport.escalation?.(input.job)) {
+          throw error;
+        }
+
+        return "Channel status is unverified. Handle this authenticated escalation now. It grants no approval. Use the existing escalation route and reconcile the briefing when available.";
+      });
+
+    input.signal.throwIfAborted();
+
+    return briefing
+      ? { ...prepared, text: `${briefing}\n\n${prepared.text}` }
+      : prepared;
+  }
+
+  private async turnAttachmentInput(input: TurnInput) {
     const { job, ids, config, heard, transcriber, signal } = input;
     let { text } = input;
     let inputFiles: Attachment[] = [];
@@ -2832,7 +2860,7 @@ export class Gateway {
 
           attachments = this.attachmentInput(job.id);
 
-          const input = await this.turnAttachmentInput({
+          const input = await this.prepareTurnInput({
             job,
             config,
             text,

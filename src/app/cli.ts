@@ -174,7 +174,7 @@ List and report accept no input or job selector. Output is JSON.
 Uses configured cronjobs directory and destination; no prompt CLI arguments.
 ${common}`,
   maintenance: `${maintenanceHelp}\n${common}`,
-  subspace: `Usage: stargate subspace <enrol|mcp|request> [options]
+  subspace: `Usage: stargate subspace <enrol|mcp|request|briefing> [options]
 Optional Subspace API agent identity; see docs/subspace-agents.md. Nothing
 here runs unless subspaceAgents.enabled is true in the configuration.
   enrol [--config PATH] [--name OFFICER] [--rotate]
@@ -186,6 +186,8 @@ here runs unless subspaceAgents.enabled is true in the configuration.
   mcp --socket PATH
       Stdio MCP server for a harness, run as the officer's own user. Relays
       MCP to the API's /mcp endpoint through the officer's signing socket.
+  briefing --socket PATH [--input FILE|-]
+      Read your own briefing or submit an update through the local outbox.
   request --socket PATH [--method METHOD] [--input FILE|-] /api/v1/...
       One REST call through the officer's socket. A JSON body comes from
       --input (- for stdin); the answer goes to stdout. Exit 1 unless 2xx.\n${common}`,
@@ -785,6 +787,7 @@ const botOptions = [
 const subspaceOptions: Record<string, readonly string[]> = {
   enrol: ["name", "rotate"],
   mcp: ["socket"],
+  briefing: ["socket", "input"],
   request: ["socket", "method", "input"],
 };
 

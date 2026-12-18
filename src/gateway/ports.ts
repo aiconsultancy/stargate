@@ -160,6 +160,8 @@ export interface GatewayTransport {
   /** Registration policy only. Never include chat content or sender evidence. */
   readonly fleetInstructions?: string;
   instructions?(job: Job): string;
+  /** Trusted dispatcher escalation still live in its admission ledger. */
+  escalation?(job: Job): boolean;
   turnStatus?(job: Job): IrcTurnStatus | undefined;
   progressRequest?(job: Job): string | undefined;
   activityRequests?(job: Job): readonly ActivityRequest[];

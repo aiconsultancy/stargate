@@ -10,7 +10,7 @@ import { excelMime, wordMime } from "../src/chat/attachments/office-document";
 import type { AgentBackend } from "../src/backends/backend";
 import { OpenCodeBackend } from "../src/backends/opencode/opencode";
 import { backendSchema } from "../src/config";
-import { Gateway } from "../src/gateway/gateway";
+import { Gateway, slackTransport } from "../src/gateway/gateway";
 import type { TransportDelivery } from "../src/gateway/ports";
 import { routeEvent } from "../src/gateway/routing";
 import { openStore } from "../src/app/open-store";
@@ -32,7 +32,7 @@ const png = Uint8Array.from(
   ),
 );
 
-async function fixture(pinned = false) {
+async function fixture(pinned = false, escalation = false) {
   const directory = await publishedFileDirectory("stargate-media-");
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const image = join(directory, "proof.png");
@@ -138,6 +138,11 @@ async function fixture(pinned = false) {
       { level: "info" },
       { write: (line: string) => void logged.push(line) },
     ),
+    undefined,
+    undefined,
+    escalation
+      ? { ...slackTransport(config, identity), escalation: () => true }
+      : undefined,
   );
 
   cleanup.push(() => gateway.close());
@@ -264,6 +269,12 @@ test("attachment eval: Word and Excel text reaches OpenCode with the original pr
 
 test("attachment eval: malformed Office XML beyond the text budget fails before admission", async () => {
   const f = await fixture();
+  let starts = 0;
+  f.backend.beginBriefing = async () => {
+    starts++;
+
+    return "Check status";
+  };
 
   const document = await Bun.file(
     new URL("./fixtures/office-malformed-tail.docx", import.meta.url),
@@ -283,6 +294,7 @@ test("attachment eval: malformed Office XML beyond the text budget fails before 
   await f.drain();
 
   expect(f.prompts).toEqual([]);
+  expect(starts).toBe(0);
   expect(f.posts.at(-1)?.text).toContain("could not pass these attachments");
   expect(f.logged.join("")).toContain(
     '"files":1,"step":"office extraction","msg":"Attachment input unavailable"',
@@ -603,4 +615,49 @@ test("attachment delivery rechecks a live deny after upload and before sharing",
   await f.drain();
   expect(f.counters().puts).toBe(1);
   expect(f.uploads).toEqual([]);
+});
+
+test("an unverified turn start stops a normal request before the model", async () => {
+  const f = await fixture();
+  f.backend.beginBriefing = async () => {
+    throw new Error("Unverified");
+  };
+
+  expect(f.gateway.accept(f.source("D123", "Check progress", "1.000"))).toBe(
+    true,
+  );
+  await f.drain();
+  expect(f.prompts).toEqual([]);
+  expect(f.posts).toHaveLength(1);
+});
+
+test("a successful briefing check adds instructions to exactly one work prompt", async () => {
+  const f = await fixture();
+  f.backend.beginBriefing = async () => "Check status";
+  expect(f.gateway.accept(f.source("D123", "Check progress", "1.000"))).toBe(
+    true,
+  );
+  await f.drain();
+  expect(f.prompts).toHaveLength(1);
+  expect(f.prompts[0]?.text).toContain("Check status");
+  expect(f.prompts[0]?.text).toContain("Check progress");
+});
+
+test("an authenticated dispatch escalation survives unavailable status without an extra turn", async () => {
+  const f = await fixture(false, true);
+  let urgent = false;
+  f.backend.beginBriefing = async (_signal, escalation) => {
+    urgent = escalation === true;
+    throw new Error("Unverified");
+  };
+
+  expect(
+    f.gateway.accept(
+      f.source("D123", "Review the stalled assignment", "1.000"),
+    ),
+  ).toBe(true);
+  await f.drain();
+  expect(urgent).toBe(true);
+  expect(f.prompts).toHaveLength(1);
+  expect(f.prompts[0]?.text).toContain("grants no approval");
 });

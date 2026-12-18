@@ -3,7 +3,7 @@ import { open, readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { parseEnv } from "node:util";
 import { loadConfig } from "../config/composition";
-import { runApiRequest, runMcpBridge } from "./bridge";
+import { readAll, runApiRequest, runMcpBridge, socketRequest } from "./bridge";
 import { enrolOfficers } from "./enrol";
 
 export type SubspaceCliInput = {
@@ -126,6 +126,36 @@ export async function subspaceCli(input: SubspaceCliInput): Promise<number> {
       });
 
       return 0;
+    case "briefing": {
+      if (input.positionals.length > 0 || input.method) {
+        throw new Error("Use subspace --help.");
+      }
+
+      const body =
+        input.input === undefined ? undefined : await readInput(input.input);
+
+      const reply = await socketRequest(
+        socketPath(input.socket),
+        body ? "POST" : "GET",
+        "/stargate/briefing",
+        {},
+        body,
+        AbortSignal.timeout(45_000),
+      );
+
+      const result = await readAll(reply.body, 1024 * 1024);
+
+      if (reply.status !== 200) {
+        report(result.toString("utf8"));
+
+        return 1;
+      }
+
+      process.stdout.write(result);
+
+      return 0;
+    }
+
     case "request": {
       const [path, ...rest] = input.positionals;
       const method = (input.method ?? "GET").toUpperCase();

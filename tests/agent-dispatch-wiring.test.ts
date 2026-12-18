@@ -187,6 +187,29 @@ test("configuration: signed dispatch requires this gateway's enrolled rear admir
     "enrolled rear admiral's signing socket",
   );
   expect(refusal({ irc, agentDispatch, subspaceAgents })).toBe("accepted");
+
+  const enrolled = {
+    ...subspaceAgents,
+    enrolment: { tokenEnv: "SUBSPACE_ENROLMENT" },
+    channelStatus: {},
+  };
+
+  expect(refusal({ irc, agentDispatch, subspaceAgents: enrolled })).toContain(
+    "Bind each channel status registration",
+  );
+  expect(
+    refusal({
+      irc,
+      agentDispatch,
+      subspaceAgents: {
+        ...enrolled,
+        officers: enrolled.officers.map((officer) => ({
+          ...officer,
+          statusRegistrations: example.bots.map((bot) => bot.id),
+        })),
+      },
+    }),
+  ).toBe("accepted");
 });
 
 test("configuration: decision delivery can share the issue connection or use a separate relay", () => {
@@ -2396,6 +2419,15 @@ test("assignment controls accept blockers in the captain's ship and resumes from
     const job = store.jobByEvent(admiral.key, eventId);
     expect(job?.status).toBe("queued");
     expect(job?.text).toContain("Review the stalled assignment for EX-1");
+
+    if (!job) {
+      throw new Error("missing escalation");
+    }
+
+    expect(admiral.transport.escalation?.(job)).toBe(true);
+    expect(
+      admiral.transport.escalation?.({ ...job, user: "someone-else" }),
+    ).toBe(false);
     expect(
       admiral.transport.allowed(admiral.account, command, job ?? undefined),
     ).toBe(true);
@@ -2426,6 +2458,7 @@ test("assignment controls accept blockers in the captain's ship and resumes from
     expect(
       admiral.transport.allowed(admiral.account, command, job ?? undefined),
     ).toBe(false);
+    expect(admiral.transport.escalation?.(job)).toBe(false);
   } finally {
     ledger.close();
   }

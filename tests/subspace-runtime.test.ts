@@ -565,6 +565,8 @@ test("runtime: the channel status worker uses the captain's own signed socket", 
   const stub = stubApi();
   const socketPath = await officerSocket();
   const fleetId = "ee4dcf8d-d483-4846-9a7f-4b2a6898776b";
+  const shipId = crypto.randomUUID();
+  const userId = crypto.randomUUID();
   const route = `/api/v1/fleets/${fleetId}/channel-status/reconcile`;
 
   stub.handler = (request) => {
@@ -575,11 +577,31 @@ test("runtime: the channel status worker uses the captain's own signed socket", 
         return Response.json({
           kind: "agent",
           agentRank: "captain",
-          userId: "captain-a",
+          userId,
+          shipId,
+          ship: "captain-a-ship",
+          fleet: "aurora",
+          agentName: "captain-a",
           fleetId,
         });
+      case `/api/v1/fleets/${fleetId}/channel-status?shipId=${shipId}`:
+        return Response.json({
+          baseRevision: 1,
+          audienceVersion: "fixture",
+          workVersion: "one",
+          confirmed: false,
+          issueReferences: [],
+          actions: [],
+        });
       case route:
-        return Response.json({ changed: true, revision: 1, nextDueAt: null });
+        return Response.json({
+          changed: true,
+          revision: 1,
+          nextDueAt: null,
+          baseRevision: 2,
+          workVersion: "two",
+          audienceVersion: "fixture",
+        });
       default:
         return new Response(null, { status: 404 });
     }
@@ -609,7 +631,11 @@ test("runtime: the channel status worker uses the captain's own signed socket", 
   }
 
   expect(write.method).toBe("POST");
-  expect(write.body).toBe("{}");
+  expect(JSON.parse(write.body)).toEqual({
+    expectedOfficerId: userId,
+    expectedFleetId: fleetId,
+    expectedShipId: shipId,
+  });
 
   const bundle = join(
     gateway.dataDirectory,

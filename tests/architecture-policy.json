@@ -1630,6 +1630,7 @@
       "layer": "slices",
       "files": [
         "src/subspace/bridge.ts",
+        "src/subspace/briefing.ts",
         "src/subspace/certificate.ts",
         "src/subspace/chat-uploads.ts",
         "src/subspace/cli.ts",

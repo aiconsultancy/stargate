@@ -147,12 +147,14 @@ export const openFleetAutomation = ({
   dispatch,
   store,
   summaryDestination,
+  renew,
   config: { subspaceAgents: agents, incidentMonitoring: watches = [] },
   supervise,
 }: {
   dispatch: AgentDispatchHost;
   store: Store;
   summaryDestination?: MorningSummaryDestination | undefined;
+  renew?: Parameters<typeof channelStatus>[3];
   config: Pick<Config, "subspaceAgents" | "incidentMonitoring">;
   supervise: (
     log: Logger,
@@ -170,7 +172,7 @@ export const openFleetAutomation = ({
         work: supervise(
           log,
           "gateway",
-          channelStatus(agents, dispatch.allowed, log),
+          channelStatus(agents, dispatch.allowed, log, renew),
         ),
       });
     }

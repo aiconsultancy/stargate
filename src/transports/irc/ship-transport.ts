@@ -308,6 +308,9 @@ function shipTransport(
       (config.access.channelRequests !== "nick-mention" ||
         !client.isChannel(channel) ||
         client.inChannel(channel)),
+    escalation: (job) =>
+      Boolean(assignmentEscalationCycle(job.eventId)) &&
+      authorized(job.user, job.channel, job),
     source: (job) => ircSource(config, member, job),
     note: (job) =>
       isCheckIn(job.eventId)
