@@ -799,6 +799,12 @@ const subspaceOfficerSchema = settingsStruct({
   ircNick: Schema.optional(
     Schema.String.check(settingsPattern(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/)),
   ),
+  /** Work registrations that publish through this officer, including unpinned transports. */
+  statusRegistrations: Schema.optional(
+    Schema.Array(
+      Schema.String.check(settingsPattern(/^[a-z0-9][a-z0-9_-]{0,63}$/)),
+    ),
+  ),
   /** A registration whose gateway-launched (Claude) backend gets the bridge. */
   registration: Schema.optional(
     Schema.String.check(settingsPattern(/^[a-z0-9][a-z0-9_-]{0,63}$/)),
@@ -819,6 +825,13 @@ const subspaceOfficerSchema = settingsStruct({
   }),
 );
 
+const subspaceAgentsChannelStatus = settingsStruct({
+  fleet: Schema.optional(subspaceLine(64)),
+  intervalMinutes: Schema.Int.check(
+    Schema.isBetween({ minimum: 1, maximum: 1440 }),
+  ).pipe(settingsDefault(240)),
+});
+
 /**
  * Optional Subspace API agent identity (docs/subspace-agents.md): one key
  * per officer, enrolled with the API, and a signing proxy per officer.
@@ -827,13 +840,7 @@ const subspaceOfficerSchema = settingsStruct({
 export const subspaceAgentsSchema = settingsStruct({
   enabled: Schema.Literal(true),
   /** Presence enables signed status updates. Only Starbase uses the interval. */
-  channelStatus: Schema.optional(
-    settingsStruct({
-      intervalMinutes: Schema.Int.check(
-        Schema.isBetween({ minimum: 1, maximum: 1440 }),
-      ).pipe(settingsDefault(240)),
-    }),
-  ),
+  channelStatus: Schema.optional(subspaceAgentsChannelStatus),
   api: settingsStruct({
     /**
      * The API's origin, with no path: its routes are `/api/v1/` and `/mcp`.

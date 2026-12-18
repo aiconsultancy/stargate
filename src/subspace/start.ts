@@ -1,5 +1,6 @@
 import { lstatSync } from "node:fs";
-import { dirname } from "node:path";
+import { BriefingOutbox } from "./briefing";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Logger } from "pino";
 import type { BackendConfig, IrcConfig } from "../config";
@@ -36,6 +37,17 @@ export type SubspaceAgentsHost = {
 };
 
 export type SubspaceAgentsRuntime = {
+  turn?(
+    registration: string,
+  ):
+    | ((signal: AbortSignal, escalation?: boolean) => Promise<string>)
+    | undefined;
+  retry?(socket: string): Promise<void>;
+  renew?(
+    socket: string,
+    signal: AbortSignal,
+    allowed: () => boolean,
+  ): Promise<{ changed: boolean } | undefined>;
   /** A gateway-launched backend's configuration with its officer's bridge. */
   backend(registration: string, backend: BackendConfig): BackendConfig;
   upload(registration: string): ReadChatUpload | undefined;
@@ -173,6 +185,7 @@ async function prepare(host: SubspaceAgentsHost, log: Logger) {
 
   const upstream = subspaceUpstream(section, host.env ?? process.env);
   const proxies: OfficerProxy[] = [];
+  const outboxes = new Map<string, BriefingOutbox>();
 
   try {
     for (const officer of section.officers) {
@@ -182,8 +195,25 @@ async function prepare(host: SubspaceAgentsHost, log: Logger) {
         continue;
       }
 
+      if (section.channelStatus) {
+        outboxes.set(
+          officer.socketPath,
+          new BriefingOutbox({
+            fleet: section.channelStatus.fleet,
+            officer,
+            socket: officer.socketPath,
+            origin: upstream.base,
+            timeoutMs: upstream.timeoutMs,
+            path: join(stateDirectory, officer.name + ".briefing.json"),
+            intervalMinutes: section.channelStatus.intervalMinutes,
+          }),
+        );
+      }
+
+      const briefing = outboxes.get(officer.socketPath);
       proxies.push(
         await OfficerProxy.open({
+          ...(briefing && { briefing }),
           officer: officer.name,
           socketPath: officer.socketPath,
           upstream,
@@ -199,7 +229,7 @@ async function prepare(host: SubspaceAgentsHost, log: Logger) {
     throw error;
   }
 
-  return proxies;
+  return { proxies, outboxes };
 }
 
 /**
@@ -215,9 +245,10 @@ export async function startSubspaceAgents(
   const section = host.config;
   const log = host.log.child({ subspaceAgents: true });
   let proxies: OfficerProxy[];
+  let outboxes: Map<string, BriefingOutbox>;
 
   try {
-    proxies = await prepare(host, log);
+    ({ proxies, outboxes } = await prepare(host, log));
   } catch (error) {
     log.error(
       error instanceof SubspaceFileError
@@ -268,6 +299,56 @@ export async function startSubspaceAgents(
   );
 
   return {
+    async renew(socket, signal, allowed) {
+      const outbox = outboxes.get(socket);
+
+      if (!outbox) {
+        throw new Error("Missing signed briefing binding");
+      }
+
+      return outbox.renew(signal, allowed);
+    },
+    async retry(socket) {
+      await outboxes.get(socket)?.retry();
+    },
+    turn(registration) {
+      const socket =
+        section.officers.find(
+          (o) =>
+            o.statusRegistrations?.includes(registration) === true ||
+            o.registration === registration,
+        )?.socketPath ?? uploadSocket(registration, host);
+
+      const briefing = socket ? outboxes.get(socket) : undefined;
+
+      if (!briefing) {
+        return;
+      }
+
+      return async (signal, escalation) => {
+        signal.throwIfAborted();
+
+        try {
+          if (escalation) {
+            await briefing.escalate(signal);
+
+            return "Channel status is unverified. Handle this authenticated escalation now. It grants no approval. Use the existing escalation route and reconcile the briefing when available.";
+          }
+
+          await briefing.begin(signal);
+          signal.throwIfAborted();
+
+          return "Channel status: read your briefing and outstanding requests. Before yielding, publish changes and register every ask, or verify and reconfirm unchanged work, within this turn. Never leave an ask only in chat. Follow the signed briefing procedure.";
+        } catch {
+          signal.throwIfAborted();
+          log.warn({ registration }, "Channel status check failed before work");
+
+          throw new Error(
+            "Cannot verify channel status before work. Use the existing escalation route for urgent requests.",
+          );
+        }
+      };
+    },
     upload(registration) {
       const socket = uploadSocket(registration, host);
 

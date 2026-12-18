@@ -431,6 +431,9 @@ export function listenForReload(
   };
 }
 
+const registrationDigest = (key: string) =>
+  createHash("sha256").update(key).digest("hex");
+
 function registrationPins(config: ServeConfig) {
   return [
     ...config.bots,
@@ -454,12 +457,13 @@ function registrationBackends(
   return subspaceAgents(config, log, dependencies).pipe(
     Effect.map((bridged) => ({
       activity,
+      renew: bridged.renew,
       irc: (irc: IrcConfig, store: Store) =>
         (dependencies.irc ?? IrcShip.create)(irc, store, log, {
           subspaceUpload: bridged.upload,
         }),
       /** Only a captain that is not a rear admiral collects its crew. */
-      create: (
+      create: async (
         registration: {
           id: string;
           backend: BackendConfig;
@@ -468,8 +472,8 @@ function registrationBackends(
         },
         dataDirectory: string,
         policy = registration.fleetPolicy,
-      ) =>
-        dependencies.backend(
+      ) => {
+        const backend = await dependencies.backend(
           bridged.backend(registration.id, registration.backend),
           {
             dataDirectory,
@@ -488,7 +492,26 @@ function registrationBackends(
                 }),
             }),
           },
-        ),
+        );
+
+        if (registration.role !== "crew" && bridged.turn) {
+          const linked = config.irc?.filter((irc) =>
+            sharesOpenCodePin(registration, irc),
+          );
+
+          const begin =
+            bridged.turn(registration.id) ??
+            (linked?.length === 1 && linked[0]
+              ? bridged.turn(linked[0].id)
+              : undefined);
+
+          if (begin) {
+            backend.beginBriefing = begin;
+          }
+        }
+
+        return backend;
+      },
     })),
   );
 }
@@ -507,7 +530,7 @@ function subspaceAgents(
   log: Logger,
   dependencies: RuntimeDependencies,
 ): Effect.Effect<
-  Pick<SubspaceAgentsRuntime, "backend" | "upload">,
+  Pick<SubspaceAgentsRuntime, "backend" | "upload" | "turn" | "renew">,
   never,
   Scope.Scope
 > {
@@ -950,7 +973,7 @@ export function serve(
       const updateTargets = new Map<AgentBackend, string>();
 
       const noticeFor = (backend: AgentBackend, scope: string) => {
-        const owner = createHash("sha256").update(scope).digest("hex");
+        const owner = registrationDigest(scope);
         updateTargets.set(backend, owner);
 
         return async (sessionID: string, signal: AbortSignal) => {
@@ -1059,9 +1082,7 @@ export function serve(
           Boolean(notify),
         );
 
-        const namespace = createHash("sha256")
-          .update(botKey(bot, identity))
-          .digest("hex");
+        const namespace = registrationDigest(botKey(bot, identity));
 
         const dataDirectory = join(config.dataDirectory, bot.id, namespace);
         yield* Effect.promise(() =>
@@ -1284,9 +1305,7 @@ export function serve(
         registration: IrcRegistration,
         irc: IrcConfig,
       ) => {
-        const namespace = createHash("sha256")
-          .update(registration.key)
-          .digest("hex");
+        const namespace = registrationDigest(registration.key);
 
         const dataDirectory = join(
           config.dataDirectory,
@@ -1485,6 +1504,7 @@ export function serve(
       workers.push(
         ...(yield* openFleetAutomation({
           store,
+          renew: backends.renew,
           summaryDestination: morningSummaryDestination(config.agentDispatch, {
             teams: teamsRegistrations,
             slack: () => notificationView.registrations,

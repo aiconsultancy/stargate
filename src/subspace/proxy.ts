@@ -1,3 +1,4 @@
+import { BriefingError, type BriefingOutbox } from "./briefing";
 import { once } from "node:events";
 import { lstatSync } from "node:fs";
 import {
@@ -143,6 +144,7 @@ async function requestBody(request: IncomingMessage, chatUpload: boolean) {
 }
 
 export type OfficerProxyOptions = {
+  briefing?: BriefingOutbox;
   officer: string;
   socketPath: string;
   upstream: SubspaceUpstream;
@@ -213,7 +215,11 @@ export class OfficerProxy {
 
   private async handle(request: IncomingMessage, response: ServerResponse) {
     const method = request.method ?? "";
-    const path = apiPath(request.url);
+
+    const local =
+      request.url === "/stargate/briefing" ? this.options.briefing : undefined;
+
+    const path = local ? request.url : apiPath(request.url);
 
     if (!methods.has(method)) {
       refuse(response, 405, "This method is not forwarded to the Subspace API");
@@ -268,6 +274,43 @@ export class OfficerProxy {
           ? "The request body is too large"
           : "The request body could not be read",
       );
+
+      return;
+    }
+
+    if (local) {
+      if (method !== "GET" && method !== "POST") {
+        refuse(response, 405, "Briefing reads and writes only");
+
+        return;
+      }
+
+      try {
+        const caller = AbortSignal.any([this.stop.signal, disconnected.signal]);
+
+        const result =
+          method === "POST"
+            ? await local.publish(
+                body ?? Buffer.alloc(0),
+                caller,
+                this.stop.signal,
+              )
+            : await local.read(caller);
+
+        response.writeHead(200, {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        });
+        response.end(JSON.stringify(result));
+      } catch (error) {
+        refuse(
+          response,
+          503,
+          error instanceof BriefingError
+            ? error.message
+            : "Briefing unavailable. Check pending work before retrying.",
+        );
+      }
 
       return;
     }
@@ -450,7 +493,7 @@ export class OfficerProxy {
     }
 
     this.closed = true;
-    this.stop.abort();
+    this.stop.abort(new Error("Officer proxy stopped."));
 
     if (this.server) {
       await close(this.server);

@@ -1,13 +1,7 @@
-import { Effect, Schedule, Schema } from "effect";
+import { Effect, Schedule } from "effect";
 import type { Logger } from "pino";
 import type { SubspaceAgentsConfig } from "../config/composition";
-import {
-  DispatchApiError,
-  SubspaceApi,
-} from "../coordination/fleet/dispatch/api";
 import { abortable } from "../lib/effect";
-
-const fleetIdentifier = Schema.is(Schema.String.check(Schema.isUUID()));
 
 /**
  * The API owns the durable schedule, revision fence and authorised snapshot.
@@ -18,11 +12,15 @@ export function channelStatus(
   agents: SubspaceAgentsConfig,
   allowed: () => boolean,
   log: Logger,
-  fetcher: typeof fetch = fetch,
+  renew?: (
+    socket: string,
+    signal: AbortSignal,
+    allowed: () => boolean,
+  ) => Promise<{ changed: boolean } | undefined>,
 ) {
   const settings = agents.channelStatus;
 
-  if (!settings) {
+  if (!renew || !settings) {
     return Effect.void;
   }
 
@@ -37,15 +35,6 @@ export function channelStatus(
         return Effect.void;
       }
 
-      const api = new SubspaceApi({
-        socketPath,
-        timeoutMs: 15_000,
-        fetch: fetcher,
-      });
-
-      const interval =
-        rank === "rearAdmiral" ? settings.intervalMinutes : undefined;
-
       let failed = false;
 
       const reconcile = abortable(async (signal) => {
@@ -54,30 +43,11 @@ export function channelStatus(
         }
 
         try {
-          const identity = await api.me(signal);
+          const receipt = await renew(socketPath, signal, allowed);
 
-          if (
-            identity.kind !== "agent" ||
-            identity.agentRank !== rank ||
-            !fleetIdentifier(identity.fleetId)
-          ) {
-            throw new DispatchApiError(
-              undefined,
-              "Unexpected channel status identity",
-            );
-          }
-
-          signal.throwIfAborted();
-
-          if (!allowed()) {
+          if (!receipt) {
             return;
           }
-
-          const receipt = await api.reconcileChannelStatus(
-            identity.fleetId,
-            interval,
-            signal,
-          );
 
           if (failed || receipt.changed) {
             log.info(
@@ -92,13 +62,10 @@ export function channelStatus(
           }
 
           failed = false;
-        } catch (error) {
+        } catch {
           if (!signal.aborted && !failed) {
-            const status =
-              error instanceof DispatchApiError ? error.status : undefined;
-
             log.warn(
-              { officer: name, rank, status },
+              { officer: name, rank },
               "Channel status unavailable. Retrying on the next tick",
             );
             failed = true;

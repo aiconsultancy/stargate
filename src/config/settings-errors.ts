@@ -1,5 +1,5 @@
 import { Predicate, Result, Schema, type SchemaAST, SchemaIssue } from "effect";
-import { settingsIssues } from "./settings-schema";
+import { type SubspaceAgentsConfig, settingsIssues } from "./settings-schema";
 
 type Issue = ReturnType<typeof settingsIssues>["issues"][number];
 
@@ -145,4 +145,64 @@ export function decodeSettings<S extends Schema.Codec<unknown, unknown>>(
   );
 
   throw new Error(`Invalid configuration:\n${[...lines].join("\n")}`);
+}
+
+/** Independent Slack and Teams sessions need an explicit signing officer too. */
+export function checkStatusBindings(
+  section: SubspaceAgentsConfig,
+  registrations: readonly { id: string; account?: string; role?: string }[],
+  issues: [PropertyKey[], string][],
+) {
+  const { officers } = section;
+
+  if (section.channelStatus) {
+    for (const registration of registrations) {
+      const explicit = officers.filter(
+        (o) =>
+          o.registration === registration.id ||
+          o.statusRegistrations?.includes(registration.id) === true,
+      );
+
+      const account = registration.account?.toLowerCase();
+
+      // Match the runtime's account-only fallback. A nick cannot select
+      // Between registrations, or override an officer's existing IRC binding.
+      const owners =
+        explicit.length > 0 ||
+        !account ||
+        registrations.filter((r) => r.account?.toLowerCase() === account)
+          .length !== 1
+          ? explicit
+          : officers.filter(
+              (o) =>
+                o.ircNick?.toLowerCase() === account &&
+                !registrations.some(
+                  (r) => r.account !== undefined && r.id === o.registration,
+                ),
+            );
+
+      if (
+        registration.role !== "crew" &&
+        (owners.length !== 1 || !owners[0]?.socketPath)
+      ) {
+        issues.push([
+          ["officers"],
+          "Bind each channel status registration to exactly one officer",
+        ]);
+      }
+    }
+
+    for (const officer of officers) {
+      if (
+        officer.statusRegistrations?.some(
+          (id) => !registrations.some((r) => r.id === id && r.role !== "crew"),
+        )
+      ) {
+        issues.push([
+          ["officers"],
+          "Channel status names an unknown work registration",
+        ]);
+      }
+    }
+  }
 }

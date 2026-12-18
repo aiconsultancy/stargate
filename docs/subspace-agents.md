@@ -110,17 +110,94 @@ policy before enabling the worker.
 
 Each minute Stargate verifies the officer's rank and fleet through
 `GET /api/v1/me` and uses the same signing socket to send
-`POST /api/v1/fleets/{fleetId}/channel-status/reconcile`. A captain sends
-`{}`. The rear admiral sends the configured interval and renews the fleet
+`POST /api/v1/fleets/{fleetId}/channel-status/reconcile`. Each renewal names the expected officer, fleet and
+ship IDs. The API checks them when committing the renewal. The rear admiral
+sends a null ship and the configured interval to renew the fleet
 lease. Requests start at staggered times and run independently. A failed
 officer cannot hold up the others.
 
-Subspace reads the permitted issue state and renders a ship status only
-when the outcome changes. It owns the persistent Starbase deadline, the
-snapshot and the conditional write. A restart can therefore retry the
-same request without publishing a duplicate or resetting the deadline.
-Unchanged outcomes do not create a revision. The worker sends no work
-text, contacts no model and posts nothing to chat.
+A captain maintains one ship briefing and the rear admiral maintains one
+fleet briefing. Bind each publishing registration to its signing socket
+using the officer's `registration` or a unique matching IRC account.
+A transport sharing the same unique pinned OpenCode session uses that binding.
+At the start of ordinary officer work, Stargate marks the previous
+confirmation unverified and includes a reminder in the same prompt.
+Set `officers[].statusRegistrations` to every registration ID served by
+the officer, including independent Slack and Teams sessions. The installer
+also sets `channelStatus.fleet` to the fleet slug. A first signed check
+verifies the configured ship and pins officer, fleet and ship IDs in the
+private outbox. A reassignment blocks work and renewal. Before rebinding,
+stop the gateway, verify the new assignment and archive the retired
+officer's private outbox under restricted access. Update the registration
+and ship settings and restart to pin the new identity.
+
+A failed turn-start blocks normal work. Existing urgent escalation routes remain
+available. A missing update stays unverified. No messages are scanned and no extra
+reporting turn starts.
+
+Read the signed status with `stargate subspace briefing --socket PATH`.
+Before requesting help, pausing, handing off or yielding, publish or
+reconfirm it with the same command and `--input -` (JSON on stdin).
+The installer provides the shorter `subspace-request briefing` form.
+Supply the following fields in one object.
+
+- Copy `baseRevision`, `workVersion` and `audienceVersion` from the top of the read result.
+  The visible history revision cannot be used for writes.
+- Set `headline`, `body` and `nextStep` to short, channel-safe strings
+  (60 words and 480 characters total). Include `issueReferences` as an
+  array of relevant issue keys. Set `confirmed` to true only after checking
+  the whole briefing. Where readers cannot share prose, submit actions
+  with empty text fields and `confirmed` false.
+- Add outstanding human requests to `actions`, each with a stable UUID
+  `id`, verified human `assigneeId`, `title`, `kind` and `reference`.
+  For `merge` and `review`, use `owner/repo#number` linked to a referenced
+  issue. Supply `reviewerLogin` for reviews. For `approval` and `question`,
+  use a referenced issue key or the literal `channel` for untracked work.
+  Decisions appear automatically. Let the API clear source-backed requests.
+  Use `resolve` only for verified manual answers. Omission never closes a request.
+
+Check for a successful receipt. After a conflict, read again, reconcile
+each outstanding request and submit against the new base. If the read
+includes `pending`, include `replaces` equal to `pending.token` and
+carry each request in `pending.briefing` until acknowledged. A resolution
+cannot replace an unacknowledged request. If two work turns overlap for
+one officer, both can register requests but confirmation waits for the next
+successfully admitted ordinary turn without overlap. If the briefing client
+disconnects, check the draft and current API state before resubmitting.
+Disconnecting before submission holds a draft for reconciliation. A shutdown
+instead leaves the draft queued. Once sent, the operation can complete
+even after the client disconnects. If a held request has closed
+or was never accepted, verify its source and absence from the fresh signed
+action list. Include that ID in `discard` to remove only its queued copy.
+To discard the final unregistered request without publishing, omit actions
+and resolutions, send empty text fields and set `confirmed` to false.
+This never resolves a registered request or grants approval. Never include private
+work in shared prose. If delivery fails, post one short fallback for a
+material change in the original thread and keep urgent escalations on
+their usual route.
+
+The gateway saves an in-flight turn or draft in a private per-officer
+file under `subspace-agents`. It retries transient failures before the
+next lease renewal. Each successful signed write records its new versions.
+An authenticated dispatch escalation saves a private marker before work
+and proceeds without waiting for the signing service. If saving the marker
+fails, the running gateway suspends renewal until it can persist the marker
+and invalidate the earlier confirmation. Restore storage before restarting.
+An escalation keeps confirmation suspended across restarts until a
+standalone ordinary turn starts successfully. Its first publication records
+resumption across restarts. A restart before that publication requires a
+fresh ordinary turn. An interrupted overlapping confirmation stays held
+for reconciliation, including during automatic retries and lease renewal. Shared IRC accounts require explicit registration bindings. An unresolved
+conflict blocks renewal until the
+officer reconciles it. Revoked credentials or a change of identity,
+assignment or audience clears private queued work. A lost response retries
+the original operation and conditions. An unbound turn needs a fresh read. A first submission requires a
+successful signed read. Keep these files private and out of logs.
+
+The API owns the persistent Starbase deadline, scoped actions and
+conditional writes. Routine changes are batched at the configured interval.
+Unchanged outcomes do not create a history revision. The worker does not
+contact a model or post chat messages.
 
 For an explicit Starbase refresh, an authorised operator can send
 `{"intervalMinutes":240,"refresh":true}` to the same POST route using

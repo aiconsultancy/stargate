@@ -34,7 +34,7 @@ import {
   quotaWatchSchema,
   usageGuardSchema,
 } from "../backends/quota/quota-watch";
-import { decodeSettings } from "./settings-errors";
+import { checkStatusBindings, decodeSettings } from "./settings-errors";
 import {
   type SubspaceAgentsConfig,
   absolutePath,
@@ -428,6 +428,8 @@ function subspaceAgentsIssues(
       "Each officer's socketPath needs its own directory",
     ]);
   }
+
+  checkStatusBindings(section, registrations, issues);
 
   if (repeated(officers.flatMap((officer) => officer.registration ?? []))) {
     issues.push([["officers"], "A registration can belong to one officer"]);
