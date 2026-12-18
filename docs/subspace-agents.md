@@ -184,7 +184,9 @@ and proceeds without waiting for the signing service. If saving the marker
 fails, the running gateway suspends renewal until it can persist the marker
 and invalidate the earlier confirmation. Restore storage before restarting.
 An escalation keeps confirmation suspended across restarts until a
-standalone ordinary turn starts successfully. Shared IRC accounts require explicit registration bindings. An unresolved
+standalone ordinary turn starts successfully. Its first publication records
+resumption across restarts. An interrupted overlapping confirmation stays
+held for reconciliation. Shared IRC accounts require explicit registration bindings. An unresolved
 conflict blocks renewal until the
 officer reconciles it. Revoked credentials or a change of identity,
 assignment or audience clears private queued work. A lost response retries

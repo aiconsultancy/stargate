@@ -160,6 +160,18 @@ async function exchange(
   return JSON.parse(bytes.toString("utf8")) as unknown;
 }
 
+// The combined signal retains the first reason even if shutdown follows
+// A caller disconnect before the draft reaches disk.
+export function callerDisconnected(
+  signal?: AbortSignal,
+  shutdown?: AbortSignal,
+) {
+  return (
+    signal?.aborted === true &&
+    (!shutdown?.aborted || signal.reason !== shutdown.reason)
+  );
+}
+
 /** One durable, private slot per signing socket. Conflicts never rebase themselves. */
 export class BriefingOutbox {
   private tail = Promise.resolve();
@@ -265,6 +277,7 @@ export class BriefingOutbox {
       ) {
         await this.save({
           escalation: this.state.escalation,
+          resumed: this.state.resumed,
           assignment: this.state.assignment,
           invalidate: this.state.invalidate !== false,
         });
@@ -587,14 +600,6 @@ export class BriefingOutbox {
       signal.throwIfAborted();
       await this.invalidate(randomUUID(), signal);
       admitted();
-
-      if (
-        !this.overlap &&
-        this.state.escalation &&
-        this.state.escalation !== this.state.resumed
-      ) {
-        await this.save({ ...this.state, resumed: this.state.escalation });
-      }
     });
   }
 
@@ -812,8 +817,11 @@ export class BriefingOutbox {
 
       const { replaces: _, discard: _discard, ...briefing } = value;
 
+      // Record resumption with the ordinary publication. A preflight
+      // Cancelled during a disk write cannot retire a durable urgent fence.
       await this.save({
         ...this.state,
+        ...(!this.overlap && { resumed: this.state.escalation }),
         pending: {
           token: randomUUID(),
           briefing: this.overlap ? { ...briefing, confirmed: false } : briefing,
@@ -824,7 +832,11 @@ export class BriefingOutbox {
       try {
         return await this.deliver(false, signal);
       } catch (error) {
-        if (signal?.aborted && !shutdown?.aborted && this.state.pending) {
+        if (
+          this.state.pending &&
+          (callerDisconnected(signal, shutdown) ||
+            (this.overlap && this.state.pending.briefing.confirmed))
+        ) {
           await this.save({
             ...this.state,
             pending: { ...this.state.pending, held: true },

@@ -493,7 +493,7 @@ export class OfficerProxy {
     }
 
     this.closed = true;
-    this.stop.abort();
+    this.stop.abort(new Error("Officer proxy stopped."));
 
     if (this.server) {
       await close(this.server);
