@@ -124,12 +124,13 @@ export class BriefingError extends Error {
 /** The local operation never accepts a path, identity, deadline or refresh override. */
 async function exchange(
   socket: string,
+  timeoutMs: number | undefined,
   path: string,
   input?: string,
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  const deadline = AbortSignal.timeout(6000);
+  const deadline = AbortSignal.timeout((timeoutMs ?? 5000) + 1000);
 
   const reply = await socketRequest(
     socket,
@@ -161,7 +162,27 @@ async function exchange(
 /** One durable, private slot per signing socket. Conflicts never rebase themselves. */
 export class BriefingOutbox {
   private tail = Promise.resolve();
+  private active = 0;
+  private overlap = false;
+
+  // Separate registrations can share this officer's signing socket. Once
+  // Turns overlap, neither can vouch for the other. Only a later independent
+  // Turn can confirm again. Requests remain writable throughout.
+  public track(signal: AbortSignal) {
+    signal.throwIfAborted();
+    this.overlap = this.active > 0;
+    this.active++;
+    signal.addEventListener(
+      "abort",
+      () => {
+        this.active--;
+      },
+      { once: true },
+    );
+  }
+
   private loaded = false;
+  private unsavedEscalation: string | undefined;
   private state: State = { invalidate: false };
   public constructor(
     private readonly options: {
@@ -169,6 +190,7 @@ export class BriefingOutbox {
       socket: string;
       path: string;
       origin: string;
+      timeoutMs?: number;
       intervalMinutes: number;
       fleet?: string | undefined;
     },
@@ -236,7 +258,14 @@ export class BriefingOutbox {
 
   private async lookup(signal?: AbortSignal) {
     const { officer, socket, origin } = this.options;
-    const actor = await exchange(socket, "/api/v1/me", undefined, signal);
+
+    const actor = await exchange(
+      socket,
+      this.options.timeoutMs,
+      "/api/v1/me",
+      undefined,
+      signal,
+    );
 
     if (
       !identity(actor) ||
@@ -270,6 +299,7 @@ export class BriefingOutbox {
       read(
         await exchange(
           socket,
+          this.options.timeoutMs,
           actor.shipId ? `${root}?shipId=${actor.shipId}` : root,
           undefined,
           signal,
@@ -337,6 +367,7 @@ export class BriefingOutbox {
 
     const result = await exchange(
       socket,
+      this.options.timeoutMs,
       `${root}/reconcile`,
       JSON.stringify({
         ...(officer.rank === "rearAdmiral" && { intervalMinutes }),
@@ -417,7 +448,11 @@ export class BriefingOutbox {
     await this.save({ ...this.state, invalidate: false });
   }
 
-  private async deliver(retry: boolean) {
+  private async deliver(
+    retry: boolean,
+    signal?: AbortSignal,
+    allowed?: () => boolean,
+  ) {
     const pending = this.state.pending;
 
     if (!pending) {
@@ -426,7 +461,7 @@ export class BriefingOutbox {
 
     if (pending.held) {
       // Check for revocation, but never replay rejected work or renew over it.
-      await this.target();
+      await this.target(signal);
       throw new BriefingError("Pending draft requires reconciliation.");
     }
 
@@ -434,7 +469,7 @@ export class BriefingOutbox {
       throw new BriefingError("Read again to reconcile the pending turn.");
     }
 
-    const { root, current } = await this.target();
+    const { root, current } = await this.target(signal);
 
     try {
       if (current.audienceVersion !== pending.briefing.audienceVersion) {
@@ -453,9 +488,19 @@ export class BriefingOutbox {
         );
       }
 
-      const result = await this.post(root, {
-        briefing: pending.briefing,
-      });
+      signal?.throwIfAborted();
+
+      if (allowed && !allowed()) {
+        throw new BriefingError("Briefing delivery paused.");
+      }
+
+      const result = await this.post(
+        root,
+        {
+          briefing: pending.briefing,
+        },
+        signal,
+      );
 
       const { pending: _, ...rest } = this.state;
       await this.save(rest);
@@ -483,14 +528,31 @@ export class BriefingOutbox {
   // One opaque marker is sufficient. A later escalation also suspends assurance.
   public async escalate(signal: AbortSignal) {
     signal.throwIfAborted();
-    await writePrivateFile(this.options.path + ".urgent", randomUUID());
+    this.unsavedEscalation = randomUUID();
+    await this.persistEscalation();
     void this.retry().catch(() => {
       // The durable marker also runs before the next renewal.
     });
     signal.throwIfAborted();
   }
 
+  // Latch the obligation before attempting I/O. Failed storage must stop
+  // Lease renewal even when the authenticated escalation proceeds.
+  private async persistEscalation() {
+    const marker = this.unsavedEscalation;
+
+    if (marker) {
+      await writePrivateFile(this.options.path + ".urgent", marker);
+
+      if (this.unsavedEscalation === marker) {
+        this.unsavedEscalation = undefined;
+      }
+    }
+  }
+
   private async adoptEscalation() {
+    await this.persistEscalation();
+
     const operationId = await readPrivateFile(
       this.options.path + ".urgent",
       64,
@@ -516,13 +578,13 @@ export class BriefingOutbox {
     });
   }
 
-  private async flush(signal?: AbortSignal) {
+  private async flush(signal?: AbortSignal, allowed?: () => boolean) {
     if (this.state.invalidate !== false) {
       await this.invalidate(undefined, signal);
     }
 
     if (this.state.pending) {
-      await this.deliver(true);
+      await this.deliver(true, signal, allowed);
     }
   }
 
@@ -541,12 +603,16 @@ export class BriefingOutbox {
         return;
       }
 
-      await this.flush(signal);
+      await this.flush(signal, allowed);
       const { root, owner } = await this.target(signal);
       await this.adoptEscalation();
       signal.throwIfAborted();
 
-      if (!allowed() || this.state.invalidate !== false) {
+      if (
+        !allowed() ||
+        this.unsavedEscalation ||
+        this.state.invalidate !== false
+      ) {
         return;
       }
 
@@ -635,7 +701,6 @@ export class BriefingOutbox {
         pending?.briefing.actions?.some(
           (a) =>
             !value.actions?.some((b) => sameRequest(a, b)) &&
-            !value.resolve?.includes(a.id) &&
             !value.discard?.includes(a.id),
         )
       ) {
@@ -672,7 +737,11 @@ export class BriefingOutbox {
 
       await this.save({
         ...this.state,
-        pending: { token: randomUUID(), briefing, held: false },
+        pending: {
+          token: randomUUID(),
+          briefing: this.overlap ? { ...briefing, confirmed: false } : briefing,
+          held: false,
+        },
       });
 
       return this.deliver(false);

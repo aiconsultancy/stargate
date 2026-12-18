@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { stat } from "node:fs/promises";
+import { mkdir, rmdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { startSubspaceAgents } from "../src/subspace/start";
 import {
@@ -350,6 +350,7 @@ test("bad input cannot replace a queued request or submit private metadata", asy
   for (const patch of [
     { audienceVersion: "unexpected" },
     { actions: [] },
+    { actions: [], resolve: [draft.actions[0]?.id] },
     { actions: [{ ...draft.actions[0], assigneeId: crypto.randomUUID() }] },
     { intervalMinutes: 1 },
     { actions: [{ ...draft.actions[0], unexpected: true }] },
@@ -787,4 +788,61 @@ test("an authenticated escalation persists before admission even behind a stalle
   const restarted = await f.start();
   await restarted.retry?.(f.socketPath);
   expect(f.sent).toHaveLength(1);
+});
+
+test("failed urgent marker persistence fences renewal until invalidation reaches the API", async () => {
+  const f = await fixture();
+  await f.read();
+  const marker = f.file + ".urgent";
+  await mkdir(marker);
+
+  const renew = () =>
+    f.runtime.renew?.(f.socketPath, AbortSignal.timeout(3000), () => true);
+
+  await expect(
+    f.runtime.turn?.("bridge")?.(AbortSignal.timeout(3000), true),
+  ).rejects.toThrow();
+  await expect(renew()).rejects.toThrow();
+  expect(f.sent).toHaveLength(0);
+  await rmdir(marker);
+  await renew();
+  expect(JSON.parse(f.sent[0] ?? "").beginTurn).toBe(true);
+  expect(JSON.parse(f.sent[1] ?? "").expectedOfficerId).toBe(f.actor.userId);
+});
+
+test("overlapping work cannot confirm another registration's unfinished turn", async () => {
+  const f = await fixture();
+  const first = new AbortController();
+  const second = new AbortController();
+  await f.runtime.turn?.("stakeholder")?.(first.signal);
+  await f.runtime.turn?.("bridge")?.(second.signal);
+  await f.read();
+  await f.write(draft);
+  expect(JSON.parse(f.sent.at(-1) ?? "").briefing.confirmed).toBe(false);
+  first.abort();
+  await f.write(draft);
+  expect(JSON.parse(f.sent.at(-1) ?? "").briefing.confirmed).toBe(false);
+  second.abort();
+  await f.runtime.turn?.("bridge")?.(AbortSignal.timeout(3000));
+  await f.write(draft);
+  expect(JSON.parse(f.sent.at(-1) ?? "").briefing.confirmed).toBe(true);
+});
+
+test("a renewal cannot replay a queued publication after intake closes", async () => {
+  const f = await fixture();
+  await f.read();
+  f.state.status = 503;
+  await f.write(draft);
+  f.state.status = 200;
+  let checks = 0;
+  await expect(
+    f.runtime.renew?.(
+      f.socketPath,
+      AbortSignal.timeout(3000),
+      () => ++checks === 1,
+    ),
+  ).rejects.toThrow();
+  expect(f.sent).toHaveLength(1);
+  await f.runtime.retry?.(f.socketPath);
+  expect(f.sent).toHaveLength(2);
 });

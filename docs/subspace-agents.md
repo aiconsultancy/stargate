@@ -159,7 +159,10 @@ Supply the following fields in one object.
 Check for a successful receipt. After a conflict, read again, reconcile
 each outstanding request and submit against the new base. If the read
 includes `pending`, include `replaces` equal to `pending.token` and
-account for each request in `pending.briefing`. If a held request has closed
+carry each request in `pending.briefing` until acknowledged. A resolution
+cannot replace an unacknowledged request. If two work turns overlap for
+one officer, both can register requests but confirmation waits for the next
+ordinary turn without overlap. If a held request has closed
 or was never accepted, verify its source and absence from the fresh signed
 action list. Include that ID in `discard` to remove only its queued copy.
 To discard the final unregistered request without publishing, omit actions
@@ -173,7 +176,10 @@ The gateway saves an in-flight turn or draft in a private per-officer
 file under `subspace-agents`. It retries transient failures before the
 next lease renewal. Each successful signed write records its new versions.
 An authenticated dispatch escalation saves a private marker before work
-and proceeds without waiting for the signing service. An unresolved
+and proceeds without waiting for the signing service. If saving the marker
+fails, the running gateway suspends renewal until it can persist the marker
+and invalidate the earlier confirmation. Restore storage before restarting.
+Shared IRC accounts require explicit registration bindings. An unresolved
 conflict blocks renewal until the
 officer reconciles it. Revoked credentials or a change of identity,
 assignment or audience clears private queued work. A lost response retries

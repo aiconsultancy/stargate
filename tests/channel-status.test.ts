@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
+import { checkStatusBindings } from "../src/config/settings-errors";
 import { channelStatus } from "../src/app/channel-status";
 import { SubspaceApi } from "../src/coordination/fleet/dispatch/api";
 import { captain, capturedLog, section } from "./subspace-fixture";
@@ -120,4 +121,27 @@ test("a dispatch bearer connection cannot publish a channel status", async () =>
   await expect(
     client.reconcileChannelStatus(fleetId, 240, new AbortController().signal),
   ).rejects.toThrow("signing socket");
+});
+
+test("an ambiguous IRC account needs explicit signed bindings", () => {
+  const registrations = [
+    { id: "one", account: "CAPTAIN-A" },
+    { id: "two", account: "captain-a" },
+  ];
+
+  const check = (bindings: Record<string, unknown>) => {
+    const issues: [PropertyKey[], string][] = [];
+
+    const agents = section(origin, [{ ...ship, ...bindings }], {
+      channelStatus: {},
+    });
+
+    checkStatusBindings(agents, registrations, issues);
+
+    return issues.length;
+  };
+
+  expect(check({})).toBe(2);
+  expect(check({ registration: "one" })).toBe(1);
+  expect(check({ statusRegistrations: ["one", "two"] })).toBe(0);
 });

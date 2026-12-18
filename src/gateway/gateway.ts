@@ -186,6 +186,7 @@ type TurnInput = {
   config: GatewayConfig;
   text: string;
   ids: readonly string[];
+  briefingLifetime: AbortSignal;
   heard: Awaited<ReturnType<typeof transcribeMedia>> | undefined;
   transcriber: Transcriber | undefined;
   signal: AbortSignal;
@@ -2197,7 +2198,7 @@ export class Gateway {
 
     const briefing = await this.backend
       .beginBriefing?.(
-        input.signal,
+        AbortSignal.any([input.signal, input.briefingLifetime]),
         this.transport.escalation?.(input.job) === true,
       )
       .catch((error: unknown) => {
@@ -2861,6 +2862,7 @@ export class Gateway {
           attachments = this.attachmentInput(job.id);
 
           const input = await this.prepareTurnInput({
+            briefingLifetime: budget.lifetime.signal,
             job,
             config,
             text,

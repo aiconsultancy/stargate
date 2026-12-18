@@ -157,15 +157,34 @@ export function checkStatusBindings(
 
   if (section.channelStatus) {
     for (const registration of registrations) {
-      const owners = officers.filter(
+      const explicit = officers.filter(
         (o) =>
           o.registration === registration.id ||
-          o.statusRegistrations?.includes(registration.id) === true ||
-          (registration.account !== undefined &&
-            o.ircNick?.toLowerCase() === registration.account.toLowerCase()),
+          o.statusRegistrations?.includes(registration.id) === true,
       );
 
-      if (registration.role !== "crew" && owners.length !== 1) {
+      const account = registration.account?.toLowerCase();
+
+      // Match the runtime's account-only fallback. A nick cannot select
+      // Between registrations, or override an officer's existing IRC binding.
+      const owners =
+        explicit.length > 0 ||
+        !account ||
+        registrations.filter((r) => r.account?.toLowerCase() === account)
+          .length !== 1
+          ? explicit
+          : officers.filter(
+              (o) =>
+                o.ircNick?.toLowerCase() === account &&
+                !registrations.some(
+                  (r) => r.account !== undefined && r.id === o.registration,
+                ),
+            );
+
+      if (
+        registration.role !== "crew" &&
+        (owners.length !== 1 || !owners[0]?.socketPath)
+      ) {
         issues.push([
           ["officers"],
           "Bind each channel status registration to exactly one officer",

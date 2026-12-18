@@ -60,6 +60,7 @@ export function maintenanceText(notice: MaintenanceNotice) {
 
 /** Only the confirmed opt-out wait is excluded from the normal turn budget. */
 export class TurnBudget {
+  public readonly lifetime = new AbortController();
   public readonly controller = new AbortController();
   private timer: (() => void) | undefined;
   private remaining: number;
@@ -103,6 +104,7 @@ export class TurnBudget {
   }
 
   public close() {
+    this.lifetime.abort();
     this.timer?.();
   }
 }

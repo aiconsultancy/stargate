@@ -203,6 +203,7 @@ async function prepare(host: SubspaceAgentsHost, log: Logger) {
             officer,
             socket: officer.socketPath,
             origin: upstream.base,
+            timeoutMs: upstream.timeoutMs,
             path: join(stateDirectory, officer.name + ".briefing.json"),
             intervalMinutes: section.channelStatus.intervalMinutes,
           }),
@@ -328,6 +329,8 @@ export async function startSubspaceAgents(
         signal.throwIfAborted();
 
         try {
+          briefing.track(signal);
+
           if (escalation) {
             await briefing.escalate(signal);
 
