@@ -286,10 +286,12 @@ export class OfficerProxy {
       }
 
       try {
+        const caller = AbortSignal.any([this.stop.signal, disconnected.signal]);
+
         const result =
           method === "POST"
-            ? await local.publish(body ?? Buffer.alloc(0))
-            : await local.read();
+            ? await local.publish(body ?? Buffer.alloc(0), caller)
+            : await local.read(caller);
 
         response.writeHead(200, {
           "content-type": "application/json",

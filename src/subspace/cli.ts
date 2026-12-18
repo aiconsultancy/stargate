@@ -140,7 +140,6 @@ export async function subspaceCli(input: SubspaceCliInput): Promise<number> {
         "/stargate/briefing",
         {},
         body,
-        AbortSignal.timeout(45_000),
       );
 
       const result = await readAll(reply.body, 1024 * 1024);

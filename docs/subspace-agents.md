@@ -162,7 +162,8 @@ includes `pending`, include `replaces` equal to `pending.token` and
 carry each request in `pending.briefing` until acknowledged. A resolution
 cannot replace an unacknowledged request. If two work turns overlap for
 one officer, both can register requests but confirmation waits for the next
-ordinary turn without overlap. If a held request has closed
+successfully admitted ordinary turn without overlap. If the briefing client
+disconnects, check the held draft and current API state before resubmitting. If a held request has closed
 or was never accepted, verify its source and absence from the fresh signed
 action list. Include that ID in `discard` to remove only its queued copy.
 To discard the final unregistered request without publishing, omit actions

@@ -329,8 +329,6 @@ export async function startSubspaceAgents(
         signal.throwIfAborted();
 
         try {
-          briefing.track(signal);
-
           if (escalation) {
             await briefing.escalate(signal);
 

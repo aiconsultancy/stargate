@@ -168,9 +168,16 @@ export class BriefingOutbox {
   // Separate registrations can share this officer's signing socket. Once
   // Turns overlap, neither can vouch for the other. Only a later independent
   // Turn can confirm again. Requests remain writable throughout.
-  public track(signal: AbortSignal) {
+  private generation = 0;
+  private track(signal: AbortSignal, urgent = false) {
     signal.throwIfAborted();
-    this.overlap = this.active > 0;
+    const standalone = !urgent && this.active === 0;
+    const generation = ++this.generation;
+
+    if (!standalone) {
+      this.overlap = true;
+    }
+
     this.active++;
     signal.addEventListener(
       "abort",
@@ -179,6 +186,12 @@ export class BriefingOutbox {
       },
       { once: true },
     );
+
+    return () => {
+      if (standalone && generation === this.generation && !signal.aborted) {
+        this.overlap = false;
+      }
+    };
   }
 
   private loaded = false;
@@ -362,7 +375,18 @@ export class BriefingOutbox {
           expectedShipId: string | null;
         },
     signal?: AbortSignal,
+    allowed?: () => boolean,
   ) {
+    signal?.throwIfAborted();
+
+    if (allowed && !allowed()) {
+      throw new BriefingError("Briefing delivery paused.");
+    }
+
+    if ("briefing" in update && update.briefing.confirmed && this.overlap) {
+      throw new BriefingError("Work overlapped. Reconcile this draft.", 409);
+    }
+
     const { officer, intervalMinutes, socket } = this.options;
 
     const result = await exchange(
@@ -398,7 +422,11 @@ export class BriefingOutbox {
     };
   }
 
-  private async invalidate(freshId?: string, signal?: AbortSignal) {
+  private async invalidate(
+    freshId?: string,
+    signal?: AbortSignal,
+    allowed?: () => boolean,
+  ) {
     const { root, current } = await this.target(signal);
     signal?.throwIfAborted();
     let intent = this.state.invalidate;
@@ -436,7 +464,7 @@ export class BriefingOutbox {
     // Only the server can recognise an acknowledgement lost after commit.
     // Always use the original operation ID and conditions, even when the version advanced.
     try {
-      await this.post(root, intent, signal);
+      await this.post(root, intent, signal, allowed);
     } catch (error) {
       if (error instanceof BriefingError && error.status === 409) {
         await this.save({ ...this.state, invalidate: true });
@@ -488,28 +516,40 @@ export class BriefingOutbox {
         );
       }
 
-      signal?.throwIfAborted();
-
-      if (allowed && !allowed()) {
-        throw new BriefingError("Briefing delivery paused.");
-      }
-
       const result = await this.post(
         root,
         {
           briefing: pending.briefing,
         },
         signal,
+        allowed,
       );
 
       const { pending: _, ...rest } = this.state;
       await this.save(rest);
 
+      // A dispatch may have bypassed the queue while the POST was in
+      // Flight. Invalidate against its receipt before returning success.
+      if (pending.briefing.confirmed && this.overlap) {
+        await this.adoptEscalation();
+
+        if (this.state.invalidate) {
+          await this.invalidate(undefined, signal, allowed);
+        }
+      }
+
       return result;
     } catch (error) {
       const code = error instanceof BriefingError ? error.status : undefined;
 
-      if (code && code >= 400 && code < 500 && code !== 408 && code !== 429) {
+      if (
+        this.state.pending === pending &&
+        code &&
+        code >= 400 &&
+        code < 500 &&
+        code !== 408 &&
+        code !== 429
+      ) {
         await this.save({ ...this.state, pending: { ...pending, held: true } });
       }
 
@@ -518,16 +558,19 @@ export class BriefingOutbox {
   }
 
   public begin(signal: AbortSignal) {
+    const admitted = this.track(signal);
+
     return this.run(async () => {
       signal.throwIfAborted();
       await this.invalidate(randomUUID(), signal);
+      admitted();
     });
   }
 
   // Authenticated dispatch work must not queue behind a stalled signing exchange.
   // One opaque marker is sufficient. A later escalation also suspends assurance.
   public async escalate(signal: AbortSignal) {
-    signal.throwIfAborted();
+    this.track(signal, true);
     this.unsavedEscalation = randomUUID();
     await this.persistEscalation();
     void this.retry().catch(() => {
@@ -580,7 +623,7 @@ export class BriefingOutbox {
 
   private async flush(signal?: AbortSignal, allowed?: () => boolean) {
     if (this.state.invalidate !== false) {
-      await this.invalidate(undefined, signal);
+      await this.invalidate(undefined, signal, allowed);
     }
 
     if (this.state.pending) {
@@ -620,21 +663,23 @@ export class BriefingOutbox {
     });
   }
 
-  public read() {
+  public read(signal?: AbortSignal) {
     return this.run(async () => {
       if (this.state.invalidate !== false) {
         // Only the officer can establish a new fence for a conflicted turn.
-        await this.invalidate(randomUUID());
+        await this.invalidate(randomUUID(), signal);
       }
 
-      const { current } = await this.target();
+      const { current } = await this.target(signal);
 
       return { ...current, pending: this.state.pending };
     });
   }
 
-  public publish(body: Buffer) {
+  public publish(body: Buffer, signal?: AbortSignal) {
     return this.run(async () => {
+      signal?.throwIfAborted();
+
       if (!this.state.assignment || body.length > 64 * 1024) {
         throw new BriefingError(
           "Read your briefing before submitting up to 64 KiB.",
@@ -676,7 +721,7 @@ export class BriefingOutbox {
           );
         }
 
-        const { current } = await this.target();
+        const { current } = await this.target(signal);
 
         if (
           value.baseRevision !== current.baseRevision ||
@@ -744,7 +789,18 @@ export class BriefingOutbox {
         },
       });
 
-      return this.deliver(false);
+      try {
+        return await this.deliver(false, signal);
+      } catch (error) {
+        if (signal?.aborted && this.state.pending) {
+          await this.save({
+            ...this.state,
+            pending: { ...this.state.pending, held: true },
+          });
+        }
+
+        throw error;
+      }
     });
   }
 }

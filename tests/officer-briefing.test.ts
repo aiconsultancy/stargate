@@ -1,3 +1,4 @@
+import { socketRequest } from "../src/subspace/bridge";
 import { afterEach, expect, test } from "bun:test";
 import { mkdir, rmdir, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -74,6 +75,8 @@ async function fixture(admiral = false) {
     malformed: false,
     advance: false,
     stall: undefined as Promise<Response> | undefined,
+    lookup: undefined as (() => void) | undefined,
+    posted: undefined as (() => Promise<Response>) | undefined,
     actions: [] as { id: string }[],
     baseRevision: 1,
     workVersion: "initial",
@@ -91,6 +94,8 @@ async function fixture(admiral = false) {
     }
 
     if (request.path === "/api/v1/me") {
+      state.lookup?.();
+
       return (
         state.stall ?? Response.json(actor, { status: state.identityStatus })
       );
@@ -110,6 +115,10 @@ async function fixture(admiral = false) {
 
     if (request.path === root + "/reconcile" && request.method === "POST") {
       sent.push(request.body);
+
+      if (state.posted) {
+        return state.posted();
+      }
 
       if (state.status !== 200) {
         return new Response(null, { status: state.status });
@@ -845,4 +854,145 @@ test("a renewal cannot replay a queued publication after intake closes", async (
   expect(f.sent).toHaveLength(1);
   await f.runtime.retry?.(f.socketPath);
   expect(f.sent).toHaveLength(2);
+});
+
+test("an escalation during signed lookup fences both fresh and retried confirmations", async () => {
+  for (const retry of [false, true]) {
+    const f = await fixture();
+    await f.runtime.turn?.("bridge")?.(AbortSignal.timeout(3000));
+
+    if (retry) {
+      f.state.status = 503;
+      await f.write(draft);
+      f.state.status = 200;
+      f.sent.pop();
+    }
+
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<Response>();
+    f.state.lookup = started.resolve;
+    f.state.stall = gate.promise;
+
+    const result = retry
+      ? f.runtime.retry?.(f.socketPath)?.catch(() => {})
+      : f.write(draft);
+
+    await started.promise;
+    await f.runtime.turn?.("stakeholder")?.(AbortSignal.timeout(3000), true);
+    f.state.stall = undefined;
+    gate.resolve(Response.json(f.actor));
+    await result;
+    await f.read();
+    expect(f.sent.map((s) => JSON.parse(s).beginTurn)).toEqual([true, true]);
+    expect(JSON.parse((await f.read()).body).pending.held).toBe(true);
+  }
+});
+
+test("an escalation while the write is in flight invalidates the acknowledged revision", async () => {
+  const f = await fixture();
+  await f.runtime.turn?.("bridge")?.(AbortSignal.timeout(3000));
+  const started = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<Response>();
+  f.state.posted = () => {
+    started.resolve();
+
+    return gate.promise;
+  };
+
+  const writing = f.write(draft);
+  await started.promise;
+  await f.runtime.turn?.("stakeholder")?.(AbortSignal.timeout(3000), true);
+  f.state.posted = undefined;
+  f.state.baseRevision = 2;
+  gate.resolve(
+    Response.json({
+      baseRevision: 2,
+      workVersion: "initial",
+      audienceVersion: "fixture",
+      revision: 2,
+      changed: true,
+      nextDueAt: null,
+    }),
+  );
+  await writing;
+  expect(JSON.parse(f.sent[2] ?? "")).toMatchObject({
+    beginTurn: true,
+    baseRevision: 2,
+  });
+});
+
+test("closed intake leaves a failed turn-start queued without resending", async () => {
+  const f = await fixture();
+  f.state.status = 503;
+  await expect(
+    f.runtime.turn?.("bridge")?.(AbortSignal.timeout(3000)),
+  ).rejects.toThrow();
+  f.state.status = 200;
+  let checks = 0;
+  await expect(
+    f.runtime.renew?.(
+      f.socketPath,
+      AbortSignal.timeout(3000),
+      () => ++checks === 1,
+    ),
+  ).rejects.toThrow();
+  expect(f.sent).toHaveLength(1);
+});
+
+test("neither cancelled preflight nor solo escalation retires the overlap fence", async () => {
+  const f = await fixture();
+  const a = new AbortController();
+  const b = new AbortController();
+  await f.runtime.turn?.("bridge")?.(a.signal);
+  await f.runtime.turn?.("own-slack")?.(b.signal);
+  a.abort();
+  b.abort();
+  const gate = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  f.state.stall = gate.promise;
+  f.state.lookup = started.resolve;
+  const reading = f.read();
+  await started.promise;
+  const c = new AbortController();
+  const cancelled = f.runtime.turn?.("bridge")?.(c.signal);
+  c.abort();
+  f.state.stall = undefined;
+  gate.resolve(Response.json(f.actor));
+  await expect(cancelled).rejects.toThrow();
+  await reading;
+  await f.write(draft);
+  expect(JSON.parse(f.sent.at(-1) ?? "").briefing.confirmed).toBe(false);
+  await f.runtime.turn?.("bridge")?.(AbortSignal.timeout(3000), true);
+  await f.read();
+  await f.write(draft);
+  expect(JSON.parse(f.sent.at(-1) ?? "").briefing.confirmed).toBe(false);
+});
+
+test("a caller disconnect during lookup holds the draft without publication", async () => {
+  const f = await fixture();
+  await f.read();
+  const gate = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  f.state.stall = gate.promise;
+  f.state.lookup = started.resolve;
+  const controller = new AbortController();
+
+  const sending = socketRequest(
+    f.socketPath,
+    "POST",
+    path,
+    {},
+    Buffer.from(JSON.stringify(draft)),
+    controller.signal,
+  );
+
+  await started.promise;
+  controller.abort();
+  await expect(sending).rejects.toThrow();
+  f.state.stall = undefined;
+  const pending = await f.read();
+  gate.resolve(Response.json(f.actor));
+  expect(JSON.parse(pending.body).pending.held).toBe(true);
+  await expect(f.runtime.retry?.(f.socketPath)).rejects.toThrow();
+  expect(f.sent).toHaveLength(0);
 });
