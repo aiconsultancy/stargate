@@ -163,7 +163,10 @@ carry each request in `pending.briefing` until acknowledged. A resolution
 cannot replace an unacknowledged request. If two work turns overlap for
 one officer, both can register requests but confirmation waits for the next
 successfully admitted ordinary turn without overlap. If the briefing client
-disconnects, check the held draft and current API state before resubmitting. If a held request has closed
+disconnects, check the draft and current API state before resubmitting.
+Disconnecting before submission holds a draft for reconciliation. A shutdown
+instead leaves the draft queued. Once sent, the operation can complete
+even after the client disconnects. If a held request has closed
 or was never accepted, verify its source and absence from the fresh signed
 action list. Include that ID in `discard` to remove only its queued copy.
 To discard the final unregistered request without publishing, omit actions
@@ -180,7 +183,8 @@ An authenticated dispatch escalation saves a private marker before work
 and proceeds without waiting for the signing service. If saving the marker
 fails, the running gateway suspends renewal until it can persist the marker
 and invalidate the earlier confirmation. Restore storage before restarting.
-Shared IRC accounts require explicit registration bindings. An unresolved
+An escalation keeps confirmation suspended across restarts until a
+standalone ordinary turn starts successfully. Shared IRC accounts require explicit registration bindings. An unresolved
 conflict blocks renewal until the
 officer reconciles it. Revoked credentials or a change of identity,
 assignment or audience clears private queued work. A lost response retries

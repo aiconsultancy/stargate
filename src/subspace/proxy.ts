@@ -290,7 +290,11 @@ export class OfficerProxy {
 
         const result =
           method === "POST"
-            ? await local.publish(body ?? Buffer.alloc(0), caller)
+            ? await local.publish(
+                body ?? Buffer.alloc(0),
+                caller,
+                this.stop.signal,
+              )
             : await local.read(caller);
 
         response.writeHead(200, {

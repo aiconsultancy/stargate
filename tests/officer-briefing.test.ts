@@ -899,9 +899,21 @@ test("an escalation while the write is in flight invalidates the acknowledged re
     return gate.promise;
   };
 
-  const writing = f.write(draft);
+  const caller = new AbortController();
+
+  const writing = socketRequest(
+    f.socketPath,
+    "POST",
+    path,
+    {},
+    Buffer.from(JSON.stringify(draft)),
+    caller.signal,
+  );
+
   await started.promise;
   await f.runtime.turn?.("stakeholder")?.(AbortSignal.timeout(3000), true);
+  caller.abort();
+  await expect(writing).rejects.toThrow();
   f.state.posted = undefined;
   f.state.baseRevision = 2;
   gate.resolve(
@@ -914,7 +926,7 @@ test("an escalation while the write is in flight invalidates the acknowledged re
       nextDueAt: null,
     }),
   );
-  await writing;
+  await f.runtime.retry?.(f.socketPath);
   expect(JSON.parse(f.sent[2] ?? "")).toMatchObject({
     beginTurn: true,
     baseRevision: 2,
@@ -995,4 +1007,46 @@ test("a caller disconnect during lookup holds the draft without publication", as
   expect(JSON.parse(pending.body).pending.held).toBe(true);
   await expect(f.runtime.retry?.(f.socketPath)).rejects.toThrow();
   expect(f.sent).toHaveLength(0);
+});
+
+test("shutdown during lookup keeps the unsent draft eligible for restart", async () => {
+  const f = await fixture();
+  await f.read();
+  const gate = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  f.state.stall = gate.promise;
+  f.state.lookup = started.resolve;
+  const sending = f.write(draft).catch(() => undefined);
+  await started.promise;
+  const closing = f.runtime.close();
+  await sending;
+  f.state.stall = undefined;
+  gate.resolve(Response.json(f.actor));
+  await closing;
+  expect(f.sent).toHaveLength(0);
+  const resumed = await f.start();
+  await resumed.retry?.(f.socketPath);
+  expect(f.sent).toHaveLength(1);
+  expect(JSON.parse(f.sent[0] ?? "").briefing.headline).toBe(draft.headline);
+});
+
+test("an urgent fence survives a same-version conflict and restart until ordinary admission", async () => {
+  const f = await fixture();
+  await f.read();
+  f.state.status = 409;
+  const urgent = new AbortController();
+  await f.runtime.turn?.("bridge")?.(urgent.signal, true);
+  await expect(f.runtime.retry?.(f.socketPath)).rejects.toThrow();
+  urgent.abort();
+  f.state.status = 200;
+  await f.runtime.retry?.(f.socketPath);
+  expect(f.sent[0]).toBe(f.sent.at(-1));
+  await f.runtime.close();
+  const resumed = await f.start();
+  await f.read();
+  await f.write(draft);
+  expect(JSON.parse(f.sent.at(-1) ?? "").briefing.confirmed).toBe(false);
+  await resumed.turn?.("bridge")?.(AbortSignal.timeout(3000));
+  await f.write(draft);
+  expect(JSON.parse(f.sent.at(-1) ?? "").briefing.confirmed).toBe(true);
 });

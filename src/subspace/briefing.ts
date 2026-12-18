@@ -101,6 +101,7 @@ const stateSchema = Schema.Struct({
   assignment: Schema.optional(Schema.String),
   last: Schema.optional(Schema.Struct(fence)),
   escalation: Schema.optional(id),
+  resumed: Schema.optional(id),
   audienceVersion: Schema.optional(Schema.String),
   invalidate: Schema.Union([Schema.Boolean, turn]),
   pending: Schema.optional(
@@ -226,6 +227,10 @@ export class BriefingOutbox {
           }
 
           this.state = value;
+
+          if (value.escalation && value.escalation !== value.resumed) {
+            this.overlap = true;
+          }
         }
 
         this.loaded = true;
@@ -466,7 +471,19 @@ export class BriefingOutbox {
     try {
       await this.post(root, intent, signal, allowed);
     } catch (error) {
-      if (error instanceof BriefingError && error.status === 409) {
+      // An escalation may have raced the acknowledgement. Keep its exact
+      // Intent retryable while the signed lookup still matches the receipt.
+      // Never rebase a conflicting operation onto different work.
+      const unchangedUrgent =
+        intent.operationId === this.state.escalation &&
+        current.baseRevision === intent.baseRevision &&
+        current.workVersion === intent.workVersion;
+
+      if (
+        error instanceof BriefingError &&
+        error.status === 409 &&
+        !unchangedUrgent
+      ) {
         await this.save({ ...this.state, invalidate: true });
       }
 
@@ -516,12 +533,18 @@ export class BriefingOutbox {
         );
       }
 
+      // Caller cancellation fences new writes. After submission the API may
+      // Already have committed, so keep its bounded receipt and any urgent
+      // Invalidation independent of the client connection.
+      signal?.throwIfAborted();
+      const deliverySignal = retry ? signal : undefined;
+
       const result = await this.post(
         root,
         {
           briefing: pending.briefing,
         },
-        signal,
+        deliverySignal,
         allowed,
       );
 
@@ -534,7 +557,7 @@ export class BriefingOutbox {
         await this.adoptEscalation();
 
         if (this.state.invalidate) {
-          await this.invalidate(undefined, signal, allowed);
+          await this.invalidate(undefined, deliverySignal, allowed);
         }
       }
 
@@ -564,6 +587,14 @@ export class BriefingOutbox {
       signal.throwIfAborted();
       await this.invalidate(randomUUID(), signal);
       admitted();
+
+      if (
+        !this.overlap &&
+        this.state.escalation &&
+        this.state.escalation !== this.state.resumed
+      ) {
+        await this.save({ ...this.state, resumed: this.state.escalation });
+      }
     });
   }
 
@@ -610,6 +641,7 @@ export class BriefingOutbox {
       throw new BriefingError("Unreadable escalation marker.");
     }
 
+    this.overlap = true;
     const pending = this.state.pending;
     await this.save({
       ...this.state,
@@ -676,7 +708,7 @@ export class BriefingOutbox {
     });
   }
 
-  public publish(body: Buffer, signal?: AbortSignal) {
+  public publish(body: Buffer, signal?: AbortSignal, shutdown?: AbortSignal) {
     return this.run(async () => {
       signal?.throwIfAborted();
 
@@ -792,7 +824,7 @@ export class BriefingOutbox {
       try {
         return await this.deliver(false, signal);
       } catch (error) {
-        if (signal?.aborted && this.state.pending) {
+        if (signal?.aborted && !shutdown?.aborted && this.state.pending) {
           await this.save({
             ...this.state,
             pending: { ...this.state.pending, held: true },
