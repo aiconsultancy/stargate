@@ -358,3 +358,53 @@ test("only shutdown before caller disconnection allows unsent draft replay", () 
     expect(callerDisconnected(caller, shutdown.signal)).toBe(disconnectFirst);
   }
 });
+
+test("renewal and retry preserve an interrupted overlap across restart", async () => {
+  for (const renewal of [true, false]) {
+    const f = await fixture();
+    await f.runtime.turn?.("bridge")?.(AbortSignal.timeout(10_000));
+    f.state.status = 503;
+    await f.write(draft);
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<Response>();
+    const worker = new AbortController();
+
+    if (renewal) {
+      f.state.stall = gate.promise;
+      f.state.lookup = started.resolve;
+    } else {
+      f.state.posted = () => {
+        started.resolve();
+
+        return gate.promise;
+      };
+    }
+
+    const replay = renewal
+      ? f.runtime.renew?.(f.socketPath, worker.signal, () => true)
+      : f.runtime.retry?.(f.socketPath);
+
+    await started.promise;
+    const second = new AbortController();
+
+    const turn = f.runtime
+      .turn?.("stakeholder")?.(second.signal)
+      .catch(() => undefined);
+
+    second.abort();
+    worker.abort();
+    gate.resolve(new Response(null, { status: 503 }));
+    await expect(replay).rejects.toThrow();
+    await turn;
+    await f.runtime.close();
+    f.state.stall = undefined;
+    f.state.posted = undefined;
+    f.state.status = 200;
+    const resumed = await f.start();
+    const before = f.sent.length;
+    await expect(resumed.retry?.(f.socketPath)).rejects.toThrow(
+      "requires reconciliation",
+    );
+    expect(f.sent).toHaveLength(before);
+  }
+});

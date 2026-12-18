@@ -185,8 +185,9 @@ fails, the running gateway suspends renewal until it can persist the marker
 and invalidate the earlier confirmation. Restore storage before restarting.
 An escalation keeps confirmation suspended across restarts until a
 standalone ordinary turn starts successfully. Its first publication records
-resumption across restarts. An interrupted overlapping confirmation stays
-held for reconciliation. Shared IRC accounts require explicit registration bindings. An unresolved
+resumption across restarts. A restart before that publication requires a
+fresh ordinary turn. An interrupted overlapping confirmation stays held
+for reconciliation, including during automatic retries and lease renewal. Shared IRC accounts require explicit registration bindings. An unresolved
 conflict blocks renewal until the
 officer reconciles it. Revoked credentials or a change of identity,
 assignment or audience clears private queued work. A lost response retries

@@ -248,9 +248,19 @@ export class BriefingOutbox {
         this.loaded = true;
       }
 
-      await this.adoptEscalation();
+      try {
+        await this.adoptEscalation();
 
-      return operation();
+        return await operation();
+      } finally {
+        // Every outbox operation shares this boundary, including an aborted
+        // Renewal or a retry interrupted before it reaches the POST guard.
+        const pending = this.state.pending;
+
+        if (this.overlap && pending?.briefing.confirmed && !pending.held) {
+          await this.hold(pending);
+        }
+      }
     });
 
     this.tail = task.then(
@@ -506,10 +516,17 @@ export class BriefingOutbox {
     await this.save({ ...this.state, invalidate: false });
   }
 
+  private async hold(pending: NonNullable<State["pending"]>) {
+    if (this.state.pending === pending && !pending.held) {
+      await this.save({ ...this.state, pending: { ...pending, held: true } });
+    }
+  }
+
   private async deliver(
     retry: boolean,
     signal?: AbortSignal,
     allowed?: () => boolean,
+    shutdown?: AbortSignal,
   ) {
     const pending = this.state.pending;
 
@@ -527,9 +544,9 @@ export class BriefingOutbox {
       throw new BriefingError("Read again to reconcile the pending turn.");
     }
 
-    const { root, current } = await this.target(signal);
-
     try {
+      const { root, current } = await this.target(signal);
+
       if (current.audienceVersion !== pending.briefing.audienceVersion) {
         throw new BriefingError("The briefing audience changed.", 403);
       }
@@ -578,15 +595,15 @@ export class BriefingOutbox {
     } catch (error) {
       const code = error instanceof BriefingError ? error.status : undefined;
 
-      if (
-        this.state.pending === pending &&
-        code &&
+      const rejected =
+        code !== undefined &&
         code >= 400 &&
         code < 500 &&
         code !== 408 &&
-        code !== 429
-      ) {
-        await this.save({ ...this.state, pending: { ...pending, held: true } });
+        code !== 429;
+
+      if (rejected || (!retry && callerDisconnected(signal, shutdown))) {
+        await this.hold(pending);
       }
 
       throw error;
@@ -829,22 +846,7 @@ export class BriefingOutbox {
         },
       });
 
-      try {
-        return await this.deliver(false, signal);
-      } catch (error) {
-        if (
-          this.state.pending &&
-          (callerDisconnected(signal, shutdown) ||
-            (this.overlap && this.state.pending.briefing.confirmed))
-        ) {
-          await this.save({
-            ...this.state,
-            pending: { ...this.state.pending, held: true },
-          });
-        }
-
-        throw error;
-      }
+      return this.deliver(false, signal, undefined, shutdown);
     });
   }
 }
