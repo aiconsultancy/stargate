@@ -2,6 +2,7 @@ import { mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type Config, loadConfig } from "../../../config";
+import { assertSupportedBun } from "../../../lib/installation-paths";
 import { runCleanup } from "./cleanup/cleanup";
 import { cleanupProtection } from "./cleanup/cleanup-protection";
 import type { MaintenanceConfig } from "./config";
@@ -144,6 +145,8 @@ async function installUnits(
   if (process.platform !== "linux") {
     throw new Error("User timers require Linux with systemd.");
   }
+
+  assertSupportedBun();
 
   const directory = join(homedir(), ".config/systemd/user");
   await mkdir(directory, { recursive: true });

@@ -9,7 +9,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { mainEntrypoint } from "../lib/installation-paths";
+import { assertSupportedBun, mainEntrypoint } from "../lib/installation-paths";
 
 const systemctl = async (...args: string[]) => {
   try {
@@ -92,6 +92,7 @@ export async function manageService(
   const path = join(homedir(), ".config/systemd/user", unit);
 
   if (action === "install") {
+    assertSupportedBun();
     await mkdir(dirname(path), { recursive: true });
     const contents = buildUnit(resolve(configPath));
     let file: FileHandle;

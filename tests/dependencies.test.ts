@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { Effect, Schema } from "effect";
+import {
+  UnsupportedBunError,
+  assertSupportedBun,
+} from "../src/lib/installation-paths";
 import { zodStringRecord } from "./fixtures/zod-string-record";
 
 // An exact release: three numbers, no range.
@@ -221,4 +225,36 @@ test("Dependabot updates OpenCode and Effect together after one day", async () =
     expect(update.schedule.interval).toBe("daily");
     expect(update.cooldown["default-days"]).toBe(1);
   }
+});
+
+test("running Bun, mise pin, packageManager, and startup guard satisfy engines.bun", async () => {
+  const manifest = Schema.decodeUnknownSync(
+    Schema.Struct({
+      engines: Schema.Struct({ bun: Schema.String }),
+      packageManager: Schema.String,
+    }),
+  )(await Bun.file(new URL("../package.json", import.meta.url)).json());
+
+  const mise = Schema.decodeUnknownSync(
+    Schema.Struct({
+      tools: Schema.Struct({ bun: Schema.String }),
+    }),
+  )(
+    Bun.TOML.parse(
+      await Bun.file(new URL("../mise.toml", import.meta.url)).text(),
+    ),
+  );
+
+  const pinned = decodePin(mise.tools.bun);
+  expect(manifest.packageManager).toBe(`bun@${pinned}`);
+  expect(Bun.semver.satisfies(pinned, manifest.engines.bun)).toBe(true);
+  // Runs during nightly release staging so hosts on an older Bun fail closed.
+  expect(Bun.semver.satisfies(Bun.version, manifest.engines.bun)).toBe(true);
+  expect(() => assertSupportedBun(pinned, manifest.engines.bun)).not.toThrow();
+  expect(() => assertSupportedBun("1.4.4", ">=1.5.0")).toThrow(
+    UnsupportedBunError,
+  );
+  expect(() => assertSupportedBun("1.4.4", ">=1.5.0")).toThrow(
+    "Stargate requires Bun >=1.5.0 (running 1.4.4)",
+  );
 });

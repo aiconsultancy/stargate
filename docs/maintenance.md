@@ -1351,6 +1351,76 @@ how to resume from the journal. For existing profiles, use
    [journal recovery](#journal-and-recovery) if it reports an incomplete
    rollback.
 
+## Upgrading Bun
+
+Installed Linux systemd units (`stargate.service`, `stargate-maintenance.service`,
+and `stargate-maintenance-droid.service` if configured) capture the absolute Bun
+binary path at installation time, and `stageRelease` runs `bun install` and
+`bun test` using the updater's running Bun. Installing a newer Bun via `mise`
+does not rewrite existing unit files.
+
+Both the test suite run during release staging and gateway startup enforce
+`package.json`'s `engines.bun` range. A host still running an older Bun will
+fail release staging before switching `current`, and a gateway unit still
+pointing at an older Bun will exit on startup instead of running below the
+minimum version.
+
+Before upgrading to a Stargate release that raises `engines.bun`, repoint the
+host at an idle boundary:
+
+1. **Install the required Bun release** and confirm its absolute path and
+   version (from a checkout with the updated `mise.toml`, or with
+   `mise install bun@1.5.0`):
+
+   ```sh
+   mise install bun
+   NEW_BUN="$(mise which bun)"
+   "$NEW_BUN" --version
+   ```
+
+2. **Inspect installed units** in `~/.config/systemd/user/` to find every unit
+   file referencing the old Bun path (`stargate*.service`). Back them up before
+   editing or reinstalling.
+
+3. **Repoint the gateway unit at an idle boundary.** Stop the gateway, remove
+   the old managed unit (or update its `ExecStart` path), reinstall it with the
+   new Bun, and start it again:
+
+   ```sh
+   systemctl --user stop stargate.service
+   "$NEW_BUN" "$root/current/src/main.ts" service uninstall --config "$config"
+   "$NEW_BUN" "$root/current/src/main.ts" service install --config "$config"
+   systemctl --user enable --now stargate.service
+   systemctl --user status stargate.service
+   ```
+
+   Pass `--name` if the instance uses a non-default unit name.
+
+4. **Repoint the maintenance timer unit (and droid timer if installed).** Stop
+   the timer, remove the existing `<name>.service` and `<name>.timer` files
+   (`install-timer` refuses to overwrite), reinstall with `$NEW_BUN`, and
+   re-enable:
+
+   ```sh
+   systemctl --user disable --now stargate-maintenance.timer
+   rm ~/.config/systemd/user/stargate-maintenance.service ~/.config/systemd/user/stargate-maintenance.timer
+   "$NEW_BUN" "$root/current/src/main.ts" maintenance install-timer --config "$config"
+   systemctl --user enable --now stargate-maintenance.timer
+   ```
+
+   Repeat with `install-droid-timer` if a maintenance droid timer is installed.
+
+5. **Verify the host before the next release switch:**
+
+   ```sh
+   systemctl --user cat stargate.service stargate-maintenance.service | grep -E 'ExecStart|ExecStopPost|PATH='
+   "$NEW_BUN" "$root/current/src/main.ts" maintenance plan --config "$config"
+   ```
+
+   Confirm every `ExecStart`, `ExecStopPost`, and `PATH` entry references
+   `$NEW_BUN`, the gateway readiness record is fresh, and `maintenance plan`
+   completes cleanly.
+
 ## Limits
 
 - Restarting the shared OpenCode server interrupts every session on it. The

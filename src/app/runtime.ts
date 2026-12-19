@@ -88,7 +88,11 @@ import {
 } from "../transports/slack/admission";
 import { isDecisionParticipant } from "../transports/slack/participants";
 import { type IrcRegistration, IrcShip, ircKey } from "../transports/irc/ship";
-import { templatesDirectory } from "../lib/installation-paths";
+import {
+  UnsupportedBunError,
+  assertSupportedBun,
+  templatesDirectory,
+} from "../lib/installation-paths";
 import { DrainRuntime } from "../automation/maintenance/maintenance-drain";
 import { discoverCrews } from "../automation/maintenance/nightly/crews";
 import { MaintenanceOutbox } from "../automation/maintenance/nightly/reports/outbox";
@@ -136,6 +140,8 @@ import {
   type UpdateSnapshot,
   buildUpdateSnapshot,
 } from "../automation/maintenance/update-notice";
+
+export { UnsupportedBunError };
 
 function slackHumanCheck(
   team: string,
@@ -1955,6 +1961,7 @@ export function serve(
 }
 
 export async function start(configPath: string) {
+  assertSupportedBun();
   process.umask(0o077);
   const baseEnvironment = { ...process.env };
   const initial = await readReloadCandidate(configPath, baseEnvironment);
