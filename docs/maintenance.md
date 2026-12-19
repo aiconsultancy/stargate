@@ -563,11 +563,15 @@ downgrades.
 Launchers, the gateway unit and every captain/crew `opencode.json` plugin
 `package` reference `current` (directly or through the wrapper). For managed
 Stargate updates to verify `engines.bun` before switching releases, a per-user
-D-Bus session (`busctl --user status`) must be available and `stargate.service`
-must invoke a single absolute native `bun` executable directly without
-filesystem-remapping mount directives (not a bare `bun` name, a `mise` or
-compiled shim, a wrapper script even if named `bun`, or `BindPaths`/`RootDirectory`
-overrides). OpenCode
+D-Bus session (`busctl --user status`) must be available, the maintenance
+process and `stargate.service` must share the per-user systemd manager's mount
+namespace and root directory without filesystem-remapping mount directives (no
+`BindPaths`, `BindReadOnlyPaths`, `RootDirectory`, `RootImage`, `RootMStack`,
+`TemporaryFileSystem`, `MountImages`, `ExtensionImages`, `ExtensionDirectories`,
+`ProtectHome=yes|tmpfs`, or `PrivateTmp=yes` for binaries under `/tmp`/`/var/tmp`),
+and `stargate.service`'s `ExecStart` must invoke a single absolute native `bun`
+binary directly (not a bare `bun` name, a `mise` shim, a wrapper script even if
+named `bun`, or a compiled native shim that dispatches by environment). OpenCode
 loads a plugin once per process, so a release switch restarts the shared
 OpenCode server, unless the crew plugin is unchanged (see
 [gateway-only update](#gateway-only-update)). `.staging-*` and `.failed-*` directories are this tool's own
@@ -1364,8 +1368,9 @@ how to resume from the journal. For existing profiles, use
 Installed Linux systemd units (`stargate.service`, `stargate-maintenance.service`,
 and `stargate-maintenance-droid.service` if configured, or their custom `--name`
 equivalents) capture the absolute Bun binary path at installation time, and
-`stageRelease` runs `bun install` and `bun test` using the updater's running
-Bun. Installing a newer Bun via `mise` does not rewrite existing unit files.
+`stageRelease` runs omitted default `bun install` and `bun test` commands using
+the updater's running Bun. Installing a newer Bun via `mise` does not rewrite
+existing unit files.
 
 Release staging checks the candidate's `package.json` `engines.bun` range
 directly against both the updater's Bun and the configured gateway unit's Bun
@@ -1373,13 +1378,19 @@ executable (on both fresh staging and reuse of a previously verified release).
 Staging fails closed with `migration-required` — without switching `current` or
 marking the release known-bad — if either binary is older than `engines.bun`,
 if a per-user D-Bus session (`busctl --user status`) cannot inspect the gateway
-unit's properties, if the gateway unit configures filesystem-remapping mount
-directives (`BindPaths`, `BindReadOnlyPaths`, `RootDirectory`, `RootImage`,
+unit's properties or resolve the user systemd manager's PID, if the updater
+process does not share the user systemd manager's mount namespace and root
+directory (`/proc/<pid>/ns/mnt` and `/proc/<pid>/root`, for example when a
+maintenance drop-in adds bind mounts or a private mount namespace), if the
+gateway unit configures filesystem-remapping mount directives (`BindPaths`,
+`BindReadOnlyPaths`, `RootDirectory`, `RootImage`, `RootMStack`,
 `TemporaryFileSystem`, `MountImages`, `ExtensionImages`, `ExtensionDirectories`,
-or `PrivateTmp` for a binary under `/tmp` or `/var/tmp`), or if `ExecStart`
-does not resolve to a single absolute native `bun` binary (for example, a bare
-`bun` command, multiple `ExecStart` entries, a `mise` or compiled shim, or a
-shell/wrapper script even when named `bun`). An operator-only `maintenance update`
+`ProtectHome=yes|tmpfs`, or `PrivateTmp` for a binary under `/tmp` or `/var/tmp`),
+or if `ExecStart` does not resolve to a single absolute native `bun` binary (for
+example, a bare `bun` command, multiple `ExecStart` entries, a `mise` shim, or a
+shell/wrapper script even when named `bun`). Do not point `stargate.service` at
+a compiled native shim named `bun` (such as a proto-style shim), because a
+copied native shim may not be distinguishable from `bun` before probing. An operator-only `maintenance update`
 exits without stopping the gateway; a scheduled nightly run still skips the
 Stargate release without switching `current` or marking it known-bad, though
 other enabled maintenance components may still proceed and restart the gateway.

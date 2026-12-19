@@ -546,6 +546,8 @@ export type StageInput = {
   gatewayUnit?: string;
   /** Override for tests; defaults to the running Bun interpreter version. */
   bunVersion?: string;
+  /** Fake `/proc` root for tests; production uses Linux `/proc`. */
+  procRoot?: string;
 };
 
 const minutes = (n: number) => n * 60_000;

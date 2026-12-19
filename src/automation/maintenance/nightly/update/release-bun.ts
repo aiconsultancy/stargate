@@ -1,4 +1,4 @@
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, readlink, realpath, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Result, Schema } from "effect";
 import { type CommandRunner, StepError } from "../exec";
@@ -8,6 +8,8 @@ export type CandidateBunInput = {
   signal: AbortSignal;
   gatewayUnit?: string;
   bunVersion?: string;
+  /** Fake `/proc` root for tests; production uses Linux `/proc`. */
+  procRoot?: string;
 };
 
 const candidateEnginesSchema = Schema.Struct({
@@ -32,6 +34,13 @@ const busctlLoadUnitSchema = Schema.Struct({
   type: Schema.Literal("o"),
   data: Schema.Tuple([Schema.String]),
 });
+
+const busctlPidSchema = Schema.Struct({
+  type: Schema.Literal("u"),
+  data: Schema.Tuple([Schema.Number]),
+});
+
+const mountNamespacePattern = /^mnt:\[\d+\]$/;
 
 const busctlExecStartSchema = Schema.Struct({
   type: Schema.Literal("a(sasbttttuii)"),
@@ -113,22 +122,31 @@ function hasMountRemapping(
   return false;
 }
 
-function isPrivateTmpPath(path: string): boolean {
-  return path.startsWith("/tmp/") || path.startsWith("/var/tmp/");
+function parseManagerPid(stdout: string): number | undefined {
+  const decoded = Schema.decodeUnknownResult(busctlPidSchema)(
+    parseJson(stdout),
+  );
+
+  if (Result.isFailure(decoded)) {
+    return;
+  }
+
+  const [pid] = decoded.success.data;
+
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return;
+  }
+
+  return pid;
 }
 
-function isProtectedHomePath(path: string): boolean {
-  return (
-    path.startsWith("/home/") ||
-    path.startsWith("/root/") ||
-    path.startsWith("/run/user/")
-  );
+function isPrivateTmpPath(path: string): boolean {
+  return path.startsWith("/tmp/") || path.startsWith("/var/tmp/");
 }
 
 type GatewayServiceInspection = {
   executable: string;
   privateTmp: boolean;
-  protectHomeMasked: boolean;
 };
 
 /** Extract the single absolute executable and mount safety flags from `org.freedesktop.systemd1.Service`. */
@@ -162,7 +180,8 @@ function parseGatewayService(
 
   if (
     protectHomeProp !== undefined &&
-    typeof protectHomeProp.data !== "string"
+    protectHomeProp.data !== "no" &&
+    protectHomeProp.data !== "read-only"
   ) {
     return;
   }
@@ -185,8 +204,6 @@ function parseGatewayService(
   return {
     executable,
     privateTmp: privateTmpProp?.data === true,
-    protectHomeMasked:
-      protectHomeProp?.data === "yes" || protectHomeProp?.data === "tmpfs",
   };
 }
 
@@ -235,6 +252,56 @@ async function resolveVerifiedBunBinary(
   return resolved;
 }
 
+async function verifySameMountContext(input: CandidateBunInput): Promise<void> {
+  input.signal.throwIfAborted();
+
+  const manager = await input.runner.run(
+    [
+      "busctl",
+      "--user",
+      "--json=short",
+      "call",
+      "org.freedesktop.DBus",
+      "/org/freedesktop/DBus",
+      "org.freedesktop.DBus",
+      "GetConnectionUnixProcessID",
+      "s",
+      "org.freedesktop.systemd1",
+    ],
+    { timeoutMs: 5000 },
+  );
+
+  const managerPid =
+    manager.code === 0 ? parseManagerPid(manager.stdout) : undefined;
+
+  if (!managerPid) {
+    throw new StepError("migration-required");
+  }
+
+  const proc = input.procRoot ?? "/proc";
+
+  const [selfMountNs, managerMountNs, selfRoot, managerRoot] =
+    await Promise.all([
+      readlink(join(proc, "self", "ns", "mnt")).catch(() => null),
+      readlink(join(proc, String(managerPid), "ns", "mnt")).catch(() => null),
+      stat(join(proc, "self", "root")).catch(() => null),
+      stat(join(proc, String(managerPid), "root")).catch(() => null),
+    ]);
+
+  if (
+    !selfMountNs ||
+    !managerMountNs ||
+    !mountNamespacePattern.test(selfMountNs) ||
+    selfMountNs !== managerMountNs ||
+    !selfRoot ||
+    !managerRoot ||
+    selfRoot.dev !== managerRoot.dev ||
+    selfRoot.ino !== managerRoot.ino
+  ) {
+    throw new StepError("migration-required");
+  }
+}
+
 async function checkGatewayUnitBun(
   input: CandidateBunInput,
   required: string,
@@ -243,6 +310,7 @@ async function checkGatewayUnitBun(
     return;
   }
 
+  await verifySameMountContext(input);
   input.signal.throwIfAborted();
 
   const loaded = await input.runner.run(
@@ -298,11 +366,7 @@ async function checkGatewayUnitBun(
   if (
     !resolved ||
     (inspection.privateTmp &&
-      (isPrivateTmpPath(inspection.executable) ||
-        isPrivateTmpPath(resolved))) ||
-    (inspection.protectHomeMasked &&
-      (isProtectedHomePath(inspection.executable) ||
-        isProtectedHomePath(resolved)))
+      (isPrivateTmpPath(inspection.executable) || isPrivateTmpPath(resolved)))
   ) {
     throw new StepError("migration-required");
   }

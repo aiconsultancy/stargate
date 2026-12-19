@@ -2658,12 +2658,36 @@ describe("operator update", () => {
       { path: "stargate-v0.2.0/src/main.ts", data: "export {};\n" },
     ]);
 
+    const managerPidResult = ok(
+      `${JSON.stringify({
+        type: "u",
+        data: [4242],
+      })}\n`,
+    );
+
     const loadUnitResult = ok(
       `${JSON.stringify({
         type: "o",
         data: ["/org/freedesktop/systemd1/unit/stargate_2eservice"],
       })}\n`,
     );
+
+    const writeFakeProc = async (name: string, selfNs = "mnt:[4026531841]") => {
+      const procRoot = join(fixture.dir, name);
+      const sharedRoot = join(procRoot, "fs-root");
+      await mkdir(join(procRoot, "self", "ns"), { recursive: true });
+      await mkdir(join(procRoot, "4242", "ns"), { recursive: true });
+      await mkdir(sharedRoot, { recursive: true });
+      await symlink(selfNs, join(procRoot, "self", "ns", "mnt"));
+      await symlink("mnt:[4026531841]", join(procRoot, "4242", "ns", "mnt"));
+      await symlink(sharedRoot, join(procRoot, "self", "root"));
+      await symlink(sharedRoot, join(procRoot, "4242", "root"));
+
+      return procRoot;
+    };
+
+    const procRoot = await writeFakeProc("proc-same");
+    const procDiffNs = await writeFakeProc("proc-diff-ns", "mnt:[4026539999]");
 
     const servicePropsResult = (
       paths: readonly string[],
@@ -2706,8 +2730,18 @@ describe("operator update", () => {
       serviceProps: CommandResult,
       versions: Readonly<Record<string, string>> = {},
       loadResult: CommandResult = loadUnitResult,
+      pidResult: CommandResult = managerPidResult,
     ): CommandRunner => ({
       async run(command, options) {
+        if (
+          command[0] === "busctl" &&
+          command[7] === "GetConnectionUnixProcessID"
+        ) {
+          fixture.commands.push([...command]);
+
+          return pidResult;
+        }
+
         if (command[0] === "busctl" && command[7] === "LoadUnit") {
           fixture.commands.push([...command]);
 
@@ -2768,40 +2802,69 @@ describe("operator update", () => {
     const nonBunWrapper = await writeFakeBinary("wrappers/start-stargate.sh");
     const bunNew = await writeFakeBinary("bun-1.5.0/bin/bun");
 
-    for (const badRunner of [
-      withGatewayProbe(servicePropsResult([bunSuffixedOld]), {
-        [bunSuffixedOld]: "1.4.4",
-      }),
-      withGatewayProbe(servicePropsResult([bunSemicolonOld]), {
-        [bunSemicolonDecoy]: "1.5.0",
-        [bunSemicolonOld]: "1.4.4",
-      }),
-      withGatewayProbe(servicePropsResult([bunShellWrapper]), {
-        [bunShellWrapper]: "1.5.0",
-      }),
-      withGatewayProbe(servicePropsResult([miseShim]), {
-        [miseShim]: "1.5.0",
-        [miseReal]: "1.5.0",
-      }),
-      withGatewayProbe(
-        servicePropsResult([bunNew], {
-          BindPaths: {
-            type: "a(ssbt)",
-            data: [[bunSuffixedOld, bunNew, false, 0]],
-          },
+    for (const [badRunner, caseProcRoot] of [
+      [
+        withGatewayProbe(servicePropsResult([bunSuffixedOld]), {
+          [bunSuffixedOld]: "1.4.4",
         }),
-        { [bunNew]: "1.5.0" },
-      ),
-      withGatewayProbe(servicePropsResult(["bun"]), { bun: "1.5.0" }),
-      withGatewayProbe(servicePropsResult([nonBunWrapper]), {
-        [nonBunWrapper]: "1.5.0",
-      }),
-      withGatewayProbe(
-        { code: 1, stdout: "", stderr: "unavailable" },
-        {},
-        { code: 1, stdout: "", stderr: "unavailable" },
-      ),
-    ]) {
+        procRoot,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([bunSemicolonOld]), {
+          [bunSemicolonDecoy]: "1.5.0",
+          [bunSemicolonOld]: "1.4.4",
+        }),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([bunShellWrapper]), {
+          [bunShellWrapper]: "1.5.0",
+        }),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([miseShim]), {
+          [miseShim]: "1.5.0",
+          [miseReal]: "1.5.0",
+        }),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(
+          servicePropsResult([bunNew], {
+            BindPaths: {
+              type: "a(ssbt)",
+              data: [[bunSuffixedOld, bunNew, false, 0]],
+            },
+          }),
+          { [bunNew]: "1.5.0" },
+        ),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([bunNew]), { [bunNew]: "1.5.0" }),
+        procDiffNs,
+      ],
+      [
+        withGatewayProbe(servicePropsResult(["bun"]), { bun: "1.5.0" }),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([nonBunWrapper]), {
+          [nonBunWrapper]: "1.5.0",
+        }),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(
+          { code: 1, stdout: "", stderr: "unavailable" },
+          {},
+          { code: 1, stdout: "", stderr: "unavailable" },
+          { code: 1, stdout: "", stderr: "unavailable" },
+        ),
+        procRoot,
+      ],
+    ] as const) {
       fixture.commands = [];
 
       const { report } = await update(
@@ -2809,12 +2872,12 @@ describe("operator update", () => {
         path,
         "0.2.0",
         {},
-        { runner: badRunner },
+        { runner: badRunner, procRoot: caseProcRoot },
       );
 
       expect(
         commands(
-          "busctl --user --json=short call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager LoadUnit s stargate.service",
+          "busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetConnectionUnixProcessID s org.freedesktop.systemd1",
         ),
       ).toHaveLength(1);
       expect(commands("bun --version")).toEqual([]);
@@ -2844,6 +2907,7 @@ describe("operator update", () => {
         runner: withGatewayProbe(servicePropsResult([bunNew]), {
           [bunNew]: "1.5.0",
         }),
+        procRoot,
       },
     );
 

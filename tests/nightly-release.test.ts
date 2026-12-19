@@ -954,10 +954,47 @@ describe("Stargate release update", () => {
       return `${JSON.stringify({ type: "a{sv}", data: [props] })}\n`;
     };
 
+    const managerPidJson = `${JSON.stringify({
+      type: "u",
+      data: [4242],
+    })}\n`;
+
     const loadUnitJson = `${JSON.stringify({
       type: "o",
       data: ["/org/freedesktop/systemd1/unit/stargate_2eservice"],
     })}\n`;
+
+    const writeFakeProc = async (
+      name: string,
+      options: {
+        selfNs?: string;
+        managerNs?: string;
+        differentRoot?: boolean;
+      } = {},
+    ) => {
+      const procRoot = join(mixedRoot, name);
+      const sharedRoot = join(procRoot, "fs-root-a");
+      const otherRoot = join(procRoot, "fs-root-b");
+      await mkdir(join(procRoot, "self", "ns"), { recursive: true });
+      await mkdir(join(procRoot, "4242", "ns"), { recursive: true });
+      await mkdir(sharedRoot, { recursive: true });
+      await mkdir(otherRoot, { recursive: true });
+      await symlink(
+        options.selfNs ?? "mnt:[4026531841]",
+        join(procRoot, "self", "ns", "mnt"),
+      );
+      await symlink(
+        options.managerNs ?? "mnt:[4026531841]",
+        join(procRoot, "4242", "ns", "mnt"),
+      );
+      await symlink(sharedRoot, join(procRoot, "self", "root"));
+      await symlink(
+        options.differentRoot ? otherRoot : sharedRoot,
+        join(procRoot, "4242", "root"),
+      );
+
+      return procRoot;
+    };
 
     // Even with a 1.5.0 updater, a gateway unit still pinned to Bun 1.4.4 fails
     // Staging as migration-required on both fresh and reused releases.
@@ -971,6 +1008,13 @@ describe("Stargate release update", () => {
       >,
     ): CommandRunner => ({
       async run(command, options) {
+        if (
+          command[0] === "busctl" &&
+          command[7] === "GetConnectionUnixProcessID"
+        ) {
+          return { code: 0, stdout: managerPidJson, stderr: "" };
+        }
+
         if (command[0] === "busctl" && command[7] === "LoadUnit") {
           return { code: 0, stdout: loadUnitJson, stderr: "" };
         }
@@ -1000,6 +1044,15 @@ describe("Stargate release update", () => {
     });
 
     const mixedRoot = await newRoot("bun-mixed-gateway");
+    const procRoot = await writeFakeProc("proc-same");
+
+    const procDiffNs = await writeFakeProc("proc-diff-ns", {
+      selfNs: "mnt:[4026539999]",
+    });
+
+    const procDiffRoot = await writeFakeProc("proc-diff-root", {
+      differentRoot: true,
+    });
 
     const fakeBins = join(mixedRoot, "fake-bins");
     await mkdir(fakeBins, { recursive: true });
@@ -1057,6 +1110,7 @@ describe("Stargate release update", () => {
         signal: AbortSignal.timeout(10_000),
         gatewayUnit: "stargate.service",
         bunVersion: "1.5.0",
+        procRoot,
       }),
     ).rejects.toMatchObject({ reason: "migration-required" });
     expect(bunCalls).toEqual([]);
@@ -1076,6 +1130,7 @@ describe("Stargate release update", () => {
       signal: AbortSignal.timeout(10_000),
       gatewayUnit: "stargate.service",
       bunVersion: "1.5.0",
+      procRoot,
     });
 
     expect(mixedStaged.reused).toBe(false);
@@ -1084,7 +1139,8 @@ describe("Stargate release update", () => {
       ["bun", "-e", ""],
     ]);
 
-    // A symlink to a verified native bun binary resolves before probing.
+    // A symlink to a verified native bun binary (even under ProtectHome=read-only)
+    // Resolves before probing.
     const symlinkNewProbes: string[] = [];
 
     const symlinkNewReused = await stageRelease({
@@ -1095,12 +1151,14 @@ describe("Stargate release update", () => {
         [bunSymlinkNew],
         { [bunNew]: "1.5.0" },
         symlinkNewProbes,
+        { ProtectHome: { type: "s", data: "read-only" } },
       ),
       runID: "bun-gateway-symlink-new",
       remaining: () => 300_000,
       signal: AbortSignal.timeout(10_000),
       gatewayUnit: "stargate.service",
       bunVersion: "1.5.0",
+      procRoot,
     });
 
     expect(symlinkNewReused.reused).toBe(true);
@@ -1128,6 +1186,7 @@ describe("Stargate release update", () => {
         signal: AbortSignal.timeout(10_000),
         gatewayUnit: "stargate.service",
         bunVersion: "1.5.0",
+        procRoot,
       }),
     ).rejects.toMatchObject({ reason: "migration-required" });
     expect(semicolonProbes).toEqual([bunSemicolonOld]);
@@ -1236,12 +1295,57 @@ describe("Stargate release update", () => {
         }),
       ],
       [
+        "bun-gateway-root-image",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          RootImage: { type: "s", data: "/srv/root.raw" },
+        }),
+      ],
+      [
+        "bun-gateway-root-mstack",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          RootMStack: { type: "s", data: "/srv/mstack" },
+        }),
+      ],
+      [
+        "bun-gateway-temp-fs",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          TemporaryFileSystem: { type: "a(ss)", data: [["/opt", ""]] },
+        }),
+      ],
+      [
         "bun-gateway-mount-images",
         gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
           MountImages: {
             type: "a(ssba(ss))",
             data: [["/img", "/opt", false, []]],
           },
+        }),
+      ],
+      [
+        "bun-gateway-extension-images",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExtensionImages: {
+            type: "a(sba(ss))",
+            data: [["/ext.raw", false, []]],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-extension-dirs",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExtensionDirectories: { type: "as", data: ["/srv/ext"] },
+        }),
+      ],
+      [
+        "bun-gateway-protect-home-tmpfs",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ProtectHome: { type: "s", data: "tmpfs" },
+        }),
+      ],
+      [
+        "bun-gateway-protect-home-yes",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ProtectHome: { type: "s", data: "yes" },
         }),
       ],
       [
@@ -1254,6 +1358,13 @@ describe("Stargate release update", () => {
         "bun-gateway-get-all-failed",
         {
           async run(command, options) {
+            if (
+              command[0] === "busctl" &&
+              command[7] === "GetConnectionUnixProcessID"
+            ) {
+              return { code: 0, stdout: managerPidJson, stderr: "" };
+            }
+
             if (command[0] === "busctl" && command[7] === "LoadUnit") {
               return { code: 0, stdout: loadUnitJson, stderr: "" };
             }
@@ -1270,6 +1381,13 @@ describe("Stargate release update", () => {
         "bun-gateway-bad-unit-path",
         {
           async run(command, options) {
+            if (
+              command[0] === "busctl" &&
+              command[7] === "GetConnectionUnixProcessID"
+            ) {
+              return { code: 0, stdout: managerPidJson, stderr: "" };
+            }
+
             if (command[0] === "busctl" && command[7] === "LoadUnit") {
               return {
                 code: 0,
@@ -1300,6 +1418,13 @@ describe("Stargate release update", () => {
         "bun-gateway-bad-json",
         {
           async run(command, options) {
+            if (
+              command[0] === "busctl" &&
+              command[7] === "GetConnectionUnixProcessID"
+            ) {
+              return { code: 0, stdout: managerPidJson, stderr: "" };
+            }
+
             if (command[0] === "busctl" && command[7] === "LoadUnit") {
               return { code: 0, stdout: loadUnitJson, stderr: "" };
             }
@@ -1329,6 +1454,34 @@ describe("Stargate release update", () => {
           signal: AbortSignal.timeout(10_000),
           gatewayUnit: "stargate.service",
           bunVersion: "1.5.0",
+          procRoot,
+        }),
+      ).rejects.toMatchObject({ reason: "migration-required" });
+    }
+
+    // Updater mount namespace or root mismatches against systemd --user also
+    // Fail closed without probing.
+    for (const [runID, badProcRoot] of [
+      ["bun-updater-diff-mount-ns", procDiffNs],
+      ["bun-updater-diff-root", procDiffRoot],
+      ["bun-updater-missing-proc", join(mixedRoot, "missing-proc")],
+    ] as const) {
+      await expect(
+        stageRelease({
+          config: mixedSettings,
+          release,
+          headers,
+          runner: gatewayRunner(
+            [bunNew],
+            { [bunNew]: "1.5.0" },
+            unprobedRejects,
+          ),
+          runID,
+          remaining: () => 300_000,
+          signal: AbortSignal.timeout(10_000),
+          gatewayUnit: "stargate.service",
+          bunVersion: "1.5.0",
+          procRoot: badProcRoot,
         }),
       ).rejects.toMatchObject({ reason: "migration-required" });
     }
@@ -1357,6 +1510,7 @@ describe("Stargate release update", () => {
           signal: AbortSignal.timeout(10_000),
           gatewayUnit: "stargate.service",
           bunVersion: "1.5.0",
+          procRoot,
         }),
       ).rejects.toMatchObject({ reason: "migration-required" });
     } finally {
@@ -1398,6 +1552,7 @@ describe("Stargate release update", () => {
       signal: AbortSignal.timeout(10_000),
       gatewayUnit: "stargate.service",
       bunVersion: "1.5.0",
+      procRoot,
     });
 
     expect(bunCalls).toEqual([
@@ -1423,6 +1578,7 @@ describe("Stargate release update", () => {
       remaining: () => 300_000,
       signal: AbortSignal.timeout(10_000),
       gatewayUnit: "stargate.service",
+      procRoot,
     });
 
     expect(sameBinaryReused.reused).toBe(true);

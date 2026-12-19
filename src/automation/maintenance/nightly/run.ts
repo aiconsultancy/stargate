@@ -1509,15 +1509,15 @@ export async function runMaintenance(
     const staged =
       stargate && m.stargate
         ? await stageStargateCandidate(
+            m.stargate,
+            stargate,
             {
-              config: m.stargate,
-              release: stargate.candidate,
-              headers: stargate.headers,
               runner: run,
               runID,
               remaining,
               signal,
               gatewayUnit: m.services.gateway,
+              procRoot: deps.procRoot,
             },
             rec,
           )
@@ -2220,16 +2220,40 @@ export async function acceptCurrent(
 }
 
 async function stageStargateCandidate(
-  input: Parameters<typeof stageRelease>[0],
+  config: NonNullable<MaintenanceConfig["stargate"]>,
+  planned: {
+    candidate: Parameters<typeof stageRelease>[0]["release"];
+    headers: Record<string, string>;
+  },
+  context: Pick<
+    Parameters<typeof stageRelease>[0],
+    "runner" | "runID" | "remaining" | "signal"
+  > & { gatewayUnit: string; procRoot?: string | undefined },
   rec: ReportRecorder,
 ): Promise<string | undefined> {
   try {
-    const version = (await stageRelease(input)).metadata.version;
+    const stageInput: Parameters<typeof stageRelease>[0] = {
+      config,
+      release: planned.candidate,
+      headers: planned.headers,
+      runner: context.runner,
+      runID: context.runID,
+      remaining: context.remaining,
+      signal: context.signal,
+      gatewayUnit: context.gatewayUnit,
+    };
+
+    if (context.procRoot !== undefined) {
+      stageInput.procRoot = context.procRoot;
+    }
+
+    const version = (await stageRelease(stageInput)).metadata.version;
+
     rec.step("stargate-stage", "ok");
 
     return version;
   } catch (error) {
-    input.signal.throwIfAborted();
+    context.signal.throwIfAborted();
     rec.step("stargate-stage", "failed", reasonOf(error));
     rec.update("stargate", { status: "failed", reason: reasonOf(error) });
 
