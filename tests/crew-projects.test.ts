@@ -7,6 +7,7 @@ import {
   realpath,
   rm,
   symlink,
+  writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -321,8 +322,48 @@ async function fixture(crewCount = 1, inspection?: InspectionConnector) {
   };
 }
 
+test("dispatch sees unused crew before the first assignment without provisioning them", async () => {
+  const f = await fixture(1);
+  const usageGuardFile = join(f.root, "quota.json");
+
+  const projects = await CrewProjects.open(
+    { ...f.options, usageGuardFile },
+    f.factory,
+  );
+
+  try {
+    const captain = f.captain();
+    const engine = projects.default;
+
+    const pause = {
+      claude: {
+        modelPrefixes: ["fixture/"],
+        remainingPercent: 0,
+        observedAt: Date.now(),
+        resetAt: null,
+        mode: "pause",
+        notice: null,
+        attempted: [],
+      },
+    };
+
+    await writeFile(usageGuardFile, JSON.stringify(pause));
+    expect(await engine.hasDispatchCapacity(captain.signal)).toBe(false);
+    await writeFile(usageGuardFile, "{}");
+    expect(await engine.hasDispatchCapacity(captain.signal)).toBe(true);
+    expect(f.creations).toHaveLength(0);
+    expect(engine.state.peer("worker")).toBeFalsy();
+
+    await projects.run({ op: "ensure", crew: "worker" }, captain);
+    expect(await engine.hasDispatchCapacity(captain.signal)).toBe(true);
+  } finally {
+    await projects.close();
+    await f.close();
+  }
+});
+
 test("personal crew accept explicit requests and bind a hand-off to a reviewed workspace", async () => {
-  const f = await fixture(2);
+  const f = await fixture(1);
 
   const team = Schema.decodeUnknownSync(teamSchema)({
     ...f.options.team,
@@ -338,6 +379,8 @@ test("personal crew accept explicit requests and bind a hand-off to a reviewed w
     const crew = "worker";
     const engine = projects.default;
 
+    expect(await engine.hasDispatchCapacity(captain.signal)).toBe(false);
+
     const peer = (await projects.run({ op: "ensure", crew }, captain))
       .peers?.[0];
 
@@ -349,8 +392,6 @@ test("personal crew accept explicit requests and bind a hand-off to a reviewed w
     }
 
     expect(await engine.hasDispatchCapacity(captain.signal)).toBe(false);
-    await projects.run({ op: "ensure", crew: "worker2" }, captain);
-    expect(await engine.hasDispatchCapacity(captain.signal)).toBe(true);
 
     const input = {
       op: "dispatch",

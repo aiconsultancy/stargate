@@ -18,7 +18,9 @@ under `src/coordination/fleet/dispatch/`.
 1. **Assigned to a captain.** With `assignmentRequests` configured, the rear
    admiral asks a captain to take their Backlog or Todo issue in the captain's
    ship channel. The captain's gateway first checks for an idle crew member
-   with no queued work and no usage cooldown. The request asks the captain
+   with no queued work and no usage cooldown. A worker available for automatic
+   scheduling counts before their first session exists. The probe checks the
+   configured model’s quota without creating a session. The request asks the captain
    to reply in its thread and move the issue to In Progress when work starts.
    An actionable issue is eligible for up to two reminders, each at least
    24 hours after the last request by default. This includes assigned trackers

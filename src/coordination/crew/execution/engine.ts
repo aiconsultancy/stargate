@@ -622,17 +622,36 @@ export class CrewEngine {
     }
 
     for (const member of this.options.team.crew) {
-      if (member.scheduling === "human") {
+      signal.throwIfAborted();
+
+      if (member.scheduling === "human" || !this.freeForDispatch(member.id)) {
         continue;
       }
 
       const peer = this.state.peer(member.id);
 
-      if (peer?.status !== "ready" || !this.freeForDispatch(member.id)) {
-        continue;
-      }
-
       try {
+        // The first assignment creates the worker session. Probing must not.
+        if (!peer) {
+          const blocked = await this.usageBlock(member.id);
+          signal.throwIfAborted();
+
+          if (
+            !blocked &&
+            this.freeForDispatch(member.id) &&
+            !this.state.peer(member.id) &&
+            !this.state.activeTask(member.id)
+          ) {
+            return true;
+          }
+
+          continue;
+        }
+
+        if (peer.status !== "ready") {
+          continue;
+        }
+
         const task = this.state.activeTask(member.id);
 
         const session = member.backend
