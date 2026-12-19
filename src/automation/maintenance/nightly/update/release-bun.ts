@@ -6,17 +6,9 @@ import {
   realpath,
   stat,
 } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { Result, Schema } from "effect";
 import { type CommandRunner, StepError } from "../exec";
-
-export type PathStat = {
-  dev: number;
-  ino: number;
-  mode: number;
-  isFile(): boolean;
-  isSymbolicLink(): boolean;
-};
 
 export type CandidateBunInput = {
   runner: CommandRunner;
@@ -27,8 +19,6 @@ export type CandidateBunInput = {
   releaseRoot?: string;
   /** Fake `/proc` root for tests; production uses Linux `/proc`. */
   procRoot?: string;
-  /** Test seam for inspecting path entries (e.g., bind-mount inode aliases); defaults to `lstat`. */
-  lstatEntry?: (path: string) => Promise<PathStat | null>;
 };
 
 const candidateEnginesSchema = Schema.Struct({
@@ -159,23 +149,159 @@ function parseManagerPid(stdout: string): number | undefined {
   return pid;
 }
 
-/** All `/` mount IDs in preorder; entry 0 is the process's exact `fs->root.mnt` ID. */
-function parseRootMountIds(mountinfo: string): string[] {
-  const rootMountIds: string[] = [];
+type MountEntry = {
+  mountId: string;
+  dev: string;
+  mntRoot: string;
+  mountPoint: string;
+  fsType: string;
+};
+
+const processRelativeRoots = [
+  "/proc",
+  "/dev/fd",
+  "/dev/stdin",
+  "/dev/stdout",
+  "/dev/stderr",
+] as const;
+
+function unescapeMountPath(raw: string): string {
+  return raw.replace(/\\([0-7]{3})/g, (_match, oct: string) =>
+    String.fromCharCode(Number.parseInt(oct, 8)),
+  );
+}
+
+function parseMountInfo(mountinfo: string): MountEntry[] | undefined {
+  const entries: MountEntry[] = [];
 
   for (const line of mountinfo.split("\n")) {
-    const fields = line.split(" ");
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      continue;
+    }
+
+    const fields = trimmed.split(" ");
+    const separator = fields.indexOf("-", 6);
+
+    if (separator < 6 || fields.length < separator + 3) {
+      return;
+    }
+
+    const mountId = fields[0] ?? "";
+    const parentId = fields[1] ?? "";
+    const dev = fields[2] ?? "";
+    const mntRoot = unescapeMountPath(fields[3] ?? "");
+    const mountPoint = unescapeMountPath(fields[4] ?? "");
+    const fsType = fields[separator + 1] ?? "";
 
     if (
-      fields.length >= 6 &&
-      fields[4] === "/" &&
-      /^\d+$/.test(fields[0] ?? "")
+      !/^\d+$/.test(mountId) ||
+      !/^\d+$/.test(parentId) ||
+      !/^\d+:\d+$/.test(dev) ||
+      mntRoot.length === 0 ||
+      !mountPoint.startsWith("/") ||
+      fsType.length === 0
     ) {
-      rootMountIds.push(fields[0] ?? "");
+      return;
+    }
+
+    entries.push({ mountId, dev, mntRoot, mountPoint, fsType });
+  }
+
+  return entries;
+}
+
+/** All `/` mount IDs in preorder from parsed `mountinfo`. */
+function rootMountIdsOf(mounts: readonly MountEntry[]): string[] {
+  const ids: string[] = [];
+
+  for (const entry of mounts) {
+    if (entry.mountPoint === "/") {
+      ids.push(entry.mountId);
     }
   }
 
-  return rootMountIds;
+  return ids;
+}
+
+function findCoveringMount(
+  mounts: readonly MountEntry[],
+  targetPath: string,
+): MountEntry | undefined {
+  let match: MountEntry | undefined;
+
+  for (const entry of mounts) {
+    if (
+      isInsideDirectory(targetPath, entry.mountPoint) &&
+      (!match || entry.mountPoint.length >= match.mountPoint.length)
+    ) {
+      match = entry;
+    }
+  }
+
+  return match;
+}
+
+/** Collect mount aliases whose backing filesystem overlaps `releaseRoot`, plus any `proc` or `fdescfs` mounts. */
+function collectMountForbiddenRoots(
+  mounts: readonly MountEntry[],
+  releaseRoot?: string,
+): string[] {
+  const forbidden = new Set<string>(processRelativeRoots);
+
+  for (const entry of mounts) {
+    if (entry.fsType === "proc" || entry.fsType === "fdescfs") {
+      forbidden.add(entry.mountPoint);
+    }
+  }
+
+  if (!releaseRoot) {
+    return [...forbidden];
+  }
+
+  const backingSubtrees: { dev: string; path: string }[] = [];
+  const cover = findCoveringMount(mounts, releaseRoot);
+
+  if (cover?.mntRoot.startsWith("/")) {
+    const rel = relative(cover.mountPoint, releaseRoot);
+
+    backingSubtrees.push({
+      dev: cover.dev,
+      path: rel ? join(cover.mntRoot, rel) : cover.mntRoot,
+    });
+  }
+
+  for (const entry of mounts) {
+    if (
+      entry.mntRoot.startsWith("/") &&
+      entry.mountPoint !== releaseRoot &&
+      isInsideDirectory(entry.mountPoint, releaseRoot)
+    ) {
+      backingSubtrees.push({ dev: entry.dev, path: entry.mntRoot });
+    }
+  }
+
+  for (const entry of mounts) {
+    if (!entry.mntRoot.startsWith("/")) {
+      continue;
+    }
+
+    for (const backing of backingSubtrees) {
+      if (entry.dev !== backing.dev) {
+        continue;
+      }
+
+      if (isInsideDirectory(entry.mntRoot, backing.path)) {
+        forbidden.add(entry.mountPoint);
+      } else if (isInsideDirectory(backing.path, entry.mntRoot)) {
+        const rel = relative(entry.mntRoot, backing.path);
+        forbidden.add(rel ? join(entry.mountPoint, rel) : entry.mountPoint);
+      }
+    }
+  }
+
+  return [...forbidden];
 }
 
 function isInsideDirectory(path: string, directory: string): boolean {
@@ -225,7 +351,6 @@ async function resolveOutsideReleaseRoot(
   executable: string,
   releaseRoots: readonly string[],
   forbiddenIds: readonly PathIdentity[],
-  inspectPath: (path: string) => Promise<PathStat | null>,
 ): Promise<string | undefined> {
   if (executable.endsWith("/")) {
     return;
@@ -256,7 +381,7 @@ async function resolveOutsideReleaseRoot(
       return;
     }
 
-    const info = await inspectPath(current);
+    const info = await lstat(current).catch(() => null);
 
     if (!info || hasForbiddenIdentity(info, forbiddenIds)) {
       return;
@@ -336,26 +461,31 @@ function parseGatewayService(stdout: string): string | undefined {
 
 async function resolveVerifiedBunBinary(
   executable: string,
+  mounts: readonly MountEntry[],
   releaseRoot?: string,
-  lstatEntry?: (path: string) => Promise<PathStat | null>,
 ): Promise<string | undefined> {
   if (!bunBinaryPattern.test(basename(executable))) {
     return;
   }
 
-  const inspectPath =
-    lstatEntry ?? ((path: string) => lstat(path).catch(() => null));
-
-  const forbiddenRoots: string[] = [];
+  const forbiddenRoots = new Set<string>(collectMountForbiddenRoots(mounts));
   let forbiddenIds: PathIdentity[] = [];
 
   if (releaseRoot) {
     const rawRoot = resolve(releaseRoot);
-    forbiddenRoots.push(rawRoot);
+    forbiddenRoots.add(rawRoot);
     const realRoot = await realpath(rawRoot).catch(() => null);
+    const canonicalRoot = realRoot ?? rawRoot;
+    forbiddenRoots.add(canonicalRoot);
 
-    if (realRoot && realRoot !== rawRoot) {
-      forbiddenRoots.push(realRoot);
+    for (const root of collectMountForbiddenRoots(mounts, canonicalRoot)) {
+      forbiddenRoots.add(root);
+    }
+
+    if (rawRoot !== canonicalRoot) {
+      for (const root of collectMountForbiddenRoots(mounts, rawRoot)) {
+        forbiddenRoots.add(root);
+      }
     }
 
     forbiddenIds = await collectForbiddenIdentities(rawRoot);
@@ -363,9 +493,8 @@ async function resolveVerifiedBunBinary(
 
   const resolved = await resolveOutsideReleaseRoot(
     executable,
-    forbiddenRoots,
+    [...forbiddenRoots],
     forbiddenIds,
-    inspectPath,
   );
 
   if (!resolved || !bunBinaryPattern.test(basename(resolved))) {
@@ -415,7 +544,9 @@ async function resolveVerifiedBunBinary(
   return resolved;
 }
 
-async function verifySameMountContext(input: CandidateBunInput): Promise<void> {
+async function verifySameMountContext(
+  input: CandidateBunInput,
+): Promise<MountEntry[]> {
   input.signal.throwIfAborted();
 
   const manager = await input.runner.run(
@@ -461,11 +592,18 @@ async function verifySameMountContext(input: CandidateBunInput): Promise<void> {
     ),
   ]);
 
-  const selfRootMountIds =
-    selfMountinfo !== null ? parseRootMountIds(selfMountinfo) : [];
+  const selfMounts =
+    selfMountinfo !== null ? parseMountInfo(selfMountinfo) : undefined;
 
-  const managerRootMountIds =
-    managerMountinfo !== null ? parseRootMountIds(managerMountinfo) : [];
+  const managerMounts =
+    managerMountinfo !== null ? parseMountInfo(managerMountinfo) : undefined;
+
+  if (!selfMounts || !managerMounts) {
+    throw new StepError("migration-required");
+  }
+
+  const selfRootMountIds = rootMountIdsOf(selfMounts);
+  const managerRootMountIds = rootMountIdsOf(managerMounts);
 
   const sameRootMounts =
     selfRootMountIds.length > 0 &&
@@ -485,6 +623,8 @@ async function verifySameMountContext(input: CandidateBunInput): Promise<void> {
   ) {
     throw new StepError("migration-required");
   }
+
+  return selfMounts;
 }
 
 async function checkGatewayUnitBun(
@@ -495,7 +635,7 @@ async function checkGatewayUnitBun(
     return;
   }
 
-  await verifySameMountContext(input);
+  const mounts = await verifySameMountContext(input);
   input.signal.throwIfAborted();
 
   const loaded = await input.runner.run(
@@ -548,8 +688,8 @@ async function checkGatewayUnitBun(
 
   const resolved = await resolveVerifiedBunBinary(
     executable,
+    mounts,
     input.releaseRoot,
-    input.lstatEntry,
   );
 
   if (!resolved) {

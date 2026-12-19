@@ -570,9 +570,11 @@ directives (no `BindPaths`, `BindReadOnlyPaths`, `RootDirectory`, `RootImage`,
 `RootMStack`, `TemporaryFileSystem`, `MountImages`, `ExtensionImages`,
 `ExtensionDirectories`, `ProtectHome=yes|tmpfs`, or `PrivateTmp=yes`), and
 `stargate.service`'s `ExecStart` must invoke a single absolute native `bun`
-binary outside the managed install root `<root>` (with no symlink step passing
-through `<root>`, and not a bare `bun` name, a `mise` shim, a wrapper script
-even if named `bun`, or a compiled native shim that dispatches by environment). OpenCode
+binary outside the managed install root `<root>` (with no symlink step,
+bind-mount alias of `<root>` or any release subdirectory, or process-relative
+`/proc` or `/dev/fd` link along the path, and not a bare `bun` name, a `mise`
+shim, a wrapper script even if named `bun`, or a compiled native shim that
+dispatches by environment). OpenCode
 loads a plugin once per process, so a release switch restarts the shared
 OpenCode server, unless the crew plugin is unchanged (see
 [gateway-only update](#gateway-only-update)). `.staging-*` and `.failed-*` directories are this tool's own
@@ -1390,10 +1392,11 @@ mount directives (`BindPaths`, `BindReadOnlyPaths`, `RootDirectory`,
 `RootImage`, `RootMStack`, `TemporaryFileSystem`, `MountImages`,
 `ExtensionImages`, `ExtensionDirectories`, `ProtectHome=yes|tmpfs`, or
 `PrivateTmp=yes`), or if `ExecStart` does not resolve to a single absolute
-native `bun` binary outside the managed install root `<root>` (rejecting paths
-or intermediate symlinks under `<root>`, bare `bun` commands, multiple
-`ExecStart` entries, `mise` shims, or shell/wrapper scripts even when named
-`bun`). Do not point `stargate.service` at
+native `bun` binary outside the managed install root `<root>` (rejecting paths,
+intermediate symlinks, or bind-mount aliases of `<root>` or any release
+subdirectory, process-relative `/proc` or `/dev/fd` links, bare `bun` commands,
+multiple `ExecStart` entries, `mise` shims, or shell/wrapper scripts even when
+named `bun`). Do not point `stargate.service` at
 a compiled native shim named `bun` (such as a proto-style shim), because a
 copied native shim may not be distinguishable from `bun` before probing. An operator-only `maintenance update`
 exits without stopping the gateway; a scheduled nightly run still skips the

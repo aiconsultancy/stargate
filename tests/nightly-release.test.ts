@@ -1149,9 +1149,43 @@ describe("Stargate release update", () => {
     await mkdir(dirname(bunTrailingSlashLink), { recursive: true });
     await symlink(`${bunNew}/`, bunTrailingSlashLink);
 
+    const bunProcSelfLink = join(fakeBinRoot, "proc-self", "bun");
+    await mkdir(dirname(bunProcSelfLink), { recursive: true });
+    await symlink("/proc/self/exe", bunProcSelfLink);
+
+    const customProcDir = join(fakeBinRoot, "custom-proc");
+    const customProcExe = join(customProcDir, "self", "exe");
+    await mkdir(dirname(customProcExe), { recursive: true });
+    await symlink(bunNew, customProcExe);
+    const bunViaCustomProc = join(fakeBinRoot, "via-proc", "bun");
+    await mkdir(dirname(bunViaCustomProc), { recursive: true });
+    await symlink(customProcExe, bunViaCustomProc);
+
     const bindAliasRoot = join(fakeBinRoot, "bind-alias-root");
     const bunInBindAlias = await writeFakeBinary("bind-alias-root/bin/bun");
-    const mixedRootInfo = await lstat(mixedRoot);
+    const bindAliasSubdir = join(fakeBinRoot, "bind-alias-subdir");
+    const bunInSubdirAlias = await writeFakeBinary("bind-alias-subdir/bun");
+    const realMixedRoot = await realpath(mixedRoot);
+
+    const escapeMount = (targetPath: string) =>
+      targetPath.replaceAll(" ", "\\040");
+
+    const bindMountLines =
+      "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+      `54 29 8:1 ${escapeMount(realMixedRoot)} ${escapeMount(bindAliasRoot)} rw,relatime - ext4 /dev/sda1 rw\n` +
+      `55 29 8:1 ${escapeMount(join(realMixedRoot, "releases", "old", "bin"))} ${escapeMount(bindAliasSubdir)} rw,relatime - ext4 /dev/sda1 rw\n` +
+      `56 29 0:5 / ${escapeMount(customProcDir)} rw,nosuid,nodev,noexec - proc proc rw\n` +
+      "57 29 0:4 net:[4026532200] /run/netns/docker rw - nsfs nsfs rw\n";
+
+    const procWithBindMounts = await writeFakeProc("proc-bind-mounts", {
+      selfMountinfo: bindMountLines,
+      managerMountinfo: bindMountLines,
+    });
+
+    const procMalformedMountinfo = await writeFakeProc("proc-malformed", {
+      selfMountinfo:
+        "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\nnot-a-valid-mountinfo-line\n",
+    });
 
     const mixedSettings = {
       ...config(mixedRoot, false),
@@ -1441,6 +1475,18 @@ describe("Stargate release update", () => {
         ),
       ],
       [
+        "bun-gateway-proc-self-exe",
+        gatewayRunner(
+          [bunProcSelfLink],
+          {
+            [bunProcSelfLink]: "1.5.0",
+            [process.execPath]: "1.5.0",
+            [await realpath(process.execPath)]: "1.5.0",
+          },
+          unprobedRejects,
+        ),
+      ],
+      [
         "bun-gateway-private-tmp",
         gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
           PrivateTmp: { type: "b", data: true },
@@ -1658,6 +1704,7 @@ describe("Stargate release update", () => {
       ["bun-updater-diff-root", procDiffRoot],
       ["bun-updater-diff-root-mount-id", procDiffMountId],
       ["bun-updater-stacked-root", procStackedRoot],
+      ["bun-updater-malformed-mountinfo", procMalformedMountinfo],
       ["bun-updater-missing-proc", join(mixedRoot, "missing-proc")],
     ] as const) {
       await expect(
@@ -1680,43 +1727,52 @@ describe("Stargate release update", () => {
       ).rejects.toMatchObject({ reason: "migration-required" });
     }
 
-    // A bind-mount alias of the managed install root shares its (dev, ino)
-    // Identity even at a different path string and must fail closed without probing.
-    await expect(
-      stageRelease({
-        config: mixedSettings,
-        release,
-        headers,
-        runner: gatewayRunner(
-          [bunInBindAlias],
-          { [bunInBindAlias]: "1.5.0" },
-          unprobedRejects,
-        ),
-        runID: "bun-gateway-bind-alias-root",
-        remaining: () => 300_000,
-        signal: AbortSignal.timeout(10_000),
-        gatewayUnit: "stargate.service",
-        bunVersion: "1.5.0",
-        procRoot,
-        lstatEntry: async (targetPath) => {
-          const entry = await lstat(targetPath).catch(() => null);
-
-          if (entry && targetPath === bindAliasRoot) {
-            return {
-              dev: mixedRootInfo.dev,
-              ino: mixedRootInfo.ino,
-              mode: entry.mode,
-              isFile: () => entry.isFile(),
-              isSymbolicLink: () => entry.isSymbolicLink(),
-            };
-          }
-
-          return entry;
-        },
-      }),
-    ).rejects.toMatchObject({ reason: "migration-required" });
+    // Bind-mount aliases of the managed install root or any release
+    // Subdirectory (from mountinfo) and symlinks traversing a procfs mount
+    // Must all fail closed without probing.
+    for (const [runID, aliasPath] of [
+      ["bun-gateway-bind-alias-root", bunInBindAlias],
+      ["bun-gateway-bind-alias-subdir", bunInSubdirAlias],
+      ["bun-gateway-custom-proc-symlink", bunViaCustomProc],
+    ] as const) {
+      await expect(
+        stageRelease({
+          config: mixedSettings,
+          release,
+          headers,
+          runner: gatewayRunner(
+            [aliasPath],
+            { [aliasPath]: "1.5.0", [bunNew]: "1.5.0" },
+            unprobedRejects,
+          ),
+          runID,
+          remaining: () => 300_000,
+          signal: AbortSignal.timeout(10_000),
+          gatewayUnit: "stargate.service",
+          bunVersion: "1.5.0",
+          procRoot: procWithBindMounts,
+        }),
+      ).rejects.toMatchObject({ reason: "migration-required" });
+    }
 
     expect(unprobedRejects).toEqual([]);
+
+    // Unrelated Bun paths still succeed when mountinfo includes nsfs entries,
+    // Proc mounts, and release bind mounts elsewhere.
+    const unrelatedWithBindMounts = await stageRelease({
+      config: mixedSettings,
+      release,
+      headers,
+      runner: gatewayRunner([bunNew], { [bunNew]: "1.5.0" }),
+      runID: "bun-gateway-unrelated-with-bind-mounts",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot: procWithBindMounts,
+    });
+
+    expect(unrelatedWithBindMounts.reused).toBe(true);
 
     // Explicitly configuring ["bun", "install", "--frozen-lockfile"] or
     // ["bun", "test"] preserves those commands verbatim rather than rewriting
