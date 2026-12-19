@@ -2739,6 +2739,7 @@ describe("operator update", () => {
               BindPaths: { type: "a(ssbt)", data: [] },
               BindReadOnlyPaths: { type: "a(ssbt)", data: [] },
               TemporaryFileSystem: { type: "a(ss)", data: [] },
+              InaccessiblePaths: { type: "as", data: [] },
               PrivateTmp: { type: "b", data: false },
               ProtectHome: { type: "s", data: "no" },
               ...overrides,
@@ -2869,6 +2870,15 @@ describe("operator update", () => {
               type: "a(ssbt)",
               data: [[bunSuffixedOld, bunNew, false, 0]],
             },
+          }),
+          { [bunNew]: "1.5.0" },
+        ),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(
+          servicePropsResult([bunNew], {
+            InaccessiblePaths: { type: "as", data: [dirname(bunNew)] },
           }),
           { [bunNew]: "1.5.0" },
         ),

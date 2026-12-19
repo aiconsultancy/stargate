@@ -939,6 +939,7 @@ describe("Stargate release update", () => {
         BindPaths: { type: "a(ssbt)", data: [] },
         BindReadOnlyPaths: { type: "a(ssbt)", data: [] },
         TemporaryFileSystem: { type: "a(ss)", data: [] },
+        InaccessiblePaths: { type: "as", data: [] },
         PrivateTmp: { type: "b", data: false },
         ProtectHome: { type: "s", data: "no" },
       };
@@ -1217,6 +1218,7 @@ describe("Stargate release update", () => {
     const hiddenMountLines =
       "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
       `40 29 8:2 / ${escapeMount(join(realStackedParent, "stargate"))} rw,relatime - ext4 /dev/sdb1 rw\n` +
+      `45 29 8:6 / ${escapeMount(`${realStackedParent}-x`)} rw,relatime - ext4 /dev/sdf1 rw\n` +
       `41 29 8:3 / ${escapeMount(realStackedParent)} rw,relatime - ext4 /dev/sdc1 rw\n` +
       `42 29 8:3 /stargate/managed/releases/old/bin ${escapeMount(hiddenAliasDir)} rw,relatime - ext4 /dev/sdc1 rw\n`;
 
@@ -1456,6 +1458,54 @@ describe("Stargate release update", () => {
         "bun-gateway-temp-fs",
         gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
           TemporaryFileSystem: { type: "a(ss)", data: [["/opt", ""]] },
+        }),
+      ],
+      [
+        "bun-gateway-inaccessible-paths",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          InaccessiblePaths: { type: "as", data: [dirname(bunNew)] },
+        }),
+      ],
+      [
+        "bun-gateway-missing-inaccessible-paths",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          InaccessiblePaths: undefined,
+        }),
+      ],
+      [
+        "bun-gateway-no-exec-paths",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          NoExecPaths: { type: "as", data: [dirname(bunNew)] },
+        }),
+      ],
+      [
+        "bun-gateway-exec-paths",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExecPaths: { type: "as", data: ["/usr/bin"] },
+        }),
+      ],
+      [
+        "bun-gateway-private-tmp-ex",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          PrivateTmpEx: { type: "s", data: "disconnected" },
+        }),
+      ],
+      [
+        "bun-gateway-private-var-tmp",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          PrivateVarTmp: { type: "b", data: true },
+        }),
+      ],
+      [
+        "bun-gateway-missing-private-tmp",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          PrivateTmp: undefined,
+        }),
+      ],
+      [
+        "bun-gateway-missing-protect-home",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ProtectHome: undefined,
         }),
       ],
       [
@@ -1884,13 +1934,17 @@ describe("Stargate release update", () => {
     const symlinkedRoot = join(directory, "bun-symlinked-releases-root");
     const externalReleases = join(directory, "bun-external-releases");
     const externalCurrent = join(directory, "bun-external-current");
+    const externalPrevious = join(directory, "bun-external-previous");
     await mkdir(symlinkedRoot, { recursive: true });
     await mkdir(join(externalReleases, "1.2.0", "bin"), { recursive: true });
     await mkdir(join(externalCurrent, "bin"), { recursive: true });
+    await mkdir(join(externalPrevious, "bin"), { recursive: true });
     await symlink(externalReleases, join(symlinkedRoot, "releases"));
     await symlink(externalCurrent, join(symlinkedRoot, "current"));
+    await symlink(externalPrevious, join(symlinkedRoot, "previous"));
     const realExternalReleases = await realpath(externalReleases);
     const realExternalCurrent = await realpath(externalCurrent);
+    const realExternalPrevious = await realpath(externalPrevious);
 
     const bunDirectInExternalReleases = join(
       realExternalReleases,
@@ -1917,10 +1971,17 @@ describe("Stargate release update", () => {
       "ext-current-bind/bun",
     );
 
+    const externalPreviousBindDir = join(fakeBinRoot, "ext-previous-bind");
+
+    const bunInExternalPreviousBind = await writeFakeBinary(
+      "ext-previous-bind/bun",
+    );
+
     const symlinkedReleasesMountLines =
       "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
       `60 29 8:1 ${escapeMount(join(realExternalReleases, "1.2.0", "bin"))} ${escapeMount(externalReleasesBindDir)} rw,relatime - ext4 /dev/sda1 rw\n` +
-      `61 29 8:1 ${escapeMount(join(realExternalCurrent, "bin"))} ${escapeMount(externalCurrentBindDir)} rw,relatime - ext4 /dev/sda1 rw\n`;
+      `61 29 8:1 ${escapeMount(join(realExternalCurrent, "bin"))} ${escapeMount(externalCurrentBindDir)} rw,relatime - ext4 /dev/sda1 rw\n` +
+      `62 29 8:1 ${escapeMount(join(realExternalPrevious, "bin"))} ${escapeMount(externalPreviousBindDir)} rw,relatime - ext4 /dev/sda1 rw\n`;
 
     const procSymlinkedReleases = await writeFakeProc(
       "proc-symlinked-releases",
@@ -1939,6 +2000,7 @@ describe("Stargate release update", () => {
       ["bun-gateway-symlinked-releases-direct", bunDirectInExternalReleases],
       ["bun-gateway-symlinked-releases-bind", bunInExternalReleasesBind],
       ["bun-gateway-symlinked-current-bind", bunInExternalCurrentBind],
+      ["bun-gateway-symlinked-previous-bind", bunInExternalPreviousBind],
     ] as const) {
       await expect(
         stageRelease({
@@ -2018,10 +2080,31 @@ describe("Stargate release update", () => {
       ["bun", "test"],
     ]);
 
-    // When the gateway unit executes process.execPath directly, reuse skips a
-    // Redundant `--version` probe and succeeds.
-    const sameBinaryProbes: string[] = [];
+    // Even when the gateway unit executes process.execPath directly, staging
+    // Still probes the binary on disk so an in-place downgrade fails closed.
     const realExecPath = await realpath(process.execPath);
+    const replacedExecProbes: string[] = [];
+
+    await expect(
+      stageRelease({
+        config: mixedSettings,
+        release,
+        headers,
+        runner: gatewayRunner(
+          [process.execPath],
+          { [process.execPath]: "1.4.4", [realExecPath]: "1.4.4" },
+          replacedExecProbes,
+        ),
+        runID: "bun-gateway-same-binary-replaced",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        gatewayUnit: "stargate.service",
+        procRoot,
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
+    expect(replacedExecProbes).toEqual([realExecPath]);
+
+    const sameBinaryProbes: string[] = [];
 
     const sameBinaryReused = await stageRelease({
       config: mixedSettings,
@@ -2040,6 +2123,6 @@ describe("Stargate release update", () => {
     });
 
     expect(sameBinaryReused.reused).toBe(true);
-    expect(sameBinaryProbes).toEqual([]);
+    expect(sameBinaryProbes).toEqual([realExecPath]);
   });
 });

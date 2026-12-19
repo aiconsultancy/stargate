@@ -72,6 +72,7 @@ const requiredMountDefaults = {
   BindPaths: "array",
   BindReadOnlyPaths: "array",
   TemporaryFileSystem: "array",
+  InaccessiblePaths: "array",
 } as const;
 
 const optionalMountDefaults = {
@@ -79,6 +80,9 @@ const optionalMountDefaults = {
   MountImages: "array",
   ExtensionImages: "array",
   ExtensionDirectories: "array",
+  NoExecPaths: "array",
+  ExecPaths: "array",
+  PrivateTmpEx: "no",
 } as const;
 
 function parseJson(text: string): unknown {
@@ -107,10 +111,15 @@ function parseUnitObjectPath(stdout: string): string | undefined {
   return unitPath;
 }
 
-function isEmptyMountProperty(value: unknown, kind: "" | "array"): boolean {
-  return kind === ""
-    ? value === ""
-    : Array.isArray(value) && value.length === 0;
+function isEmptyMountProperty(
+  value: unknown,
+  kind: "" | "no" | "array",
+): boolean {
+  if (kind === "array") {
+    return Array.isArray(value) && value.length === 0;
+  }
+
+  return value === kind;
 }
 
 function hasMountRemapping(
@@ -601,17 +610,19 @@ function parseGatewayService(stdout: string): string | undefined {
 
   const privateTmpProp = props["PrivateTmp"];
 
-  if (privateTmpProp !== undefined && privateTmpProp.data !== false) {
+  if (privateTmpProp?.data !== false) {
+    return;
+  }
+
+  const privateVarTmpProp = props["PrivateVarTmp"];
+
+  if (privateVarTmpProp !== undefined && privateVarTmpProp.data !== false) {
     return;
   }
 
   const protectHomeProp = props["ProtectHome"];
 
-  if (
-    protectHomeProp !== undefined &&
-    protectHomeProp.data !== "no" &&
-    protectHomeProp.data !== "read-only"
-  ) {
+  if (protectHomeProp?.data !== "no" && protectHomeProp?.data !== "read-only") {
     return;
   }
 
@@ -887,14 +898,6 @@ async function checkGatewayUnitBun(
 
   if (!resolved) {
     throw new StepError("migration-required");
-  }
-
-  const currentExecutable = await realpath(process.execPath).catch(
-    () => process.execPath,
-  );
-
-  if (resolved === currentExecutable && input.bunVersion === undefined) {
-    return;
   }
 
   input.signal.throwIfAborted();

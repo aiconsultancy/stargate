@@ -567,8 +567,10 @@ D-Bus session (`busctl --user status`) must be available, the maintenance
 process and `stargate.service` must share the per-user systemd manager's mount
 namespace, root mount, and root directory without filesystem-remapping mount
 directives (no `BindPaths`, `BindReadOnlyPaths`, `RootDirectory`, `RootImage`,
-`RootMStack`, `TemporaryFileSystem`, `MountImages`, `ExtensionImages`,
-`ExtensionDirectories`, `ProtectHome=yes|tmpfs`, or `PrivateTmp=yes`), and
+`RootMStack`, `TemporaryFileSystem`, `InaccessiblePaths`, `NoExecPaths`,
+`ExecPaths`, `MountImages`, `ExtensionImages`, `ExtensionDirectories`,
+`ProtectHome=yes|tmpfs`, `PrivateTmp=yes`, `PrivateTmpEx`, or
+`PrivateVarTmp=yes`), and
 `stargate.service`'s `ExecStart` must invoke a single absolute native `bun`
 binary outside the managed install root `<root>` (with no symlink step,
 bind-mount alias of `<root>` or any release subdirectory, or process-relative
@@ -1390,9 +1392,10 @@ ID, and root directory (`/proc/<pid>/ns/mnt`, `/proc/<pid>/mountinfo`, and
 `/proc/<pid>/root`, for example when a maintenance drop-in adds bind mounts or
 a private mount namespace), if the gateway unit configures filesystem-remapping
 mount directives (`BindPaths`, `BindReadOnlyPaths`, `RootDirectory`,
-`RootImage`, `RootMStack`, `TemporaryFileSystem`, `MountImages`,
-`ExtensionImages`, `ExtensionDirectories`, `ProtectHome=yes|tmpfs`, or
-`PrivateTmp=yes`), or if `ExecStart` does not resolve to a single absolute
+`RootImage`, `RootMStack`, `TemporaryFileSystem`, `InaccessiblePaths`,
+`NoExecPaths`, `ExecPaths`, `MountImages`, `ExtensionImages`,
+`ExtensionDirectories`, `ProtectHome=yes|tmpfs`, `PrivateTmp=yes`,
+`PrivateTmpEx`, or `PrivateVarTmp=yes`), or if `ExecStart` does not resolve to a single absolute
 native `bun` binary outside the managed install root `<root>` (rejecting paths,
 intermediate symlinks, or bind-mount aliases of `<root>` or any release
 subdirectory, process-relative `/proc` or `/dev/fd` links, bare `bun` commands,
