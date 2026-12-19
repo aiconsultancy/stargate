@@ -8,7 +8,7 @@ import { cleanupProtection } from "./cleanup/cleanup-protection";
 import type { MaintenanceConfig } from "./config";
 import { discoverCrews } from "./crews";
 import { runDroid } from "./droid/droid";
-import { processRunner } from "./exec";
+import { type CommandRunner, processRunner } from "./exec";
 import { nightlyInstructions } from "./instructions";
 import { recoveryBudgetMs } from "./journal";
 import { packageDirectory } from "./update/ready";
@@ -141,7 +141,11 @@ function unitCommand(m: MaintenanceConfig, configPath: string) {
 async function installUnits(
   name: string,
   units: { timer: string; service: string },
-  options: { bunVersion?: string; unitsDirectory?: string } = {},
+  options: {
+    bunVersion?: string;
+    unitsDirectory?: string;
+    runner?: CommandRunner;
+  } = {},
 ) {
   assertSupportedBun(options.bunVersion);
 
@@ -175,7 +179,7 @@ async function installUnits(
     }
   }
 
-  const reload = await processRunner.run(
+  const reload = await (options.runner ?? processRunner).run(
     ["systemctl", "--user", "daemon-reload"],
     {
       timeoutMs: 30_000,
@@ -214,6 +218,8 @@ type MaintenanceOptions = {
   bunVersion?: string;
   /** Override for tests; defaults to `~/.config/systemd/user`. */
   unitsDirectory?: string;
+  /** Override for tests; defaults to running `systemctl` directly. */
+  runner?: CommandRunner;
 };
 
 function validateMaintenanceOptions(

@@ -2693,6 +2693,13 @@ describe("operator update", () => {
       ),
       withGatewayProbe(
         ok(
+          "{ path=bun ; argv[]=bun /srv/stargate/current/src/main.ts start ; }\n",
+        ),
+        "bun",
+        "1.5.0",
+      ),
+      withGatewayProbe(
+        ok(
           "{ path=/usr/local/bin/start-stargate.sh ; argv[]=/usr/local/bin/start-stargate.sh ; }\n",
         ),
       ),
@@ -2713,6 +2720,7 @@ describe("operator update", () => {
           "systemctl --user show --property=ExecStart --value stargate.service",
         ),
       ).toHaveLength(1);
+      expect(commands("bun --version")).toEqual([]);
       expect(report.components).toMatchObject([
         { id: "stargate", status: "failed", reason: "migration-required" },
       ]);

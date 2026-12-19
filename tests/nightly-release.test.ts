@@ -994,6 +994,26 @@ describe("Stargate release update", () => {
         "bun-gateway-bun-prefixed-wrapper",
         gatewayRunner("/usr/local/bin/bun-wrapper.sh", "1.5.0"),
       ],
+      ["bun-gateway-bare-bun", gatewayRunner("bun", "1.5.0")],
+      ["bun-gateway-relative-bun", gatewayRunner("./bin/bun", "1.5.0")],
+      [
+        "bun-gateway-multi-execstart",
+        {
+          async run(command, options) {
+            if (command[0] === "systemctl") {
+              return {
+                code: 0,
+                stdout:
+                  "{ path=/opt/bun-1.4.4/bin/bun ; argv[]=/opt/bun-1.4.4/bin/bun --version ; }\n" +
+                  "{ path=/opt/bun-1.5.0/bin/bun ; argv[]=/opt/bun-1.5.0/bin/bun /srv/stargate/current/src/main.ts start ; }\n",
+                stderr: "",
+              };
+            }
+
+            return runner.run(command, options);
+          },
+        } satisfies CommandRunner,
+      ],
       [
         "bun-gateway-show-failed",
         {

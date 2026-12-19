@@ -533,19 +533,31 @@ const candidateEnginesSchema = Schema.Struct({
 
 const bunBinaryPattern = /^bun(?:-\d+(?:\.\d+)*(?:-[0-9a-z.-]+)?)?(?:\.exe)?$/i;
 
-/** Extract the last effective `path=...` executable from `systemctl show -p ExecStart --value`. */
+/** Extract the single absolute `path=...` executable from `systemctl show -p ExecStart --value`. */
 function gatewayUnitExecutable(execStart: string): string | undefined {
-  let executable: string | undefined;
+  const lines = execStart
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
 
-  for (const match of execStart.matchAll(/\{\s*path=([^;\n]+?)\s*;/g)) {
-    const candidate = match[1]?.trim();
-
-    if (candidate) {
-      executable = candidate;
-    }
+  if (lines.length !== 1) {
+    return;
   }
 
-  return executable;
+  const [entry] = lines;
+
+  if (!entry || [...entry.matchAll(/\{\s*path=/g)].length !== 1) {
+    return;
+  }
+
+  const match = /^\{\s*path=([^;\n]+?)\s*;/.exec(entry);
+  const candidate = match?.[1]?.trim();
+
+  if (!candidate?.startsWith("/")) {
+    return;
+  }
+
+  return candidate;
 }
 
 async function checkGatewayUnitBun(

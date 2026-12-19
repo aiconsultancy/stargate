@@ -307,6 +307,16 @@ test("running Bun, mise pin, packageManager, and startup guard satisfy engines.b
       }),
     );
 
+    const systemctlCalls: string[][] = [];
+
+    const fakeRunner = {
+      async run(command: readonly string[]) {
+        systemctlCalls.push([...command]);
+
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    };
+
     await expect(
       start(join(dir, "missing.json"), "1.4.4"),
     ).rejects.toBeInstanceOf(UnsupportedBunError);
@@ -314,6 +324,11 @@ test("running Bun, mise pin, packageManager, and startup guard satisfy engines.b
       manageService("install", join(dir, "missing.json"), "stargate", {
         bunVersion: "1.4.4",
         unitsDirectory,
+        runSystemctl: async (...args) => {
+          systemctlCalls.push(["systemctl", "--user", ...args]);
+
+          return { stdout: "" };
+        },
       }),
     ).rejects.toBeInstanceOf(UnsupportedBunError);
     await expect(
@@ -321,6 +336,7 @@ test("running Bun, mise pin, packageManager, and startup guard satisfy engines.b
         configPath,
         bunVersion: "1.4.4",
         unitsDirectory,
+        runner: fakeRunner,
       }),
     ).rejects.toBeInstanceOf(UnsupportedBunError);
     await expect(
@@ -328,9 +344,11 @@ test("running Bun, mise pin, packageManager, and startup guard satisfy engines.b
         configPath,
         bunVersion: "1.4.4",
         unitsDirectory,
+        runner: fakeRunner,
       }),
     ).rejects.toBeInstanceOf(UnsupportedBunError);
     expect(await readdir(unitsDirectory)).toEqual([]);
+    expect(systemctlCalls).toEqual([]);
 
     const unsupported = new UnsupportedBunError("1.4.4", ">=1.5.0");
     expect(startFailureMessage(unsupported)).toBe(unsupported.message);

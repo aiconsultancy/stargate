@@ -561,7 +561,10 @@ downgrades.
 ```
 
 Launchers, the gateway unit and every captain/crew `opencode.json` plugin
-`package` reference `current` (directly or through the wrapper). OpenCode
+`package` reference `current` (directly or through the wrapper). For managed
+Stargate updates to verify `engines.bun` before switching releases,
+`stargate.service`'s `ExecStart` must invoke a single absolute `bun` executable
+path directly (not a bare `bun` name or an opaque wrapper script). OpenCode
 loads a plugin once per process, so a release switch restarts the shared
 OpenCode server, unless the crew plugin is unchanged (see
 [gateway-only update](#gateway-only-update)). `.staging-*` and `.failed-*` directories are this tool's own
@@ -1323,7 +1326,9 @@ how to resume from the journal. For existing profiles, use
 
 4. **Point launchers and profiles at stable paths.** Follow the
    [install layout](#install-layout) for the gateway launcher and any
-   OpenCode plugin and skill paths. Keep an installation's custom plugin
+   OpenCode plugin and skill paths; ensure `stargate.service`'s `ExecStart`
+   invokes a single absolute `bun` executable path directly so managed release
+   staging can verify `engines.bun`. Keep an installation's custom plugin
    wrapper outside the release directory. If opting into proxy updates,
    follow the [CLIProxyAPI layout](#cliproxyapi). At the idle boundary, stop
    the gateway and back up its SQLite state before changing any paths.
@@ -1362,15 +1367,19 @@ Bun. Installing a newer Bun via `mise` does not rewrite existing unit files.
 Release staging checks the candidate's `package.json` `engines.bun` range
 directly against both the updater's Bun and the configured gateway unit's Bun
 executable (on both fresh staging and reuse of a previously verified release).
-Staging fails closed with `migration-required` — without stopping the gateway,
-switching `current`, or marking the release known-bad — if either binary is
-older than `engines.bun`, if `systemctl --user show` cannot inspect the gateway
-unit, or if the gateway unit's `ExecStart` does not launch a verifiable `bun`
-executable (for example, an opaque wrapper script). Gateway startup also
-enforces `engines.bun` before acquiring locks or writing readiness. For the
-first upgrade from an older 1.4.4 updater (which predates the `stageRelease`
-engines check), the pre-switch staging safeguard depends on the default full
-`bun test` command running `tests/dependencies.test.ts`.
+Staging fails closed with `migration-required` — without switching `current` or
+marking the release known-bad — if either binary is older than `engines.bun`,
+if `systemctl --user show` cannot inspect the gateway unit, or if the gateway
+unit's `ExecStart` does not declare a single absolute, verifiable `bun`
+executable path (for example, a bare `bun` command, multiple `ExecStart`
+entries, or an opaque wrapper script). An operator-only `maintenance update`
+exits without stopping the gateway; a scheduled nightly run still skips the
+Stargate release without switching `current` or marking it known-bad, though
+other enabled maintenance components may still proceed and restart the gateway.
+Gateway startup also enforces `engines.bun` before acquiring locks or writing
+readiness. For the first upgrade from an older 1.4.4 updater (which predates
+the `stageRelease` engines check), the pre-switch staging safeguard depends on
+the default full `bun test` command running `tests/dependencies.test.ts`.
 
 If an older updater bypasses staging checks while `stargate.service` still runs
 an older Bun, gateway startup exits with `UnsupportedBunError`, triggers
@@ -1413,7 +1422,7 @@ host at an idle boundary:
 
    ```sh
    mise install bun@1.5.0
-   NEW_BUN="$(mise which bun@1.5.0)"
+   NEW_BUN="$(mise exec bun@1.5.0 -- bun -e 'console.log(process.execPath)')"
    "$NEW_BUN" --version
    ```
 
@@ -1424,8 +1433,8 @@ host at an idle boundary:
    every `stargate*.service` file in `~/.config/systemd/user/` (and any drop-in
    overrides), back them up, and replace only the old Bun executable path while
    preserving the entrypoint, arguments, and environment (managed release
-   staging requires `stargate.service`'s `ExecStart` to invoke the `bun` binary
-   directly rather than an opaque wrapper):
+   staging requires `stargate.service`'s `ExecStart` to invoke a single absolute
+   `bun` binary directly rather than a bare `bun` command or an opaque wrapper):
    - `stargate.service`: update the Bun binary path in `ExecStart`. Works for
      both managed release installs (`<root>/current/src/main.ts`) and
      checkout-based installs (`docs/operations.md`).
