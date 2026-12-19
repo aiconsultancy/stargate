@@ -1878,6 +1878,105 @@ describe("Stargate release update", () => {
 
     expect(stagedUnderHiddenMount.reused).toBe(false);
 
+    // When `<root>/releases` (or `current`) is a symlink to another directory,
+    // Direct paths and bind-mount aliases of its subdirectories must fail
+    // Closed without probing, while unrelated Bun paths still stage cleanly.
+    const symlinkedRoot = join(directory, "bun-symlinked-releases-root");
+    const externalReleases = join(directory, "bun-external-releases");
+    const externalCurrent = join(directory, "bun-external-current");
+    await mkdir(symlinkedRoot, { recursive: true });
+    await mkdir(join(externalReleases, "1.2.0", "bin"), { recursive: true });
+    await mkdir(join(externalCurrent, "bin"), { recursive: true });
+    await symlink(externalReleases, join(symlinkedRoot, "releases"));
+    await symlink(externalCurrent, join(symlinkedRoot, "current"));
+    const realExternalReleases = await realpath(externalReleases);
+    const realExternalCurrent = await realpath(externalCurrent);
+
+    const bunDirectInExternalReleases = join(
+      realExternalReleases,
+      "1.2.0",
+      "bin",
+      "bun",
+    );
+
+    await writeFile(
+      bunDirectInExternalReleases,
+      new Uint8Array([0x7f, 0x45, 0x4c, 0x46]),
+    );
+    await chmod(bunDirectInExternalReleases, 0o755);
+
+    const externalReleasesBindDir = join(fakeBinRoot, "ext-releases-bind");
+
+    const bunInExternalReleasesBind = await writeFakeBinary(
+      "ext-releases-bind/bun",
+    );
+
+    const externalCurrentBindDir = join(fakeBinRoot, "ext-current-bind");
+
+    const bunInExternalCurrentBind = await writeFakeBinary(
+      "ext-current-bind/bun",
+    );
+
+    const symlinkedReleasesMountLines =
+      "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+      `60 29 8:1 ${escapeMount(join(realExternalReleases, "1.2.0", "bin"))} ${escapeMount(externalReleasesBindDir)} rw,relatime - ext4 /dev/sda1 rw\n` +
+      `61 29 8:1 ${escapeMount(join(realExternalCurrent, "bin"))} ${escapeMount(externalCurrentBindDir)} rw,relatime - ext4 /dev/sda1 rw\n`;
+
+    const procSymlinkedReleases = await writeFakeProc(
+      "proc-symlinked-releases",
+      {
+        selfMountinfo: symlinkedReleasesMountLines,
+        managerMountinfo: symlinkedReleasesMountLines,
+      },
+    );
+
+    const symlinkedSettings = {
+      ...config(symlinkedRoot, false),
+      testCommand: ["bun", "-e", ""],
+    };
+
+    for (const [runID, aliasPath] of [
+      ["bun-gateway-symlinked-releases-direct", bunDirectInExternalReleases],
+      ["bun-gateway-symlinked-releases-bind", bunInExternalReleasesBind],
+      ["bun-gateway-symlinked-current-bind", bunInExternalCurrentBind],
+    ] as const) {
+      await expect(
+        stageRelease({
+          config: symlinkedSettings,
+          release,
+          headers,
+          runner: gatewayRunner(
+            [aliasPath],
+            { [aliasPath]: "1.5.0" },
+            unprobedRejects,
+          ),
+          runID,
+          remaining: () => 300_000,
+          signal: AbortSignal.timeout(10_000),
+          gatewayUnit: "stargate.service",
+          bunVersion: "1.5.0",
+          procRoot: procSymlinkedReleases,
+        }),
+      ).rejects.toMatchObject({ reason: "migration-required" });
+    }
+
+    expect(unprobedRejects).toEqual([]);
+
+    const stagedWithSymlinkedReleases = await stageRelease({
+      config: symlinkedSettings,
+      release,
+      headers,
+      runner: gatewayRunner([bunNew], { [bunNew]: "1.5.0" }),
+      runID: "bun-gateway-unrelated-symlinked-releases",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot: procSymlinkedReleases,
+    });
+
+    expect(stagedWithSymlinkedReleases.reused).toBe(false);
+
     // Explicitly configuring ["bun", "install", "--frozen-lockfile"] or
     // ["bun", "test"] preserves those commands verbatim rather than rewriting
     // Them to process.execPath.

@@ -313,10 +313,10 @@ function collectVisibleMounts(
 
   const visible: MountEntry[] = [];
   const visited = new Set<string>();
-  const queue: MountEntry[] = [tree.baseRoot];
+  const stack: MountEntry[] = [tree.baseRoot];
 
-  while (queue.length > 0) {
-    const next = queue.shift();
+  while (stack.length > 0) {
+    const next = stack.pop();
 
     if (!next) {
       break;
@@ -369,16 +369,25 @@ function collectVisibleMounts(
         seenPoints.add(child.mountPoint);
       }
 
-      for (const child of submounts) {
-        const hidden = submounts.some(
-          (other) =>
-            other !== child &&
-            isInsideDirectory(child.mountPoint, other.mountPoint),
-        );
+      submounts.sort((left, right) => {
+        const leftKey = `${left.mountPoint.replace(/\/+$/, "")}/`;
+        const rightKey = `${right.mountPoint.replace(/\/+$/, "")}/`;
 
-        if (!hidden) {
-          queue.push(child);
+        return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+      });
+
+      let lastKept: MountEntry | undefined;
+
+      for (const child of submounts) {
+        if (
+          lastKept &&
+          isInsideDirectory(child.mountPoint, lastKept.mountPoint)
+        ) {
+          continue;
         }
+
+        lastKept = child;
+        stack.push(child);
       }
 
       break;
@@ -497,6 +506,8 @@ async function collectForbiddenIdentities(
     stat(join(releaseRoot, "releases")).catch(() => null),
     lstat(join(releaseRoot, "current")).catch(() => null),
     stat(join(releaseRoot, "current")).catch(() => null),
+    lstat(join(releaseRoot, "previous")).catch(() => null),
+    stat(join(releaseRoot, "previous")).catch(() => null),
   ]);
 
   const ids: PathIdentity[] = [];
@@ -636,17 +647,32 @@ async function resolveVerifiedBunBinary(
 
   if (releaseRoot) {
     const rawRoot = resolve(releaseRoot);
-    forbiddenRoots.add(rawRoot);
-    const realRoot = await realpath(rawRoot).catch(() => null);
-    const canonicalRoot = realRoot ?? rawRoot;
-    forbiddenRoots.add(canonicalRoot);
 
-    for (const root of collectMountForbiddenRoots(mounts, canonicalRoot)) {
-      forbiddenRoots.add(root);
+    const [realRoot, realReleases, realCurrent, realPrevious] =
+      await Promise.all([
+        realpath(rawRoot).catch(() => null),
+        realpath(join(rawRoot, "releases")).catch(() => null),
+        realpath(join(rawRoot, "current")).catch(() => null),
+        realpath(join(rawRoot, "previous")).catch(() => null),
+      ]);
+
+    const managedRoots = new Set<string>([rawRoot]);
+
+    for (const resolvedRoot of [
+      realRoot,
+      realReleases,
+      realCurrent,
+      realPrevious,
+    ]) {
+      if (resolvedRoot) {
+        managedRoots.add(resolvedRoot);
+      }
     }
 
-    if (rawRoot !== canonicalRoot) {
-      for (const root of collectMountForbiddenRoots(mounts, rawRoot)) {
+    for (const managedRoot of managedRoots) {
+      forbiddenRoots.add(managedRoot);
+
+      for (const root of collectMountForbiddenRoots(mounts, managedRoot)) {
         forbiddenRoots.add(root);
       }
     }
