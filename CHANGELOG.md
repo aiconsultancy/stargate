@@ -24,6 +24,7 @@
 
 ### Changes
 
+- Update the pinned Bun runtime and `@types/bun` to 1.5.0.
 - Officers now maintain signed channel briefings in existing work turns. Unconfirmed status stays visible and interrupted submissions retry without extra reporting turns.
 
 - The GitHub officer tool can close unmerged pull requests opened by its App.
