@@ -10,6 +10,14 @@ import { basename, dirname, join, resolve } from "node:path";
 import { Result, Schema } from "effect";
 import { type CommandRunner, StepError } from "../exec";
 
+export type PathStat = {
+  dev: number;
+  ino: number;
+  mode: number;
+  isFile(): boolean;
+  isSymbolicLink(): boolean;
+};
+
 export type CandidateBunInput = {
   runner: CommandRunner;
   signal: AbortSignal;
@@ -19,6 +27,8 @@ export type CandidateBunInput = {
   releaseRoot?: string;
   /** Fake `/proc` root for tests; production uses Linux `/proc`. */
   procRoot?: string;
+  /** Test seam for inspecting path entries (e.g., bind-mount inode aliases); defaults to `lstat`. */
+  lstatEntry?: (path: string) => Promise<PathStat | null>;
 };
 
 const candidateEnginesSchema = Schema.Struct({
@@ -179,9 +189,43 @@ function isInsideDirectory(path: string, directory: string): boolean {
   );
 }
 
+type PathIdentity = { dev: number; ino: number };
+
+function hasForbiddenIdentity(
+  info: PathIdentity,
+  forbiddenIds: readonly PathIdentity[],
+): boolean {
+  return forbiddenIds.some(
+    (entry) => entry.dev === info.dev && entry.ino === info.ino,
+  );
+}
+
+async function collectForbiddenIdentities(
+  releaseRoot: string,
+): Promise<PathIdentity[]> {
+  const candidates = await Promise.all([
+    stat(releaseRoot).catch(() => null),
+    stat(join(releaseRoot, "releases")).catch(() => null),
+    lstat(join(releaseRoot, "current")).catch(() => null),
+    stat(join(releaseRoot, "current")).catch(() => null),
+  ]);
+
+  const ids: PathIdentity[] = [];
+
+  for (const entry of candidates) {
+    if (entry && !hasForbiddenIdentity(entry, ids)) {
+      ids.push({ dev: entry.dev, ino: entry.ino });
+    }
+  }
+
+  return ids;
+}
+
 async function resolveOutsideReleaseRoot(
   executable: string,
   releaseRoots: readonly string[],
+  forbiddenIds: readonly PathIdentity[],
+  inspectPath: (path: string) => Promise<PathStat | null>,
 ): Promise<string | undefined> {
   if (executable.endsWith("/")) {
     return;
@@ -212,9 +256,9 @@ async function resolveOutsideReleaseRoot(
       return;
     }
 
-    const info = await lstat(current).catch(() => null);
+    const info = await inspectPath(current);
 
-    if (!info) {
+    if (!info || hasForbiddenIdentity(info, forbiddenIds)) {
       return;
     }
 
@@ -227,7 +271,7 @@ async function resolveOutsideReleaseRoot(
 
       const target = await readlink(current).catch(() => null);
 
-      if (!target) {
+      if (!target || (target.endsWith("/") && pending.length === 0)) {
         return;
       }
 
@@ -293,12 +337,17 @@ function parseGatewayService(stdout: string): string | undefined {
 async function resolveVerifiedBunBinary(
   executable: string,
   releaseRoot?: string,
+  lstatEntry?: (path: string) => Promise<PathStat | null>,
 ): Promise<string | undefined> {
   if (!bunBinaryPattern.test(basename(executable))) {
     return;
   }
 
+  const inspectPath =
+    lstatEntry ?? ((path: string) => lstat(path).catch(() => null));
+
   const forbiddenRoots: string[] = [];
+  let forbiddenIds: PathIdentity[] = [];
 
   if (releaseRoot) {
     const rawRoot = resolve(releaseRoot);
@@ -308,17 +357,35 @@ async function resolveVerifiedBunBinary(
     if (realRoot && realRoot !== rawRoot) {
       forbiddenRoots.push(realRoot);
     }
+
+    forbiddenIds = await collectForbiddenIdentities(rawRoot);
   }
 
-  const resolved = await resolveOutsideReleaseRoot(executable, forbiddenRoots);
+  const resolved = await resolveOutsideReleaseRoot(
+    executable,
+    forbiddenRoots,
+    forbiddenIds,
+    inspectPath,
+  );
 
   if (!resolved || !bunBinaryPattern.test(basename(resolved))) {
     return;
   }
 
-  const info = await lstat(resolved).catch(() => null);
+  const [canonical, directInfo, info] = await Promise.all([
+    realpath(executable).catch(() => null),
+    stat(executable).catch(() => null),
+    lstat(resolved).catch(() => null),
+  ]);
 
-  if (!info?.isFile() || (info.mode & 0o111) === 0) {
+  if (
+    canonical !== resolved ||
+    !directInfo ||
+    !info?.isFile() ||
+    directInfo.dev !== info.dev ||
+    directInfo.ino !== info.ino ||
+    (info.mode & 0o111) === 0
+  ) {
     return;
   }
 
@@ -482,6 +549,7 @@ async function checkGatewayUnitBun(
   const resolved = await resolveVerifiedBunBinary(
     executable,
     input.releaseRoot,
+    input.lstatEntry,
   );
 
   if (!resolved) {

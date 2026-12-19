@@ -32,7 +32,7 @@ import {
 } from "../exec";
 import { replaceLink } from "../files";
 import { writePluginDigest } from "./plugin-digest";
-import { requireCandidateBun } from "./release-bun";
+import { type PathStat, requireCandidateBun } from "./release-bun";
 import {
   type ReleaseMetadata,
   metadataFile,
@@ -548,6 +548,8 @@ export type StageInput = {
   bunVersion?: string;
   /** Fake `/proc` root for tests; production uses Linux `/proc`. */
   procRoot?: string;
+  /** Test seam for inspecting path entries (e.g., bind-mount inode aliases). */
+  lstatEntry?: (path: string) => Promise<PathStat | null>;
 };
 
 const minutes = (n: number) => n * 60_000;

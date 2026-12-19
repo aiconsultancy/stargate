@@ -1335,8 +1335,10 @@ how to resume from the journal. For existing profiles, use
 4. **Point launchers and profiles at stable paths.** Follow the
    [install layout](#install-layout) for the gateway launcher and any
    OpenCode plugin and skill paths; ensure `stargate.service`'s `ExecStart`
-   invokes a single absolute `bun` executable path directly so managed release
-   staging can verify `engines.bun`. Keep an installation's custom plugin
+   invokes a single absolute native `bun` executable path directly outside
+   `<root>` (with no symlink step or bind-mount alias passing through `<root>`)
+   so managed release staging can verify `engines.bun`. Keep an installation's
+   custom plugin
    wrapper outside the release directory. If opting into proxy updates,
    follow the [CLIProxyAPI layout](#cliproxyapi). At the idle boundary, stop
    the gateway and back up its SQLite state before changing any paths.
@@ -1455,7 +1457,9 @@ host at an idle boundary:
    overrides), back them up, and replace only the old Bun executable path while
    preserving the entrypoint, arguments, and environment (managed release
    staging requires `stargate.service`'s `ExecStart` to invoke a single absolute
-   `bun` binary directly rather than a bare `bun` command or an opaque wrapper):
+   native `bun` binary directly outside `<root>`, with no symlink step or
+   bind-mount alias passing through `<root>`, rather than a bare `bun` command
+   or an opaque wrapper):
    - `stargate.service`: update the Bun binary path in `ExecStart`. Works for
      both managed release installs (`<root>/current/src/main.ts`) and
      checkout-based installs (`docs/operations.md`).

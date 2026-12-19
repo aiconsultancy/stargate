@@ -1145,6 +1145,14 @@ describe("Stargate release update", () => {
     await mkdir(dirname(bunViaCurrent), { recursive: true });
     await symlink(bunCurrentBridge, bunViaCurrent);
 
+    const bunTrailingSlashLink = join(fakeBinRoot, "trailing-slash", "bun");
+    await mkdir(dirname(bunTrailingSlashLink), { recursive: true });
+    await symlink(`${bunNew}/`, bunTrailingSlashLink);
+
+    const bindAliasRoot = join(fakeBinRoot, "bind-alias-root");
+    const bunInBindAlias = await writeFakeBinary("bind-alias-root/bin/bun");
+    const mixedRootInfo = await lstat(mixedRoot);
+
     const mixedSettings = {
       ...config(mixedRoot, false),
       testCommand: ["bun", "-e", ""],
@@ -1422,6 +1430,17 @@ describe("Stargate release update", () => {
         ),
       ],
       [
+        "bun-gateway-trailing-slash-symlink",
+        gatewayRunner(
+          [bunTrailingSlashLink],
+          {
+            [bunTrailingSlashLink]: "1.5.0",
+            [bunNew]: "1.5.0",
+          },
+          unprobedRejects,
+        ),
+      ],
+      [
         "bun-gateway-private-tmp",
         gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
           PrivateTmp: { type: "b", data: true },
@@ -1660,6 +1679,42 @@ describe("Stargate release update", () => {
         }),
       ).rejects.toMatchObject({ reason: "migration-required" });
     }
+
+    // A bind-mount alias of the managed install root shares its (dev, ino)
+    // Identity even at a different path string and must fail closed without probing.
+    await expect(
+      stageRelease({
+        config: mixedSettings,
+        release,
+        headers,
+        runner: gatewayRunner(
+          [bunInBindAlias],
+          { [bunInBindAlias]: "1.5.0" },
+          unprobedRejects,
+        ),
+        runID: "bun-gateway-bind-alias-root",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        gatewayUnit: "stargate.service",
+        bunVersion: "1.5.0",
+        procRoot,
+        lstatEntry: async (targetPath) => {
+          const entry = await lstat(targetPath).catch(() => null);
+
+          if (entry && targetPath === bindAliasRoot) {
+            return {
+              dev: mixedRootInfo.dev,
+              ino: mixedRootInfo.ino,
+              mode: entry.mode,
+              isFile: () => entry.isFile(),
+              isSymbolicLink: () => entry.isSymbolicLink(),
+            };
+          }
+
+          return entry;
+        },
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
 
     expect(unprobedRejects).toEqual([]);
 
