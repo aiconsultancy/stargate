@@ -83,7 +83,12 @@ export async function manageService(
   action: string,
   configPath: string,
   name = "stargate",
+  bunVersion = Bun.version,
 ) {
+  if (action === "install") {
+    assertSupportedBun(bunVersion);
+  }
+
   if (process.platform !== "linux") {
     throw new Error("User services require Linux with systemd.");
   }
@@ -92,7 +97,6 @@ export async function manageService(
   const path = join(homedir(), ".config/systemd/user", unit);
 
   if (action === "install") {
-    assertSupportedBun();
     await mkdir(dirname(path), { recursive: true });
     const contents = buildUnit(resolve(configPath));
     let file: FileHandle;

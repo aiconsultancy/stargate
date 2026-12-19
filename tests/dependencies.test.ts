@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect, Schema } from "effect";
+import { RuntimeStopped, start, startFailureMessage } from "../src/app/runtime";
+import { manageService } from "../src/app/service";
+import { maintenanceCli } from "../src/automation/maintenance/nightly/cli";
 import {
   UnsupportedBunError,
   assertSupportedBun,
@@ -257,4 +263,73 @@ test("running Bun, mise pin, packageManager, and startup guard satisfy engines.b
   expect(() => assertSupportedBun("1.4.4", ">=1.5.0")).toThrow(
     "Stargate requires Bun >=1.5.0 (running 1.4.4)",
   );
+
+  // Verify every call site invokes the Bun version guard before side effects.
+  const dir = await mkdtemp(join(tmpdir(), "stargate-bun-guard-"));
+
+  try {
+    const configPath = join(dir, "stargate.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        dataDirectory: join(dir, "data"),
+        maintenance: {
+          enabled: false,
+          report: { bot: "helper", channel: "C123" },
+          droid: {
+            enabled: true,
+            backend: {
+              provider: {
+                baseURL: "http://127.0.0.1:8317/v1",
+                apiKeyEnv: "STARGATE_DROID_TEST_KEY",
+              },
+            },
+          },
+        },
+        bots: [
+          {
+            id: "helper",
+            slack: {
+              appId: "A123",
+              appTokenEnv: "SLACK_APP_TOKEN",
+              botTokenEnv: "SLACK_BOT_TOKEN",
+            },
+            access: { users: ["U123"], channels: ["C123"] },
+            backend: {
+              type: "pi-durable",
+              model: "openai/gpt-5",
+              directory: dir,
+            },
+          },
+        ],
+      }),
+    );
+
+    await expect(
+      start(join(dir, "missing.json"), "1.4.4"),
+    ).rejects.toBeInstanceOf(UnsupportedBunError);
+    await expect(
+      manageService("install", join(dir, "missing.json"), "stargate", "1.4.4"),
+    ).rejects.toBeInstanceOf(UnsupportedBunError);
+    await expect(
+      maintenanceCli("install-timer", { configPath, bunVersion: "1.4.4" }),
+    ).rejects.toBeInstanceOf(UnsupportedBunError);
+    await expect(
+      maintenanceCli("install-droid-timer", {
+        configPath,
+        bunVersion: "1.4.4",
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedBunError);
+
+    const unsupported = new UnsupportedBunError("1.4.4", ">=1.5.0");
+    expect(startFailureMessage(unsupported)).toBe(unsupported.message);
+    expect(
+      startFailureMessage(new RuntimeStopped({ worker: "runtime" })),
+    ).toContain("runtime failure");
+    expect(startFailureMessage(new Error("raw-secret-token"))).not.toContain(
+      "raw-secret-token",
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

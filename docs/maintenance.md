@@ -1359,67 +1359,104 @@ binary path at installation time, and `stageRelease` runs `bun install` and
 `bun test` using the updater's running Bun. Installing a newer Bun via `mise`
 does not rewrite existing unit files.
 
-Both the test suite run during release staging and gateway startup enforce
-`package.json`'s `engines.bun` range. A host still running an older Bun will
-fail release staging before switching `current`, and a gateway unit still
-pointing at an older Bun will exit on startup instead of running below the
-minimum version.
+Release staging checks the candidate's `package.json` `engines.bun` range
+directly (on both fresh staging and reuse of a previously verified release),
+and gateway startup enforces `engines.bun` before acquiring locks or writing
+readiness. For the first upgrade from an older 1.4.4 updater (which predates
+the `stageRelease` engines check), the pre-switch staging safeguard depends on
+the default full `bun test` command running `tests/dependencies.test.ts`.
+
+If only the maintenance unit is repointed (or a custom `testCommand` skips
+`tests/dependencies.test.ts` on an older updater), staging can pass while
+`stargate.service` on the old Bun exits on startup with `UnsupportedBunError`,
+triggers rollback, and marks that release known-bad (`failedReleases`). After
+repointing `stargate.service`, recover with:
+
+```sh
+"$NEW_BUN" "$root/current/src/main.ts" maintenance update --version X.Y.Z --now --retry-failed --config "$config"
+```
 
 Before upgrading to a Stargate release that raises `engines.bun`, repoint the
 host at an idle boundary:
 
-1. **Install the required Bun release** and confirm its absolute path and
-   version (from a checkout with the updated `mise.toml`, or with
-   `mise install bun@1.5.0`):
+1. **Pause maintenance timers and wait for any active run.** Record which
+   timers are currently enabled, disable them first, and confirm no maintenance
+   or recovery service is running before touching any unit file:
 
    ```sh
-   mise install bun
-   NEW_BUN="$(mise which bun)"
+   systemctl --user is-enabled stargate-maintenance.timer stargate-maintenance-droid.timer || true
+   systemctl --user disable --now stargate-maintenance.timer
+   systemctl --user disable --now stargate-maintenance-droid.timer 2>/dev/null || true
+   systemctl --user is-active stargate-maintenance.service stargate-maintenance-droid.service || true
+   ```
+
+   Wait until `is-active` reports inactive for every maintenance unit (and any
+   `stargate-maintenance-update.service`) before continuing.
+
+2. **Install the required Bun release explicitly** and verify its absolute path
+   and version before changing any unit (do not rely on unqualified `mise which
+   bun` inside a checkout still pinned to an older version):
+
+   ```sh
+   mise install bun@1.5.0
+   NEW_BUN="$(mise which bun@1.5.0)"
    "$NEW_BUN" --version
    ```
 
-2. **Inspect installed units** in `~/.config/systemd/user/` to find every unit
-   file referencing the old Bun path (`stargate*.service`). Back them up before
-   editing or reinstalling.
+   Confirm `"$NEW_BUN" --version` prints `1.5.0` (or another version satisfying
+   `engines.bun`) before proceeding.
 
-3. **Repoint the gateway unit at an idle boundary.** Stop the gateway, remove
-   the old managed unit (or update its `ExecStart` path), reinstall it with the
-   new Bun, and start it again:
+3. **Back up and edit only the Bun binary path in existing units.** Inspect
+   every `stargate*.service` file in `~/.config/systemd/user/` (and any drop-in
+   overrides), back them up, and replace only the old Bun executable path while
+   preserving the entrypoint, arguments, environment, and any custom wrapper:
+   - `stargate.service`: update the Bun binary path in `ExecStart`. Works for
+     both managed release installs (`<root>/current/src/main.ts`) and
+     checkout-based installs (`docs/operations.md`).
+   - `stargate-maintenance.service`: update the Bun binary path in `ExecStart`,
+     `ExecStopPost`, and the leading directory of `Environment=PATH=...`.
+   - `stargate-maintenance-droid.service` (if installed): update the Bun binary
+     path in `ExecStart` and the leading directory of `Environment=PATH=...`.
+
+   Do **not** run `service uninstall` / `service install` through
+   `<root>/current/src/main.ts` on a managed release install: Bun resolves
+   `import.meta.url` across the `current` symlink to
+   `<root>/releases/<version>/src/main.ts`, pinning `ExecStart` to one release
+   directory and breaking subsequent release switches.
+
+4. **Reload systemd and restart the gateway at an idle boundary:**
 
    ```sh
-   systemctl --user stop stargate.service
-   "$NEW_BUN" "$root/current/src/main.ts" service uninstall --config "$config"
-   "$NEW_BUN" "$root/current/src/main.ts" service install --config "$config"
-   systemctl --user enable --now stargate.service
+   systemctl --user daemon-reload
+   systemctl --user restart stargate.service
    systemctl --user status stargate.service
    ```
 
-   Pass `--name` if the instance uses a non-default unit name.
-
-4. **Repoint the maintenance timer unit (and droid timer if installed).** Stop
-   the timer, remove the existing `<name>.service` and `<name>.timer` files
-   (`install-timer` refuses to overwrite), reinstall with `$NEW_BUN`, and
-   re-enable:
-
-   ```sh
-   systemctl --user disable --now stargate-maintenance.timer
-   rm ~/.config/systemd/user/stargate-maintenance.service ~/.config/systemd/user/stargate-maintenance.timer
-   "$NEW_BUN" "$root/current/src/main.ts" maintenance install-timer --config "$config"
-   systemctl --user enable --now stargate-maintenance.timer
-   ```
-
-   Repeat with `install-droid-timer` if a maintenance droid timer is installed.
-
-5. **Verify the host before the next release switch:**
+5. **Verify every unit and restore only the previously enabled timers:**
 
    ```sh
    systemctl --user cat stargate.service stargate-maintenance.service | grep -E 'ExecStart|ExecStopPost|PATH='
    "$NEW_BUN" "$root/current/src/main.ts" maintenance plan --config "$config"
    ```
 
-   Confirm every `ExecStart`, `ExecStopPost`, and `PATH` entry references
-   `$NEW_BUN`, the gateway readiness record is fresh, and `maintenance plan`
-   completes cleanly.
+   For checkout-based installs without `maintenance`, run
+   `"$NEW_BUN" src/main.ts config check --config "$config"` instead of
+   `maintenance plan`. Confirm:
+   - every `ExecStart`, `ExecStopPost`, and `PATH` entry uses `$NEW_BUN`;
+   - on managed release installs, every `ExecStart` and `ExecStopPost`
+     entrypoint still points at `<root>/current/src/main.ts` (never
+     `<root>/releases/<version>/src/main.ts`);
+   - the gateway readiness record is fresh and `maintenance plan` succeeds.
+
+   Only after verifying the gateway, re-enable the timers that were enabled in
+   step 1:
+
+   ```sh
+   systemctl --user enable --now stargate-maintenance.timer
+   ```
+
+   Re-enable `stargate-maintenance-droid.timer` too if it was enabled before
+   step 1.
 
 ## Limits
 

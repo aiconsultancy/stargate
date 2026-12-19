@@ -1960,8 +1960,18 @@ export function serve(
   );
 }
 
-export async function start(configPath: string) {
-  assertSupportedBun();
+export function startFailureMessage(error: unknown) {
+  if (error instanceof UnsupportedBunError) {
+    return error.message;
+  }
+
+  return error instanceof RuntimeStopped
+    ? "Stargate stopped after a runtime failure. Check the service log; the service manager may restart it."
+    : "Stargate could not start. Run stargate config check, then check backend credentials and service connectivity. Another process may own the data directory.";
+}
+
+export async function start(configPath: string, bunVersion = Bun.version) {
+  assertSupportedBun(bunVersion);
   process.umask(0o077);
   const baseEnvironment = { ...process.env };
   const initial = await readReloadCandidate(configPath, baseEnvironment);

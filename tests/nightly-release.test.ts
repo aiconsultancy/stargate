@@ -812,4 +812,100 @@ describe("Stargate release update", () => {
       await server.stop(true);
     }
   });
+
+  test("staging rejects a candidate requiring a newer Bun on both fresh and reused releases", async () => {
+    const bunTar = tarball([
+      {
+        path: "stargate-v0.2.0/",
+        type: "5",
+        mode: 0o755,
+      },
+      {
+        path: "stargate-v0.2.0/package.json",
+        data: JSON.stringify({
+          name: "stargate",
+          engines: { bun: ">=1.5.0" },
+        }),
+      },
+      {
+        path: "stargate-v0.2.0/src/",
+        type: "5",
+        mode: 0o755,
+      },
+      {
+        path: "stargate-v0.2.0/src/main.ts",
+        data: "console.log(1);\n",
+      },
+    ]);
+
+    state.archive = bunTar;
+    state.checksum = `${createHash("sha256").update(bunTar).digest("hex")}  stargate-v0.2.0.tar.gz\n`;
+
+    const freshRoot = await newRoot("bun-fresh");
+
+    const freshSettings = {
+      ...config(freshRoot, false),
+      // Smoke command that never runs tests/dependencies.test.ts.
+      testCommand: ["bun", "-e", ""],
+    };
+
+    const headers = githubHeaders("secret-token");
+
+    const release = await newerRelease(
+      freshSettings,
+      headers,
+      "0.1.0",
+      Date.parse("2026-11-12T00:00:00Z"),
+    );
+
+    if (!release) {
+      throw new Error("no release");
+    }
+
+    await expect(
+      stageRelease({
+        config: freshSettings,
+        release,
+        headers,
+        runner,
+        runID: "bun-fresh-old",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        bunVersion: "1.4.4",
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
+    expect(bunCalls).toEqual([]);
+    expect(
+      await lstat(join(freshRoot, "releases", "0.2.0")).catch(() => null),
+    ).toBeNull();
+
+    // Stage cleanly under Bun 1.5.0, then verify reuse still refuses Bun 1.4.4.
+    const staged = await stageRelease({
+      config: freshSettings,
+      release,
+      headers,
+      runner,
+      runID: "bun-fresh-new",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      bunVersion: "1.5.0",
+    });
+
+    expect(staged.reused).toBe(false);
+    bunCalls.length = 0;
+
+    await expect(
+      stageRelease({
+        config: freshSettings,
+        release,
+        headers,
+        runner,
+        runID: "bun-reused-old",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        bunVersion: "1.4.4",
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
+    expect(bunCalls).toEqual([]);
+  });
 });

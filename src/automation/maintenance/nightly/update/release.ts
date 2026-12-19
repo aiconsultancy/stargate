@@ -523,6 +523,36 @@ export async function sameTree(left: string, right: string) {
   );
 }
 
+const candidateEnginesSchema = Schema.Struct({
+  engines: Schema.optional(
+    Schema.Struct({
+      bun: Schema.optional(Schema.String),
+    }),
+  ),
+});
+
+async function requireCandidateBun(directory: string, version = Bun.version) {
+  const manifest: unknown = await Bun.file(join(directory, "package.json"))
+    .json()
+    .catch(() => null);
+
+  if (manifest === null) {
+    throw new StepError("archive-invalid");
+  }
+
+  const decoded = Schema.decodeUnknownResult(candidateEnginesSchema)(manifest);
+
+  if (Result.isFailure(decoded)) {
+    throw new StepError("archive-invalid");
+  }
+
+  const required = decoded.success.engines?.bun;
+
+  if (required !== undefined && !Bun.semver.satisfies(version, required)) {
+    throw new StepError("migration-required");
+  }
+}
+
 export type StageInput = {
   config: StargateReleaseConfig;
   release: ReleaseCandidate;
@@ -532,6 +562,8 @@ export type StageInput = {
   /** Milliseconds left before the step must stop. */
   remaining: () => number;
   signal: AbortSignal;
+  /** Override for tests; defaults to the running Bun interpreter version. */
+  bunVersion?: string;
 };
 
 const minutes = (n: number) => n * 60_000;
@@ -586,6 +618,8 @@ export async function stageRelease(input: StageInput) {
     existing?.version === release.version &&
     existing.verification === "verified"
   ) {
+    await requireCandidateBun(target, input.bunVersion);
+
     return { directory: target, metadata: existing, reused: true };
   }
 
@@ -671,6 +705,8 @@ export async function stageRelease(input: StageInput) {
       );
       treeResult = "equal";
     }
+
+    await requireCandidateBun(source, input.bunVersion);
 
     if (await lstat(target).catch(() => null)) {
       await rename(
