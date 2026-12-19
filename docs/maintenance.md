@@ -569,7 +569,8 @@ namespace, root mount, and root directory without filesystem-remapping mount
 directives (no `BindPaths`, `BindReadOnlyPaths`, `RootDirectory`, `RootImage`,
 `RootMStack`, `TemporaryFileSystem`, `InaccessiblePaths`, `NoExecPaths`,
 `ExecPaths`, `MountImages`, `ExtensionImages`, `ExtensionDirectories`,
-`ProtectHome=yes|tmpfs`, `PrivateTmp=yes`, or `PrivateTmpEx`), and
+`ProtectHome=yes|tmpfs`, `PrivateTmp=yes`, or `PrivateTmpEx`) or lifecycle
+hooks (`ExecCondition`, `ExecStartPre`, `ExecStop`, or `ExecStopPost`), and
 `stargate.service`'s `ExecStart` must invoke a single absolute native `bun`
 binary outside the managed install root `<root>` (with no symlink step,
 bind-mount alias of `<root>` or any release subdirectory, or traversal through
@@ -1396,7 +1397,8 @@ mount directives (`BindPaths`, `BindReadOnlyPaths`, `RootDirectory`,
 `RootImage`, `RootMStack`, `TemporaryFileSystem`, `InaccessiblePaths`,
 `NoExecPaths`, `ExecPaths`, `MountImages`, `ExtensionImages`,
 `ExtensionDirectories`, `ProtectHome=yes|tmpfs`, `PrivateTmp=yes`, or
-`PrivateTmpEx`), or if `ExecStart` does not resolve to a single absolute
+`PrivateTmpEx`) or lifecycle hooks (`ExecCondition`, `ExecStartPre`, `ExecStop`,
+or `ExecStopPost`), or if `ExecStart` does not resolve to a single absolute
 native `bun` binary outside the managed install root `<root>` (rejecting paths,
 intermediate symlinks, or bind-mount aliases of `<root>` or any release
 subdirectory, paths traversing `/proc`, `/dev`, `/sys`, or kernel module
@@ -1444,10 +1446,12 @@ host at an idle boundary:
    systemctl --user disable --now stargate-maintenance-droid.timer 2>/dev/null || true
    systemctl --user is-active stargate-maintenance.service stargate-maintenance-droid.service || true
    systemctl --user list-units --type=service --state=activating,active,deactivating 'stargate-update-*.service'
+   systemctl --user list-jobs
    ```
 
-   Wait until every maintenance service is inactive and no `stargate-update-*.service`
-   unit is listed before continuing.
+   Wait until every maintenance service is inactive, no
+   `stargate-update-*.service` unit is listed, and `list-jobs` shows no queued
+   maintenance, droid, or `stargate-update-*` jobs before continuing.
 
 2. **Install the required Bun release explicitly** and verify its absolute path
    and version before changing any unit (do not rely on unqualified `mise which

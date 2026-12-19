@@ -940,6 +940,9 @@ describe("Stargate release update", () => {
         BindReadOnlyPaths: { type: "a(ssbt)", data: [] },
         TemporaryFileSystem: { type: "a(ss)", data: [] },
         InaccessiblePaths: { type: "as", data: [] },
+        ExecStartPre: { type: "a(sasbttttuii)", data: [] },
+        ExecStop: { type: "a(sasbttttuii)", data: [] },
+        ExecStopPost: { type: "a(sasbttttuii)", data: [] },
         PrivateTmp: { type: "b", data: false },
         ProtectHome: { type: "s", data: "no" },
       };
@@ -1528,6 +1531,100 @@ describe("Stargate release update", () => {
         }),
       ],
       [
+        "bun-gateway-exec-start-pre",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExecStartPre: {
+            type: "a(sasbttttuii)",
+            data: [
+              [
+                "/bin/sh",
+                ["/bin/sh", "-c", "cp /old/bun /new/bun"],
+                false,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+              ],
+            ],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-exec-stop",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExecStop: {
+            type: "a(sasbttttuii)",
+            data: [
+              [
+                "/bin/sh",
+                ["/bin/sh", "-c", "true"],
+                false,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+              ],
+            ],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-exec-stop-post",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExecStopPost: {
+            type: "a(sasbttttuii)",
+            data: [
+              [
+                "/bin/sh",
+                ["/bin/sh", "-c", "true"],
+                false,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+              ],
+            ],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-exec-condition",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExecCondition: {
+            type: "a(sasbttttuii)",
+            data: [
+              [
+                "/bin/sh",
+                ["/bin/sh", "-c", "true"],
+                false,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+              ],
+            ],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-missing-exec-start-pre",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExecStartPre: undefined,
+        }),
+      ],
+      [
         "bun-gateway-mount-images",
         gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
           MountImages: {
@@ -1992,6 +2089,82 @@ describe("Stargate release update", () => {
     });
 
     expect(mirrorStaged.reused).toBe(false);
+
+    // Conversely, if a release subdirectory is bind-mounted elsewhere and then
+    // Overmounted inside the release root by a different disk, the old bind
+    // Mount is no longer reachable from the visible release tree and succeeds;
+    // Meanwhile, a live ancestor bind mount of the release root's parent still
+    // Rejects aliases projected into it without probing.
+    const toolsBindDir = join(fakeBinRoot, "overmounted-tools-bind");
+
+    const bunInDetachedTools = await writeFakeBinary(
+      "overmounted-tools-bind/bun",
+    );
+
+    const parentAliasDir = join(fakeBinRoot, "ancestor-parent-alias");
+
+    const bunInParentAlias = await writeFakeBinary(
+      "ancestor-parent-alias/stargate/releases/old/bin/bun",
+    );
+
+    const realMirrorReleaseRoot = await realpath(mirrorReleaseRoot);
+
+    const inverseAndAncestorLines =
+      "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+      `72 29 8:1 ${escapeMount(join(realMirrorReleaseRoot, "tools"))} ${escapeMount(toolsBindDir)} rw,relatime - ext4 /dev/sda1 rw\n` +
+      `73 29 8:8 / ${escapeMount(join(realMirrorReleaseRoot, "tools"))} rw,relatime - ext4 /dev/sdh1 rw\n` +
+      `74 29 8:1 ${escapeMount(realMirrorBase)} ${escapeMount(parentAliasDir)} rw,relatime - ext4 /dev/sda1 rw\n`;
+
+    const procInverseAndAncestor = await writeFakeProc(
+      "proc-inverse-and-ancestor",
+      {
+        selfMountinfo: inverseAndAncestorLines,
+        managerMountinfo: inverseAndAncestorLines,
+      },
+    );
+
+    const detachedToolsReused = await stageRelease({
+      config: {
+        ...config(mirrorReleaseRoot, false),
+        testCommand: ["bun", "-e", ""],
+      },
+      release,
+      headers,
+      runner: gatewayRunner([bunInDetachedTools], {
+        [bunInDetachedTools]: "1.5.0",
+      }),
+      runID: "bun-gateway-detached-overmounted-subdir-bind",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot: procInverseAndAncestor,
+    });
+
+    expect(detachedToolsReused.reused).toBe(true);
+
+    await expect(
+      stageRelease({
+        config: {
+          ...config(mirrorReleaseRoot, false),
+          testCommand: ["bun", "-e", ""],
+        },
+        release,
+        headers,
+        runner: gatewayRunner(
+          [bunInParentAlias],
+          { [bunInParentAlias]: "1.5.0" },
+          unprobedRejects,
+        ),
+        runID: "bun-gateway-projected-ancestor-alias",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        gatewayUnit: "stargate.service",
+        bunVersion: "1.5.0",
+        procRoot: procInverseAndAncestor,
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
+    expect(unprobedRejects).toEqual([]);
 
     // When `<root>/releases` (or `current`) is a symlink to another directory,
     // Direct paths and bind-mount aliases of its subdirectories must fail

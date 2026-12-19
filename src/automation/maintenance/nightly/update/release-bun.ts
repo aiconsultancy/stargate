@@ -66,16 +66,19 @@ const busctlServicePropertiesSchema = Schema.Struct({
   ]),
 });
 
-const requiredMountDefaults = {
+const requiredUnitDefaults = {
   RootDirectory: "",
   RootImage: "",
   BindPaths: "array",
   BindReadOnlyPaths: "array",
   TemporaryFileSystem: "array",
   InaccessiblePaths: "array",
+  ExecStartPre: "array",
+  ExecStop: "array",
+  ExecStopPost: "array",
 } as const;
 
-const optionalMountDefaults = {
+const optionalUnitDefaults = {
   RootMStack: "",
   MountImages: "array",
   ExtensionImages: "array",
@@ -83,6 +86,7 @@ const optionalMountDefaults = {
   NoExecPaths: "array",
   ExecPaths: "array",
   PrivateTmpEx: "no",
+  ExecCondition: "array",
 } as const;
 
 function parseJson(text: string): unknown {
@@ -122,16 +126,16 @@ function isEmptyMountProperty(
   return value === kind;
 }
 
-function hasMountRemapping(
+function hasDisallowedServiceDirectives(
   props: Readonly<Record<string, { readonly data: unknown }>>,
 ): boolean {
-  for (const [key, kind] of Object.entries(requiredMountDefaults)) {
+  for (const [key, kind] of Object.entries(requiredUnitDefaults)) {
     if (!isEmptyMountProperty(props[key]?.data, kind)) {
       return true;
     }
   }
 
-  for (const [key, kind] of Object.entries(optionalMountDefaults)) {
+  for (const [key, kind] of Object.entries(optionalUnitDefaults)) {
     if (key in props && !isEmptyMountProperty(props[key]?.data, kind)) {
       return true;
     }
@@ -441,13 +445,21 @@ function collectMountForbiddenRoots(
     return [...forbidden];
   }
 
-  const backingSubtrees: { dev: string; path: string }[] = [];
+  const backingSubtrees: {
+    mount: MountEntry;
+    visiblePath: string;
+    dev: string;
+    path: string;
+  }[] = [];
+
   const cover = findCoveringMount(mounts, releaseRoot);
 
   if (cover?.mntRoot.startsWith("/")) {
     const rel = relative(cover.mountPoint, releaseRoot);
 
     backingSubtrees.push({
+      mount: cover,
+      visiblePath: releaseRoot,
       dev: cover.dev,
       path: rel ? join(cover.mntRoot, rel) : cover.mntRoot,
     });
@@ -459,7 +471,12 @@ function collectMountForbiddenRoots(
       entry.mountPoint !== releaseRoot &&
       isInsideDirectory(entry.mountPoint, releaseRoot)
     ) {
-      backingSubtrees.push({ dev: entry.dev, path: entry.mntRoot });
+      backingSubtrees.push({
+        mount: entry,
+        visiblePath: entry.mountPoint,
+        dev: entry.dev,
+        path: entry.mntRoot,
+      });
     }
   }
 
@@ -474,7 +491,15 @@ function collectMountForbiddenRoots(
       }
 
       if (isInsideDirectory(entry.mntRoot, backing.path)) {
-        forbidden.add(entry.mountPoint);
+        const rel = relative(backing.path, entry.mntRoot);
+
+        const managedPath = rel
+          ? join(backing.visiblePath, rel)
+          : backing.visiblePath;
+
+        if (findCoveringMount(mounts, managedPath) === backing.mount) {
+          forbidden.add(entry.mountPoint);
+        }
       } else if (isInsideDirectory(backing.path, entry.mntRoot)) {
         const rel = relative(entry.mntRoot, backing.path);
         const projected = rel ? join(entry.mountPoint, rel) : entry.mountPoint;
@@ -608,7 +633,7 @@ function parseGatewayService(stdout: string): string | undefined {
 
   const [props] = decoded.success.data;
 
-  if (hasMountRemapping(props)) {
+  if (hasDisallowedServiceDirectives(props)) {
     return;
   }
 

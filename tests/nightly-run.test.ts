@@ -2740,6 +2740,9 @@ describe("operator update", () => {
               BindReadOnlyPaths: { type: "a(ssbt)", data: [] },
               TemporaryFileSystem: { type: "a(ss)", data: [] },
               InaccessiblePaths: { type: "as", data: [] },
+              ExecStartPre: { type: "a(sasbttttuii)", data: [] },
+              ExecStop: { type: "a(sasbttttuii)", data: [] },
+              ExecStopPost: { type: "a(sasbttttuii)", data: [] },
               PrivateTmp: { type: "b", data: false },
               ProtectHome: { type: "s", data: "no" },
               ...overrides,
@@ -2879,6 +2882,31 @@ describe("operator update", () => {
         withGatewayProbe(
           servicePropsResult([bunNew], {
             InaccessiblePaths: { type: "as", data: [dirname(bunNew)] },
+          }),
+          { [bunNew]: "1.5.0" },
+        ),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(
+          servicePropsResult([bunNew], {
+            ExecStartPre: {
+              type: "a(sasbttttuii)",
+              data: [
+                [
+                  "/bin/sh",
+                  ["/bin/sh", "-c", "true"],
+                  false,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                ],
+              ],
+            },
           }),
           { [bunNew]: "1.5.0" },
         ),
