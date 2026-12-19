@@ -230,8 +230,8 @@ function config(root: string, withCheckout = true): StargateReleaseConfig {
     requireTreeCheck: withCheckout,
     coolOffHours: 0,
     keep: 3,
-    installCommand: ["bun", "install", "--frozen-lockfile"],
-    testCommand: ["bun", "test"],
+    installCommand: release.installCommand,
+    testCommand: release.testCommand,
   };
 }
 
@@ -911,22 +911,48 @@ describe("Stargate release update", () => {
       }),
     ).rejects.toMatchObject({ reason: "migration-required" });
 
-    const execStartJson = (paths: readonly string[]) =>
-      `${JSON.stringify({
-        type: "a(sasbttttuii)",
-        data: paths.map((executable) => [
-          executable,
-          [executable, "/srv/stargate/current/src/main.ts", "start"],
-          false,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-        ]),
-      })}\n`;
+    const servicePropsJson = (
+      paths: readonly string[],
+      overrides: Record<
+        string,
+        { type: string; data: unknown } | undefined
+      > = {},
+    ) => {
+      const props: Record<string, { type: string; data: unknown }> = {
+        ExecStart: {
+          type: "a(sasbttttuii)",
+          data: paths.map((executable) => [
+            executable,
+            [executable, "/srv/stargate/current/src/main.ts", "start"],
+            false,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+          ]),
+        },
+        RootDirectory: { type: "s", data: "" },
+        RootImage: { type: "s", data: "" },
+        BindPaths: { type: "a(ssbt)", data: [] },
+        BindReadOnlyPaths: { type: "a(ssbt)", data: [] },
+        TemporaryFileSystem: { type: "a(ss)", data: [] },
+        PrivateTmp: { type: "b", data: false },
+        ProtectHome: { type: "s", data: "no" },
+      };
+
+      for (const [key, value] of Object.entries(overrides)) {
+        if (value === undefined) {
+          delete props[key];
+        } else {
+          props[key] = value;
+        }
+      }
+
+      return `${JSON.stringify({ type: "a{sv}", data: [props] })}\n`;
+    };
 
     const loadUnitJson = `${JSON.stringify({
       type: "o",
@@ -939,16 +965,20 @@ describe("Stargate release update", () => {
       gatewayBunPaths: readonly string[],
       versions: Readonly<Record<string, string>>,
       probed?: string[],
+      propOverrides?: Record<
+        string,
+        { type: string; data: unknown } | undefined
+      >,
     ): CommandRunner => ({
       async run(command, options) {
-        if (command[0] === "busctl" && command[3] === "call") {
+        if (command[0] === "busctl" && command[7] === "LoadUnit") {
           return { code: 0, stdout: loadUnitJson, stderr: "" };
         }
 
-        if (command[0] === "busctl" && command[3] === "get-property") {
+        if (command[0] === "busctl" && command[7] === "GetAll") {
           return {
             code: 0,
-            stdout: execStartJson(gatewayBunPaths),
+            stdout: servicePropsJson(gatewayBunPaths, propOverrides),
             stderr: "",
           };
         }
@@ -1185,15 +1215,51 @@ describe("Stargate release update", () => {
         } satisfies CommandRunner,
       ],
       [
-        "bun-gateway-get-property-failed",
+        "bun-gateway-bind-paths",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          BindPaths: { type: "a(ssbt)", data: [[bunOld, bunNew, false, 0]] },
+        }),
+      ],
+      [
+        "bun-gateway-bind-ro-paths",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          BindReadOnlyPaths: {
+            type: "a(ssbt)",
+            data: [[bunOld, bunNew, false, 0]],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-root-directory",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          RootDirectory: { type: "s", data: "/srv/chroot" },
+        }),
+      ],
+      [
+        "bun-gateway-mount-images",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          MountImages: {
+            type: "a(ssba(ss))",
+            data: [["/img", "/opt", false, []]],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-missing-mount-prop",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          BindPaths: undefined,
+        }),
+      ],
+      [
+        "bun-gateway-get-all-failed",
         {
           async run(command, options) {
-            if (command[0] === "busctl" && command[3] === "call") {
+            if (command[0] === "busctl" && command[7] === "LoadUnit") {
               return { code: 0, stdout: loadUnitJson, stderr: "" };
             }
 
-            if (command[0] === "busctl" && command[3] === "get-property") {
-              return { code: 1, stdout: "", stderr: "unknown property" };
+            if (command[0] === "busctl" && command[7] === "GetAll") {
+              return { code: 1, stdout: "", stderr: "unknown interface" };
             }
 
             return runner.run(command, options);
@@ -1204,12 +1270,26 @@ describe("Stargate release update", () => {
         "bun-gateway-bad-unit-path",
         {
           async run(command, options) {
-            if (command[0] === "busctl" && command[3] === "call") {
+            if (command[0] === "busctl" && command[7] === "LoadUnit") {
               return {
                 code: 0,
                 stdout: '{"type":"o","data":["/unexpected/path"]}\n',
                 stderr: "",
               };
+            }
+
+            if (command[0] === "busctl" && command[7] === "GetAll") {
+              return {
+                code: 0,
+                stdout: servicePropsJson([bunNew]),
+                stderr: "",
+              };
+            }
+
+            if (command[0] === bunNew && command[1] === "--version") {
+              unprobedRejects.push(bunNew);
+
+              return { code: 0, stdout: "1.5.0\n", stderr: "" };
             }
 
             return runner.run(command, options);
@@ -1220,11 +1300,11 @@ describe("Stargate release update", () => {
         "bun-gateway-bad-json",
         {
           async run(command, options) {
-            if (command[0] === "busctl" && command[3] === "call") {
+            if (command[0] === "busctl" && command[7] === "LoadUnit") {
               return { code: 0, stdout: loadUnitJson, stderr: "" };
             }
 
-            if (command[0] === "busctl" && command[3] === "get-property") {
+            if (command[0] === "busctl" && command[7] === "GetAll") {
               return {
                 code: 0,
                 stdout: '{"type":"s","data":"bad"}\n',
@@ -1253,7 +1333,77 @@ describe("Stargate release update", () => {
       ).rejects.toMatchObject({ reason: "migration-required" });
     }
 
+    // PrivateTmp=yes fails closed when ExecStart lives under /tmp.
+    const tmpBinDir = await mkdtemp("/tmp/stargate-privtmp-");
+
+    try {
+      const tmpBun = join(tmpBinDir, "bun");
+      await writeFile(tmpBun, new Uint8Array([0x7f, 0x45, 0x4c, 0x46]));
+      await chmod(tmpBun, 0o755);
+
+      await expect(
+        stageRelease({
+          config: mixedSettings,
+          release,
+          headers,
+          runner: gatewayRunner(
+            [tmpBun],
+            { [tmpBun]: "1.5.0", [await realpath(tmpBun)]: "1.5.0" },
+            unprobedRejects,
+            { PrivateTmp: { type: "b", data: true } },
+          ),
+          runID: "bun-gateway-private-tmp",
+          remaining: () => 300_000,
+          signal: AbortSignal.timeout(10_000),
+          gatewayUnit: "stargate.service",
+          bunVersion: "1.5.0",
+        }),
+      ).rejects.toMatchObject({ reason: "migration-required" });
+    } finally {
+      await rm(tmpBinDir, { recursive: true, force: true });
+    }
+
     expect(unprobedRejects).toEqual([]);
+
+    // Explicitly configuring ["bun", "install", "--frozen-lockfile"] or
+    // ["bun", "test"] preserves those commands verbatim rather than rewriting
+    // Them to process.execPath.
+    const explicitRoot = await newRoot("bun-explicit-commands");
+
+    const explicitParsed = Schema.decodeUnknownSync(maintenanceSchema)({
+      stargate: {
+        root: explicitRoot,
+        installCommand: ["bun", "install", "--frozen-lockfile"],
+        testCommand: ["bun", "test"],
+      },
+    }).stargate;
+
+    if (!explicitParsed) {
+      throw new Error("missing explicit release configuration");
+    }
+
+    bunCalls.length = 0;
+
+    await stageRelease({
+      config: {
+        ...config(explicitRoot, false),
+        installCommand: explicitParsed.installCommand,
+        testCommand: explicitParsed.testCommand,
+      },
+      release,
+      headers,
+      runner: gatewayRunner([bunNew], { [bunNew]: "1.5.0" }),
+      runID: "bun-explicit-default-match",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+    });
+
+    expect(bunCalls).toEqual([
+      ["bun", "install", "--frozen-lockfile"],
+      ["bun", "test"],
+    ]);
 
     // When the gateway unit executes process.execPath directly, reuse skips a
     // Redundant `--version` probe and succeeds.

@@ -146,6 +146,13 @@ export function settingsPlainRecord<
  * changes shared nested defaults. Only undefined takes this trusted fallback;
  * every supplied value still passes through the authoritative input codec.
  */
+const defaultArrays = new WeakSet<readonly unknown[]>();
+
+/** True when a decoded array was synthesized by `settingsDefault`. */
+export function isSettingsDefaultArray(value: readonly string[]): boolean {
+  return defaultArrays.has(value);
+}
+
 export function settingsDefault<S extends Schema.Constraint>(value: S["Type"]) {
   return (self: S) =>
     Schema.optional(self).pipe(
@@ -159,11 +166,16 @@ export function settingsDefault<S extends Schema.Constraint>(value: S["Type"]) {
         }).annotate({ default: value }),
         {
           decode: SchemaGetter.withDefault(
-            Effect.sync(() =>
-              Array.isArray(value) || Predicate.isObject(value)
-                ? Object.assign(Array.isArray(value) ? [] : {}, value)
-                : value,
-            ),
+            Effect.sync(() => {
+              if (Array.isArray(value)) {
+                const copy = Object.assign([], value);
+                defaultArrays.add(copy);
+
+                return copy;
+              }
+
+              return Predicate.isObject(value) ? { ...value } : value;
+            }),
           ),
           encode: SchemaGetter.passthrough(),
         },

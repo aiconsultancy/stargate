@@ -2665,41 +2665,59 @@ describe("operator update", () => {
       })}\n`,
     );
 
-    const execStartResult = (paths: readonly string[]) =>
+    const servicePropsResult = (
+      paths: readonly string[],
+      overrides: Record<string, { type: string; data: unknown }> = {},
+    ) =>
       ok(
         `${JSON.stringify({
-          type: "a(sasbttttuii)",
-          data: paths.map((executable) => [
-            executable,
-            [executable, "/srv/stargate/current/src/main.ts", "start"],
-            false,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-          ]),
+          type: "a{sv}",
+          data: [
+            {
+              ExecStart: {
+                type: "a(sasbttttuii)",
+                data: paths.map((executable) => [
+                  executable,
+                  [executable, "/srv/stargate/current/src/main.ts", "start"],
+                  false,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                ]),
+              },
+              RootDirectory: { type: "s", data: "" },
+              RootImage: { type: "s", data: "" },
+              BindPaths: { type: "a(ssbt)", data: [] },
+              BindReadOnlyPaths: { type: "a(ssbt)", data: [] },
+              TemporaryFileSystem: { type: "a(ss)", data: [] },
+              PrivateTmp: { type: "b", data: false },
+              ProtectHome: { type: "s", data: "no" },
+              ...overrides,
+            },
+          ],
         })}\n`,
       );
 
     const withGatewayProbe = (
-      execStart: CommandResult,
+      serviceProps: CommandResult,
       versions: Readonly<Record<string, string>> = {},
       loadResult: CommandResult = loadUnitResult,
     ): CommandRunner => ({
       async run(command, options) {
-        if (command[0] === "busctl" && command[3] === "call") {
+        if (command[0] === "busctl" && command[7] === "LoadUnit") {
           fixture.commands.push([...command]);
 
           return loadResult;
         }
 
-        if (command[0] === "busctl" && command[3] === "get-property") {
+        if (command[0] === "busctl" && command[7] === "GetAll") {
           fixture.commands.push([...command]);
 
-          return execStart;
+          return serviceProps;
         }
 
         const executable = command[0];
@@ -2751,22 +2769,31 @@ describe("operator update", () => {
     const bunNew = await writeFakeBinary("bun-1.5.0/bin/bun");
 
     for (const badRunner of [
-      withGatewayProbe(execStartResult([bunSuffixedOld]), {
+      withGatewayProbe(servicePropsResult([bunSuffixedOld]), {
         [bunSuffixedOld]: "1.4.4",
       }),
-      withGatewayProbe(execStartResult([bunSemicolonOld]), {
+      withGatewayProbe(servicePropsResult([bunSemicolonOld]), {
         [bunSemicolonDecoy]: "1.5.0",
         [bunSemicolonOld]: "1.4.4",
       }),
-      withGatewayProbe(execStartResult([bunShellWrapper]), {
+      withGatewayProbe(servicePropsResult([bunShellWrapper]), {
         [bunShellWrapper]: "1.5.0",
       }),
-      withGatewayProbe(execStartResult([miseShim]), {
+      withGatewayProbe(servicePropsResult([miseShim]), {
         [miseShim]: "1.5.0",
         [miseReal]: "1.5.0",
       }),
-      withGatewayProbe(execStartResult(["bun"]), { bun: "1.5.0" }),
-      withGatewayProbe(execStartResult([nonBunWrapper]), {
+      withGatewayProbe(
+        servicePropsResult([bunNew], {
+          BindPaths: {
+            type: "a(ssbt)",
+            data: [[bunSuffixedOld, bunNew, false, 0]],
+          },
+        }),
+        { [bunNew]: "1.5.0" },
+      ),
+      withGatewayProbe(servicePropsResult(["bun"]), { bun: "1.5.0" }),
+      withGatewayProbe(servicePropsResult([nonBunWrapper]), {
         [nonBunWrapper]: "1.5.0",
       }),
       withGatewayProbe(
@@ -2795,6 +2822,7 @@ describe("operator update", () => {
       expect(commands(`${bunShellWrapper} --version`)).toEqual([]);
       expect(commands(`${miseShim} --version`)).toEqual([]);
       expect(commands(`${miseReal} --version`)).toEqual([]);
+      expect(commands(`${bunNew} --version`)).toEqual([]);
       expect(report.components).toMatchObject([
         { id: "stargate", status: "failed", reason: "migration-required" },
       ]);
@@ -2813,7 +2841,7 @@ describe("operator update", () => {
       "0.2.0",
       {},
       {
-        runner: withGatewayProbe(execStartResult([bunNew]), {
+        runner: withGatewayProbe(servicePropsResult([bunNew]), {
           [bunNew]: "1.5.0",
         }),
       },
