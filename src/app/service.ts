@@ -83,10 +83,10 @@ export async function manageService(
   action: string,
   configPath: string,
   name = "stargate",
-  bunVersion = Bun.version,
+  options: { bunVersion?: string; unitsDirectory?: string } = {},
 ) {
   if (action === "install") {
-    assertSupportedBun(bunVersion);
+    assertSupportedBun(options.bunVersion);
   }
 
   if (process.platform !== "linux") {
@@ -94,7 +94,11 @@ export async function manageService(
   }
 
   const unit = serviceName(name);
-  const path = join(homedir(), ".config/systemd/user", unit);
+
+  const path = join(
+    options.unitsDirectory ?? join(homedir(), ".config/systemd/user"),
+    unit,
+  );
 
   if (action === "install") {
     await mkdir(dirname(path), { recursive: true });

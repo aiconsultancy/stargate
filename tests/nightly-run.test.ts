@@ -154,6 +154,12 @@ const api = Bun.serve({
       ...extra,
     });
 
+    const activeArchive = fixture.stargateArchive ?? archive;
+
+    const activeChecksum = fixture.stargateArchive
+      ? `${sha(activeArchive)}  stargate-v0.2.0.tar.gz\n`
+      : checksum;
+
     const stargateRelease = () => ({
       id: 1,
       tag_name: "v0.2.0",
@@ -162,8 +168,8 @@ const api = Bun.serve({
       published_at: hoursAgo(1),
       author: { login: "github-actions[bot]" },
       assets: [
-        asset(1, "stargate-v0.2.0.tar.gz", archive.length),
-        asset(2, "stargate-v0.2.0.tar.gz.sha256", checksum.length),
+        asset(1, "stargate-v0.2.0.tar.gz", activeArchive.length),
+        asset(2, "stargate-v0.2.0.tar.gz.sha256", activeChecksum.length),
       ],
     });
 
@@ -174,9 +180,9 @@ const api = Bun.serve({
       case `${stargate}/releases/tags/v0.2.0`:
         return Response.json(stargateRelease());
       case `${stargate}/releases/assets/1`:
-        return new Response(archive);
+        return new Response(activeArchive);
       case `${stargate}/releases/assets/2`:
-        return new Response(checksum);
+        return new Response(activeChecksum);
       case `${stargate}/git/ref/tags/v0.2.0`:
         return Response.json({ object: { type: "commit", sha: commit } });
       case `${stargate}/compare/${commit}...main`:
@@ -271,6 +277,7 @@ type Fixture = {
   controller: AbortController;
   abortWhen: (command: string) => boolean;
   onCommand: (command: string) => Promise<void>;
+  stargateArchive: Uint8Array<ArrayBuffer> | undefined;
 };
 
 const fixture: Fixture = {
@@ -294,6 +301,7 @@ const fixture: Fixture = {
   controller: new AbortController(),
   abortWhen: () => false,
   onCommand: async () => {},
+  stargateArchive: undefined,
 };
 
 async function writeNpm(prefix: string, name: string, version: string) {
@@ -641,6 +649,7 @@ beforeEach(() => {
     controller: new AbortController(),
     abortWhen: () => false,
     onCommand: async () => {},
+    stargateArchive: undefined,
   } satisfies Partial<Fixture>);
 });
 
@@ -2630,6 +2639,110 @@ describe("operator update", () => {
     await expect(update(config, path, "v0.2")).rejects.toThrow(UpdateRefused);
     expect(commands("systemctl")).toEqual([]);
     expect((await live()).release).toBe("releases/old");
+  });
+
+  test("an incompatible or unverifiable gateway unit Bun fails staging before stopping the gateway or switching current", async () => {
+    const { config, path } = await install();
+    fixture.time = noon;
+    fixture.stargateArchive = tarball([
+      { path: "stargate-v0.2.0/", type: "5", mode: 0o755 },
+      {
+        path: "stargate-v0.2.0/package.json",
+        data: JSON.stringify({
+          name: "stargate",
+          engines: { bun: ">=1.5.0" },
+        }),
+      },
+      { path: "stargate-v0.2.0/src/", type: "5", mode: 0o755 },
+      { path: "stargate-v0.2.0/src/main.ts", data: "export {};\n" },
+    ]);
+
+    const withGatewayProbe = (
+      show: CommandResult,
+      bunPath?: string,
+      bunVersion?: string,
+    ): CommandRunner => ({
+      async run(command, options) {
+        if (
+          command[0] === "systemctl" &&
+          command[1] === "--user" &&
+          command[2] === "show"
+        ) {
+          fixture.commands.push([...command]);
+
+          return show;
+        }
+
+        if (bunPath && command[0] === bunPath && command[1] === "--version") {
+          fixture.commands.push([...command]);
+
+          return ok(`${bunVersion}\n`);
+        }
+
+        return runner.run(command, options);
+      },
+    });
+
+    for (const badRunner of [
+      withGatewayProbe(
+        ok(
+          "{ path=/opt/bun/bin/bun-1.4.4 ; argv[]=/opt/bun/bin/bun-1.4.4 /srv/stargate/current/src/main.ts start ; }\n",
+        ),
+        "/opt/bun/bin/bun-1.4.4",
+        "1.4.4",
+      ),
+      withGatewayProbe(
+        ok(
+          "{ path=/usr/local/bin/start-stargate.sh ; argv[]=/usr/local/bin/start-stargate.sh ; }\n",
+        ),
+      ),
+      withGatewayProbe({ code: 1, stdout: "", stderr: "unavailable" }),
+    ]) {
+      fixture.commands = [];
+
+      const { report } = await update(
+        config,
+        path,
+        "0.2.0",
+        {},
+        { runner: badRunner },
+      );
+
+      expect(
+        commands(
+          "systemctl --user show --property=ExecStart --value stargate.service",
+        ),
+      ).toHaveLength(1);
+      expect(report.components).toMatchObject([
+        { id: "stargate", status: "failed", reason: "migration-required" },
+      ]);
+      expect(commands("systemctl --user stop")).toEqual([]);
+      expect((await live()).release).toBe("releases/old");
+      expect(
+        (await readState(config.dataDirectory)).failedReleases["0.2.0"],
+      ).toBeUndefined();
+    }
+
+    fixture.commands = [];
+
+    const { report: upgraded } = await update(
+      config,
+      path,
+      "0.2.0",
+      {},
+      {
+        runner: withGatewayProbe(
+          ok(
+            "{ path=/opt/bun-1.5.0/bin/bun ; argv[]=/opt/bun-1.5.0/bin/bun /srv/stargate/current/src/main.ts start ; }\n",
+          ),
+          "/opt/bun-1.5.0/bin/bun",
+          "1.5.0",
+        ),
+      },
+    );
+
+    expect(statusOf(upgraded, "stargate")).toBe("updated");
+    expect((await live()).release).toBe("releases/0.2.0");
   });
 
   test("a release that cannot be verified is not installed", async () => {

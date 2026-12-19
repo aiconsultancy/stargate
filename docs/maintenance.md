@@ -1361,19 +1361,21 @@ Bun. Installing a newer Bun via `mise` does not rewrite existing unit files.
 
 Release staging checks the candidate's `package.json` `engines.bun` range
 directly against both the updater's Bun and the configured gateway unit's Bun
-executable (on both fresh staging and reuse of a previously verified release),
-reporting `migration-required` without switching `current` or marking the
-release known-bad when either binary is too old. Gateway startup also enforces
-`engines.bun` before acquiring locks or writing readiness. For the first
-upgrade from an older 1.4.4 updater (which predates the `stageRelease` engines
-check), the pre-switch staging safeguard depends on the default full `bun test`
-command running `tests/dependencies.test.ts`.
+executable (on both fresh staging and reuse of a previously verified release).
+Staging fails closed with `migration-required` — without stopping the gateway,
+switching `current`, or marking the release known-bad — if either binary is
+older than `engines.bun`, if `systemctl --user show` cannot inspect the gateway
+unit, or if the gateway unit's `ExecStart` does not launch a verifiable `bun`
+executable (for example, an opaque wrapper script). Gateway startup also
+enforces `engines.bun` before acquiring locks or writing readiness. For the
+first upgrade from an older 1.4.4 updater (which predates the `stageRelease`
+engines check), the pre-switch staging safeguard depends on the default full
+`bun test` command running `tests/dependencies.test.ts`.
 
-If an older updater or a custom gateway wrapper bypasses staging checks while
-`stargate.service` still runs an older Bun, gateway startup exits with
-`UnsupportedBunError`, triggers rollback, and marks that release known-bad
-(`failedReleases`). After repointing `stargate.service`, when `current` is a
-verified managed release, recover with:
+If an older updater bypasses staging checks while `stargate.service` still runs
+an older Bun, gateway startup exits with `UnsupportedBunError`, triggers
+rollback, and marks that release known-bad (`failedReleases`). After repointing
+`stargate.service`, when `current` is a verified managed release, recover with:
 
 ```sh
 "$NEW_BUN" "$root/current/src/main.ts" maintenance update --version X.Y.Z --now --retry-failed --config "$config"
@@ -1381,9 +1383,9 @@ verified managed release, recover with:
 
 If rollback restored an _adopted_ release (the first update after
 [migration](#migration-of-an-existing-install)), `maintenance update --now`
-refuses to run from an adopted baseline; either wait for the next release or
-install the target release manually per
-[Runbook: install a release by hand](#runbook-install-a-release-by-hand).
+refuses to run from an adopted baseline and the nightly run skips the
+known-bad version; wait for a newer eligible release so the nightly updater can
+stage and switch from the adopted baseline.
 
 Before upgrading to a Stargate release that raises `engines.bun`, repoint the
 host at an idle boundary:
@@ -1421,7 +1423,9 @@ host at an idle boundary:
 3. **Back up and edit only the Bun binary path in existing units.** Inspect
    every `stargate*.service` file in `~/.config/systemd/user/` (and any drop-in
    overrides), back them up, and replace only the old Bun executable path while
-   preserving the entrypoint, arguments, environment, and any custom wrapper:
+   preserving the entrypoint, arguments, and environment (managed release
+   staging requires `stargate.service`'s `ExecStart` to invoke the `bun` binary
+   directly rather than an opaque wrapper):
    - `stargate.service`: update the Bun binary path in `ExecStart`. Works for
      both managed release installs (`<root>/current/src/main.ts`) and
      checkout-based installs (`docs/operations.md`).

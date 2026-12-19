@@ -531,6 +531,8 @@ const candidateEnginesSchema = Schema.Struct({
   ),
 });
 
+const bunBinaryPattern = /^bun(?:-\d+(?:\.\d+)*(?:-[0-9a-z.-]+)?)?(?:\.exe)?$/i;
+
 /** Extract the last effective `path=...` executable from `systemctl show -p ExecStart --value`. */
 function gatewayUnitExecutable(execStart: string): string | undefined {
   let executable: string | undefined;
@@ -569,13 +571,13 @@ async function checkGatewayUnitBun(
   );
 
   if (shown.code !== 0) {
-    return;
+    throw new StepError("migration-required");
   }
 
   const executable = gatewayUnitExecutable(shown.stdout);
 
-  if (!executable || basename(executable) !== "bun") {
-    return;
+  if (!executable || !bunBinaryPattern.test(basename(executable))) {
+    throw new StepError("migration-required");
   }
 
   if (executable === process.execPath && input.bunVersion === undefined) {
@@ -593,7 +595,7 @@ async function checkGatewayUnitBun(
 
   if (
     probed.code !== 0 ||
-    !/^\d+\.\d+\.\d+/.test(version) ||
+    !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version) ||
     !Bun.semver.satisfies(version, required)
   ) {
     throw new StepError("migration-required");

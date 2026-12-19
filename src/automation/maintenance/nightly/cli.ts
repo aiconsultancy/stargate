@@ -141,15 +141,17 @@ function unitCommand(m: MaintenanceConfig, configPath: string) {
 async function installUnits(
   name: string,
   units: { timer: string; service: string },
-  bunVersion = Bun.version,
+  options: { bunVersion?: string; unitsDirectory?: string } = {},
 ) {
-  assertSupportedBun(bunVersion);
+  assertSupportedBun(options.bunVersion);
 
   if (process.platform !== "linux") {
     throw new Error("User timers require Linux with systemd.");
   }
 
-  const directory = join(homedir(), ".config/systemd/user");
+  const directory =
+    options.unitsDirectory ?? join(homedir(), ".config/systemd/user");
+
   await mkdir(directory, { recursive: true });
 
   for (const [suffix, contents] of [
@@ -210,6 +212,8 @@ type MaintenanceOptions = {
   retryFailed?: boolean;
   /** Override for tests; defaults to the running Bun interpreter version. */
   bunVersion?: string;
+  /** Override for tests; defaults to `~/.config/systemd/user`. */
+  unitsDirectory?: string;
 };
 
 function validateMaintenanceOptions(
@@ -410,7 +414,7 @@ export async function maintenanceCli(
       return 0;
     }
 
-    return installUnits(name, units, options.bunVersion);
+    return installUnits(name, units, options);
   }
 
   if (operation === "install-droid-timer") {
@@ -442,7 +446,7 @@ export async function maintenanceCli(
       return 0;
     }
 
-    return installUnits(name, units, options.bunVersion);
+    return installUnits(name, units, options);
   }
 
   if (operation === "droid") {

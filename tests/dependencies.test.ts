@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
@@ -266,8 +266,8 @@ test("running Bun, mise pin, packageManager, and startup guard satisfy engines.b
 
   // Verify every call site invokes the Bun version guard before side effects.
   const dir = await mkdtemp(join(tmpdir(), "stargate-bun-guard-"));
-  const previousHome = process.env["HOME"];
-  process.env["HOME"] = dir;
+  const unitsDirectory = join(dir, "systemd-user");
+  await mkdir(unitsDirectory, { recursive: true });
 
   try {
     const configPath = join(dir, "stargate.json");
@@ -311,17 +311,26 @@ test("running Bun, mise pin, packageManager, and startup guard satisfy engines.b
       start(join(dir, "missing.json"), "1.4.4"),
     ).rejects.toBeInstanceOf(UnsupportedBunError);
     await expect(
-      manageService("install", join(dir, "missing.json"), "stargate", "1.4.4"),
+      manageService("install", join(dir, "missing.json"), "stargate", {
+        bunVersion: "1.4.4",
+        unitsDirectory,
+      }),
     ).rejects.toBeInstanceOf(UnsupportedBunError);
     await expect(
-      maintenanceCli("install-timer", { configPath, bunVersion: "1.4.4" }),
+      maintenanceCli("install-timer", {
+        configPath,
+        bunVersion: "1.4.4",
+        unitsDirectory,
+      }),
     ).rejects.toBeInstanceOf(UnsupportedBunError);
     await expect(
       maintenanceCli("install-droid-timer", {
         configPath,
         bunVersion: "1.4.4",
+        unitsDirectory,
       }),
     ).rejects.toBeInstanceOf(UnsupportedBunError);
+    expect(await readdir(unitsDirectory)).toEqual([]);
 
     const unsupported = new UnsupportedBunError("1.4.4", ">=1.5.0");
     expect(startFailureMessage(unsupported)).toBe(unsupported.message);
@@ -332,12 +341,6 @@ test("running Bun, mise pin, packageManager, and startup guard satisfy engines.b
       "raw-secret-token",
     );
   } finally {
-    if (previousHome === undefined) {
-      delete process.env["HOME"];
-    } else {
-      process.env["HOME"] = previousHome;
-    }
-
     await rm(dir, { recursive: true, force: true });
   }
 });
