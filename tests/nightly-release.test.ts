@@ -970,6 +970,8 @@ describe("Stargate release update", () => {
         selfNs?: string;
         managerNs?: string;
         differentRoot?: boolean;
+        selfRootMountId?: string;
+        managerRootMountId?: string;
       } = {},
     ) => {
       const procRoot = join(mixedRoot, name);
@@ -991,6 +993,14 @@ describe("Stargate release update", () => {
       await symlink(
         options.differentRoot ? otherRoot : sharedRoot,
         join(procRoot, "4242", "root"),
+      );
+      await writeFile(
+        join(procRoot, "self", "mountinfo"),
+        `${options.selfRootMountId ?? "29"} 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n`,
+      );
+      await writeFile(
+        join(procRoot, "4242", "mountinfo"),
+        `${options.managerRootMountId ?? "29"} 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n`,
       );
 
       return procRoot;
@@ -1052,6 +1062,10 @@ describe("Stargate release update", () => {
 
     const procDiffRoot = await writeFakeProc("proc-diff-root", {
       differentRoot: true,
+    });
+
+    const procDiffMountId = await writeFakeProc("proc-diff-mount-id", {
+      selfRootMountId: "99",
     });
 
     const fakeBins = join(mixedRoot, "fake-bins");
@@ -1349,6 +1363,50 @@ describe("Stargate release update", () => {
         }),
       ],
       [
+        "bun-gateway-private-tmp",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          PrivateTmp: { type: "b", data: true },
+        }),
+      ],
+      [
+        "bun-gateway-zero-manager-pid",
+        {
+          async run(command, options) {
+            if (
+              command[0] === "busctl" &&
+              command[7] === "GetConnectionUnixProcessID"
+            ) {
+              return {
+                code: 0,
+                stdout: '{"type":"u","data":[0]}\n',
+                stderr: "",
+              };
+            }
+
+            return runner.run(command, options);
+          },
+        } satisfies CommandRunner,
+      ],
+      [
+        "bun-gateway-bad-manager-pid-type",
+        {
+          async run(command, options) {
+            if (
+              command[0] === "busctl" &&
+              command[7] === "GetConnectionUnixProcessID"
+            ) {
+              return {
+                code: 0,
+                stdout: '{"type":"s","data":"bad"}\n',
+                stderr: "",
+              };
+            }
+
+            return runner.run(command, options);
+          },
+        } satisfies CommandRunner,
+      ],
+      [
         "bun-gateway-missing-mount-prop",
         gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
           BindPaths: undefined,
@@ -1459,11 +1517,12 @@ describe("Stargate release update", () => {
       ).rejects.toMatchObject({ reason: "migration-required" });
     }
 
-    // Updater mount namespace or root mismatches against systemd --user also
-    // Fail closed without probing.
+    // Updater mount namespace, root directory, or root mount ID mismatches
+    // Against systemd --user also fail closed without probing.
     for (const [runID, badProcRoot] of [
       ["bun-updater-diff-mount-ns", procDiffNs],
       ["bun-updater-diff-root", procDiffRoot],
+      ["bun-updater-diff-root-mount-id", procDiffMountId],
       ["bun-updater-missing-proc", join(mixedRoot, "missing-proc")],
     ] as const) {
       await expect(
@@ -1484,37 +1543,6 @@ describe("Stargate release update", () => {
           procRoot: badProcRoot,
         }),
       ).rejects.toMatchObject({ reason: "migration-required" });
-    }
-
-    // PrivateTmp=yes fails closed when ExecStart lives under /tmp.
-    const tmpBinDir = await mkdtemp("/tmp/stargate-privtmp-");
-
-    try {
-      const tmpBun = join(tmpBinDir, "bun");
-      await writeFile(tmpBun, new Uint8Array([0x7f, 0x45, 0x4c, 0x46]));
-      await chmod(tmpBun, 0o755);
-
-      await expect(
-        stageRelease({
-          config: mixedSettings,
-          release,
-          headers,
-          runner: gatewayRunner(
-            [tmpBun],
-            { [tmpBun]: "1.5.0", [await realpath(tmpBun)]: "1.5.0" },
-            unprobedRejects,
-            { PrivateTmp: { type: "b", data: true } },
-          ),
-          runID: "bun-gateway-private-tmp",
-          remaining: () => 300_000,
-          signal: AbortSignal.timeout(10_000),
-          gatewayUnit: "stargate.service",
-          bunVersion: "1.5.0",
-          procRoot,
-        }),
-      ).rejects.toMatchObject({ reason: "migration-required" });
-    } finally {
-      await rm(tmpBinDir, { recursive: true, force: true });
     }
 
     expect(unprobedRejects).toEqual([]);

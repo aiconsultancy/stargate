@@ -2672,7 +2672,11 @@ describe("operator update", () => {
       })}\n`,
     );
 
-    const writeFakeProc = async (name: string, selfNs = "mnt:[4026531841]") => {
+    const writeFakeProc = async (
+      name: string,
+      selfNs = "mnt:[4026531841]",
+      selfRootMountId = "29",
+    ) => {
       const procRoot = join(fixture.dir, name);
       const sharedRoot = join(procRoot, "fs-root");
       await mkdir(join(procRoot, "self", "ns"), { recursive: true });
@@ -2682,12 +2686,26 @@ describe("operator update", () => {
       await symlink("mnt:[4026531841]", join(procRoot, "4242", "ns", "mnt"));
       await symlink(sharedRoot, join(procRoot, "self", "root"));
       await symlink(sharedRoot, join(procRoot, "4242", "root"));
+      await writeFile(
+        join(procRoot, "self", "mountinfo"),
+        `${selfRootMountId} 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n`,
+      );
+      await writeFile(
+        join(procRoot, "4242", "mountinfo"),
+        "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+      );
 
       return procRoot;
     };
 
     const procRoot = await writeFakeProc("proc-same");
     const procDiffNs = await writeFakeProc("proc-diff-ns", "mnt:[4026539999]");
+
+    const procDiffMountId = await writeFakeProc(
+      "proc-diff-mount-id",
+      "mnt:[4026531841]",
+      "99",
+    );
 
     const servicePropsResult = (
       paths: readonly string[],
@@ -2842,8 +2860,21 @@ describe("operator update", () => {
         procRoot,
       ],
       [
+        withGatewayProbe(
+          servicePropsResult([bunNew], {
+            PrivateTmp: { type: "b", data: true },
+          }),
+          { [bunNew]: "1.5.0" },
+        ),
+        procRoot,
+      ],
+      [
         withGatewayProbe(servicePropsResult([bunNew]), { [bunNew]: "1.5.0" }),
         procDiffNs,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([bunNew]), { [bunNew]: "1.5.0" }),
+        procDiffMountId,
       ],
       [
         withGatewayProbe(servicePropsResult(["bun"]), { bun: "1.5.0" }),

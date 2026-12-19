@@ -1,4 +1,11 @@
-import { lstat, open, readlink, realpath, stat } from "node:fs/promises";
+import {
+  lstat,
+  open,
+  readFile,
+  readlink,
+  realpath,
+  stat,
+} from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Result, Schema } from "effect";
 import { type CommandRunner, StepError } from "../exec";
@@ -140,19 +147,22 @@ function parseManagerPid(stdout: string): number | undefined {
   return pid;
 }
 
-function isPrivateTmpPath(path: string): boolean {
-  return path.startsWith("/tmp/") || path.startsWith("/var/tmp/");
+function parseRootMountId(mountinfo: string): string | undefined {
+  let rootMountId: string | undefined;
+
+  for (const line of mountinfo.split("\n")) {
+    const fields = line.split(" ");
+
+    if (fields[4] === "/" && /^\d+$/.test(fields[0] ?? "")) {
+      rootMountId = fields[0];
+    }
+  }
+
+  return rootMountId;
 }
 
-type GatewayServiceInspection = {
-  executable: string;
-  privateTmp: boolean;
-};
-
-/** Extract the single absolute executable and mount safety flags from `org.freedesktop.systemd1.Service`. */
-function parseGatewayService(
-  stdout: string,
-): GatewayServiceInspection | undefined {
+/** Extract the single absolute executable from `org.freedesktop.systemd1.Service` when no mount remapping is active. */
+function parseGatewayService(stdout: string): string | undefined {
   const decoded = Schema.decodeUnknownResult(busctlServicePropertiesSchema)(
     parseJson(stdout),
   );
@@ -169,10 +179,7 @@ function parseGatewayService(
 
   const privateTmpProp = props["PrivateTmp"];
 
-  if (
-    privateTmpProp !== undefined &&
-    typeof privateTmpProp.data !== "boolean"
-  ) {
+  if (privateTmpProp !== undefined && privateTmpProp.data !== false) {
     return;
   }
 
@@ -201,10 +208,7 @@ function parseGatewayService(
     return;
   }
 
-  return {
-    executable,
-    privateTmp: privateTmpProp?.data === true,
-  };
+  return executable;
 }
 
 async function resolveVerifiedBunBinary(
@@ -280,13 +284,29 @@ async function verifySameMountContext(input: CandidateBunInput): Promise<void> {
 
   const proc = input.procRoot ?? "/proc";
 
-  const [selfMountNs, managerMountNs, selfRoot, managerRoot] =
-    await Promise.all([
-      readlink(join(proc, "self", "ns", "mnt")).catch(() => null),
-      readlink(join(proc, String(managerPid), "ns", "mnt")).catch(() => null),
-      stat(join(proc, "self", "root")).catch(() => null),
-      stat(join(proc, String(managerPid), "root")).catch(() => null),
-    ]);
+  const [
+    selfMountNs,
+    managerMountNs,
+    selfRoot,
+    managerRoot,
+    selfMountinfo,
+    managerMountinfo,
+  ] = await Promise.all([
+    readlink(join(proc, "self", "ns", "mnt")).catch(() => null),
+    readlink(join(proc, String(managerPid), "ns", "mnt")).catch(() => null),
+    stat(join(proc, "self", "root")).catch(() => null),
+    stat(join(proc, String(managerPid), "root")).catch(() => null),
+    readFile(join(proc, "self", "mountinfo"), "utf8").catch(() => null),
+    readFile(join(proc, String(managerPid), "mountinfo"), "utf8").catch(
+      () => null,
+    ),
+  ]);
+
+  const selfRootMountId =
+    selfMountinfo !== null ? parseRootMountId(selfMountinfo) : undefined;
+
+  const managerRootMountId =
+    managerMountinfo !== null ? parseRootMountId(managerMountinfo) : undefined;
 
   if (
     !selfMountNs ||
@@ -296,7 +316,9 @@ async function verifySameMountContext(input: CandidateBunInput): Promise<void> {
     !selfRoot ||
     !managerRoot ||
     selfRoot.dev !== managerRoot.dev ||
-    selfRoot.ino !== managerRoot.ino
+    selfRoot.ino !== managerRoot.ino ||
+    !selfRootMountId ||
+    selfRootMountId !== managerRootMountId
   ) {
     throw new StepError("migration-required");
   }
@@ -354,20 +376,16 @@ async function checkGatewayUnitBun(
     { timeoutMs: 5000 },
   );
 
-  const inspection =
+  const executable =
     shown.code === 0 ? parseGatewayService(shown.stdout) : undefined;
 
-  if (!inspection) {
+  if (!executable) {
     throw new StepError("migration-required");
   }
 
-  const resolved = await resolveVerifiedBunBinary(inspection.executable);
+  const resolved = await resolveVerifiedBunBinary(executable);
 
-  if (
-    !resolved ||
-    (inspection.privateTmp &&
-      (isPrivateTmpPath(inspection.executable) || isPrivateTmpPath(resolved)))
-  ) {
+  if (!resolved) {
     throw new StepError("migration-required");
   }
 

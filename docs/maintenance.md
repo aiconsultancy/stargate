@@ -565,11 +565,11 @@ Launchers, the gateway unit and every captain/crew `opencode.json` plugin
 Stargate updates to verify `engines.bun` before switching releases, a per-user
 D-Bus session (`busctl --user status`) must be available, the maintenance
 process and `stargate.service` must share the per-user systemd manager's mount
-namespace and root directory without filesystem-remapping mount directives (no
-`BindPaths`, `BindReadOnlyPaths`, `RootDirectory`, `RootImage`, `RootMStack`,
-`TemporaryFileSystem`, `MountImages`, `ExtensionImages`, `ExtensionDirectories`,
-`ProtectHome=yes|tmpfs`, or `PrivateTmp=yes` for binaries under `/tmp`/`/var/tmp`),
-and `stargate.service`'s `ExecStart` must invoke a single absolute native `bun`
+namespace, root mount, and root directory without filesystem-remapping mount
+directives (no `BindPaths`, `BindReadOnlyPaths`, `RootDirectory`, `RootImage`,
+`RootMStack`, `TemporaryFileSystem`, `MountImages`, `ExtensionImages`,
+`ExtensionDirectories`, `ProtectHome=yes|tmpfs`, or `PrivateTmp=yes`), and
+`stargate.service`'s `ExecStart` must invoke a single absolute native `bun`
 binary directly (not a bare `bun` name, a `mise` shim, a wrapper script even if
 named `bun`, or a compiled native shim that dispatches by environment). OpenCode
 loads a plugin once per process, so a release switch restarts the shared
@@ -1379,15 +1379,15 @@ Staging fails closed with `migration-required` — without switching `current` o
 marking the release known-bad — if either binary is older than `engines.bun`,
 if a per-user D-Bus session (`busctl --user status`) cannot inspect the gateway
 unit's properties or resolve the user systemd manager's PID, if the updater
-process does not share the user systemd manager's mount namespace and root
-directory (`/proc/<pid>/ns/mnt` and `/proc/<pid>/root`, for example when a
-maintenance drop-in adds bind mounts or a private mount namespace), if the
-gateway unit configures filesystem-remapping mount directives (`BindPaths`,
-`BindReadOnlyPaths`, `RootDirectory`, `RootImage`, `RootMStack`,
-`TemporaryFileSystem`, `MountImages`, `ExtensionImages`, `ExtensionDirectories`,
-`ProtectHome=yes|tmpfs`, or `PrivateTmp` for a binary under `/tmp` or `/var/tmp`),
-or if `ExecStart` does not resolve to a single absolute native `bun` binary (for
-example, a bare `bun` command, multiple `ExecStart` entries, a `mise` shim, or a
+process does not share the user systemd manager's mount namespace, root mount
+ID, and root directory (`/proc/<pid>/ns/mnt`, `/proc/<pid>/mountinfo`, and
+`/proc/<pid>/root`, for example when a maintenance drop-in adds bind mounts or
+a private mount namespace), if the gateway unit configures filesystem-remapping
+mount directives (`BindPaths`, `BindReadOnlyPaths`, `RootDirectory`,
+`RootImage`, `RootMStack`, `TemporaryFileSystem`, `MountImages`,
+`ExtensionImages`, `ExtensionDirectories`, `ProtectHome=yes|tmpfs`, or
+`PrivateTmp=yes`), or if `ExecStart` does not resolve to a single absolute
+native `bun` binary (for example, a bare `bun` command, multiple `ExecStart` entries, a `mise` shim, or a
 shell/wrapper script even when named `bun`). Do not point `stargate.service` at
 a compiled native shim named `bun` (such as a proto-style shim), because a
 copied native shim may not be distinguishable from `bun` before probing. An operator-only `maintenance update`
