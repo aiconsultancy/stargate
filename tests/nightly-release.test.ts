@@ -16,12 +16,13 @@ import {
   readdir,
   readFile,
   readlink,
+  realpath,
   rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Schema } from "effect";
 import { bootstrapRelease } from "../scripts/bootstrap-stargate";
 import { maintenanceSchema } from "../src/automation/maintenance/nightly/config";
@@ -192,7 +193,10 @@ let testsPass = true;
 
 const runner: CommandRunner = {
   async run(command, options) {
-    if (command[0] === "bun") {
+    if (
+      command[0] === "bun" ||
+      (command[0] === process.execPath && command[1] !== "--version")
+    ) {
       bunCalls.push([...command]);
       bunOptions.push(options);
 
@@ -226,8 +230,8 @@ function config(root: string, withCheckout = true): StargateReleaseConfig {
     requireTreeCheck: withCheckout,
     coolOffHours: 0,
     keep: 3,
-    installCommand: ["bun", "install", "--frozen-lockfile"],
-    testCommand: ["bun", "test"],
+    installCommand: release.installCommand,
+    testCommand: release.testCommand,
   };
 }
 
@@ -431,8 +435,8 @@ describe("Stargate release update", () => {
       tree: "equal",
     });
     expect(bunCalls).toEqual([
-      ["bun", "install", "--frozen-lockfile"],
-      ["bun", "test"],
+      [process.execPath, "install", "--frozen-lockfile"],
+      [process.execPath, "test"],
     ]);
     // The token reached the API only, never the storage redirect.
     expect(state.storageAuthorization).toEqual([null]);
@@ -811,5 +815,1552 @@ describe("Stargate release update", () => {
     } finally {
       await server.stop(true);
     }
+  });
+
+  test("staging rejects a candidate requiring a newer Bun on both fresh and reused releases", async () => {
+    const bunTar = tarball([
+      {
+        path: "stargate-v0.2.0/",
+        type: "5",
+        mode: 0o755,
+      },
+      {
+        path: "stargate-v0.2.0/package.json",
+        data: JSON.stringify({
+          name: "stargate",
+          engines: { bun: ">=1.5.0" },
+        }),
+      },
+      {
+        path: "stargate-v0.2.0/src/",
+        type: "5",
+        mode: 0o755,
+      },
+      {
+        path: "stargate-v0.2.0/src/main.ts",
+        data: "console.log(1);\n",
+      },
+    ]);
+
+    state.archive = bunTar;
+    state.checksum = `${createHash("sha256").update(bunTar).digest("hex")}  stargate-v0.2.0.tar.gz\n`;
+
+    const freshRoot = await newRoot("bun-fresh");
+
+    const freshSettings = {
+      ...config(freshRoot, false),
+      // Smoke command that never runs tests/dependencies.test.ts.
+      testCommand: ["bun", "-e", ""],
+    };
+
+    const headers = githubHeaders("secret-token");
+
+    const release = await newerRelease(
+      freshSettings,
+      headers,
+      "0.1.0",
+      Date.parse("2026-11-12T00:00:00Z"),
+    );
+
+    if (!release) {
+      throw new Error("no release");
+    }
+
+    await expect(
+      stageRelease({
+        config: freshSettings,
+        release,
+        headers,
+        runner,
+        runID: "bun-fresh-old",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        bunVersion: "1.4.4",
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
+    expect(bunCalls).toEqual([]);
+    expect(
+      await lstat(join(freshRoot, "releases", "0.2.0")).catch(() => null),
+    ).toBeNull();
+
+    // Stage cleanly under Bun 1.5.0, then verify reuse still refuses Bun 1.4.4.
+    const staged = await stageRelease({
+      config: freshSettings,
+      release,
+      headers,
+      runner,
+      runID: "bun-fresh-new",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      bunVersion: "1.5.0",
+    });
+
+    expect(staged.reused).toBe(false);
+    bunCalls.length = 0;
+
+    await expect(
+      stageRelease({
+        config: freshSettings,
+        release,
+        headers,
+        runner,
+        runID: "bun-reused-old",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        bunVersion: "1.4.4",
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
+
+    const servicePropsJson = (
+      paths: readonly string[],
+      overrides: Record<
+        string,
+        { type: string; data: unknown } | undefined
+      > = {},
+    ) => {
+      const props: Record<string, { type: string; data: unknown }> = {
+        ExecStart: {
+          type: "a(sasbttttuii)",
+          data: paths.map((executable) => [
+            executable,
+            [executable, "/srv/stargate/current/src/main.ts", "start"],
+            false,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+          ]),
+        },
+        RootDirectory: { type: "s", data: "" },
+        RootImage: { type: "s", data: "" },
+        BindPaths: { type: "a(ssbt)", data: [] },
+        BindReadOnlyPaths: { type: "a(ssbt)", data: [] },
+        TemporaryFileSystem: { type: "a(ss)", data: [] },
+        InaccessiblePaths: { type: "as", data: [] },
+        ExecStartPre: { type: "a(sasbttttuii)", data: [] },
+        ExecStop: { type: "a(sasbttttuii)", data: [] },
+        ExecStopPost: { type: "a(sasbttttuii)", data: [] },
+        PrivateTmp: { type: "b", data: false },
+        ProtectHome: { type: "s", data: "no" },
+      };
+
+      for (const [key, value] of Object.entries(overrides)) {
+        if (value === undefined) {
+          delete props[key];
+        } else {
+          props[key] = value;
+        }
+      }
+
+      return `${JSON.stringify({ type: "a{sv}", data: [props] })}\n`;
+    };
+
+    const managerPidJson = `${JSON.stringify({
+      type: "u",
+      data: [4242],
+    })}\n`;
+
+    const loadUnitJson = `${JSON.stringify({
+      type: "o",
+      data: ["/org/freedesktop/systemd1/unit/stargate_2eservice"],
+    })}\n`;
+
+    const writeFakeProc = async (
+      name: string,
+      options: {
+        selfNs?: string;
+        managerNs?: string;
+        differentRoot?: boolean;
+        selfMountinfo?: string;
+        managerMountinfo?: string;
+        extraPids?: readonly string[];
+      } = {},
+    ) => {
+      const procRoot = join(directory, `bun-proc-${name}`);
+      const sharedRoot = join(procRoot, "fs-root-a");
+      const otherRoot = join(procRoot, "fs-root-b");
+      await mkdir(sharedRoot, { recursive: true });
+      await mkdir(otherRoot, { recursive: true });
+
+      const defaultMountinfo = "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n";
+
+      const writePidEntry = async (
+        pidDir: string,
+        ns: string,
+        rootTarget: string,
+        mountinfo: string,
+      ) => {
+        await mkdir(join(procRoot, pidDir, "ns"), { recursive: true });
+        await symlink(ns, join(procRoot, pidDir, "ns", "mnt"));
+        await symlink(rootTarget, join(procRoot, pidDir, "root"));
+        await writeFile(join(procRoot, pidDir, "mountinfo"), mountinfo);
+      };
+
+      await writePidEntry(
+        "self",
+        options.selfNs ?? "mnt:[4026531841]",
+        sharedRoot,
+        options.selfMountinfo ?? defaultMountinfo,
+      );
+      await writePidEntry(
+        "4242",
+        options.managerNs ?? "mnt:[4026531841]",
+        options.differentRoot ? otherRoot : sharedRoot,
+        options.managerMountinfo ?? defaultMountinfo,
+      );
+
+      for (const extraPid of options.extraPids ?? []) {
+        await writePidEntry(
+          extraPid,
+          options.managerNs ?? "mnt:[4026531841]",
+          sharedRoot,
+          options.managerMountinfo ?? defaultMountinfo,
+        );
+      }
+
+      return procRoot;
+    };
+
+    // Even with a 1.5.0 updater, a gateway unit still pinned to Bun 1.4.4 fails
+    // Staging as migration-required on both fresh and reused releases.
+    const gatewayRunner = (
+      gatewayBunPaths: readonly string[],
+      versions: Readonly<Record<string, string>>,
+      probed?: string[],
+      propOverrides?: Record<
+        string,
+        { type: string; data: unknown } | undefined
+      >,
+    ): CommandRunner => ({
+      async run(command, options) {
+        if (
+          command[0] === "busctl" &&
+          command[7] === "GetConnectionUnixProcessID"
+        ) {
+          return { code: 0, stdout: managerPidJson, stderr: "" };
+        }
+
+        if (command[0] === "busctl" && command[7] === "LoadUnit") {
+          return { code: 0, stdout: loadUnitJson, stderr: "" };
+        }
+
+        if (command[0] === "busctl" && command[7] === "GetAll") {
+          return {
+            code: 0,
+            stdout: servicePropsJson(gatewayBunPaths, propOverrides),
+            stderr: "",
+          };
+        }
+
+        const executable = command[0];
+
+        if (
+          executable !== undefined &&
+          command[1] === "--version" &&
+          executable in versions
+        ) {
+          probed?.push(executable);
+
+          return { code: 0, stdout: `${versions[executable]}\n`, stderr: "" };
+        }
+
+        return runner.run(command, options);
+      },
+    });
+
+    const mixedRoot = await newRoot("bun-mixed-gateway");
+
+    const procRoot = await writeFakeProc("proc-same", {
+      extraPids: ["0", "1.5"],
+    });
+
+    const procDiffNs = await writeFakeProc("proc-diff-ns", {
+      selfNs: "mnt:[4026539999]",
+    });
+
+    const procDiffRoot = await writeFakeProc("proc-diff-root", {
+      differentRoot: true,
+    });
+
+    const procDiffMountId = await writeFakeProc("proc-diff-mount-id", {
+      selfMountinfo: "99 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    });
+
+    // Stacked mounts on `/`: manager rooted at lower mount (10) sees both 10
+    // And 99, while updater rooted at upper mount (99) sees only 99.
+    const procStackedRoot = await writeFakeProc("proc-stacked-root", {
+      selfMountinfo: "99 10 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+      managerMountinfo:
+        "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+        "99 10 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    });
+
+    const fakeBins = join(directory, "bun-gateway-fake-bins");
+    await mkdir(fakeBins, { recursive: true });
+    const fakeBinRoot = await realpath(fakeBins);
+
+    const writeFakeBinary = async (
+      relativePath: string,
+      content: Uint8Array | string = new Uint8Array([0x7f, 0x45, 0x4c, 0x46]),
+    ) => {
+      const fullPath = join(fakeBinRoot, relativePath);
+      await mkdir(dirname(fullPath), { recursive: true });
+      await writeFile(fullPath, content);
+      await chmod(fullPath, 0o755);
+
+      return fullPath;
+    };
+
+    const bunOld = await writeFakeBinary("bun-1.4.4/bin/bun");
+    const bunNew = await writeFakeBinary("bun-1.5.0/bin/bun");
+    const bunSuffixedOld = await writeFakeBinary("suffixed/bin/bun-1.4.4");
+    const bunSemicolonDecoy = await writeFakeBinary("bun");
+    const bunSemicolonOld = await writeFakeBinary("bun;old/bin/bun");
+
+    const bunShellWrapper = await writeFakeBinary(
+      "shell-wrapper/bun",
+      "#!/bin/sh\necho 1.5.0\n",
+    );
+
+    const miseReal = await writeFakeBinary("mise/mise");
+    const miseShim = join(fakeBinRoot, "shims/bun");
+    await mkdir(dirname(miseShim), { recursive: true });
+    await symlink(miseReal, miseShim);
+    const bunSymlinkOld = join(fakeBinRoot, "symlink-old/bun");
+    await mkdir(dirname(bunSymlinkOld), { recursive: true });
+    await symlink(bunSuffixedOld, bunSymlinkOld);
+    const bunSymlinkNew = join(fakeBinRoot, "symlink-new/bun");
+    await mkdir(dirname(bunSymlinkNew), { recursive: true });
+    await symlink(bunNew, bunSymlinkNew);
+    const nonBunWrapper = await writeFakeBinary("wrappers/start-stargate.sh");
+    const bunPrefixedWrapper = await writeFakeBinary("wrappers/bun-wrapper.sh");
+
+    const bunInsideCurrent = join(mixedRoot, "current", "bin", "bun");
+    await mkdir(dirname(bunInsideCurrent), { recursive: true });
+    await writeFile(bunInsideCurrent, new Uint8Array([0x7f, 0x45, 0x4c, 0x46]));
+    await chmod(bunInsideCurrent, 0o755);
+
+    const bunCurrentBridge = join(mixedRoot, "current", "bin", "bun-link");
+    await symlink(bunNew, bunCurrentBridge);
+    const bunViaCurrent = join(fakeBinRoot, "via-current", "bun");
+    await mkdir(dirname(bunViaCurrent), { recursive: true });
+    await symlink(bunCurrentBridge, bunViaCurrent);
+
+    const bunTrailingSlashLink = join(fakeBinRoot, "trailing-slash", "bun");
+    await mkdir(dirname(bunTrailingSlashLink), { recursive: true });
+    await symlink(`${bunNew}/`, bunTrailingSlashLink);
+
+    const bunProcSelfLink = join(fakeBinRoot, "proc-self", "bun");
+    await mkdir(dirname(bunProcSelfLink), { recursive: true });
+    await symlink("/proc/self/exe", bunProcSelfLink);
+
+    const bunDevLink = join(fakeBinRoot, "dev-link", "bun");
+    await mkdir(dirname(bunDevLink), { recursive: true });
+    await symlink("/dev/runtime/bin/bun", bunDevLink);
+
+    const customProcDir = join(fakeBinRoot, "custom-proc");
+    const customProcExe = join(customProcDir, "self", "exe");
+    await mkdir(dirname(customProcExe), { recursive: true });
+    await symlink(bunNew, customProcExe);
+    const bunViaCustomProc = join(fakeBinRoot, "via-proc", "bun");
+    await mkdir(dirname(bunViaCustomProc), { recursive: true });
+    await symlink(customProcExe, bunViaCustomProc);
+
+    const bindAliasRoot = join(fakeBinRoot, "bind-alias-root");
+    const bunInBindAlias = await writeFakeBinary("bind-alias-root/bin/bun");
+    const bindAliasSubdir = join(fakeBinRoot, "bind-alias-subdir");
+    const bunInSubdirAlias = await writeFakeBinary("bind-alias-subdir/bun");
+    const realMixedRoot = await realpath(mixedRoot);
+
+    const escapeMount = (targetPath: string) =>
+      targetPath.replaceAll(" ", "\\040");
+
+    const bindMountLines =
+      "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+      `54 29 8:1 ${escapeMount(realMixedRoot)} ${escapeMount(bindAliasRoot)} rw,relatime - ext4 /dev/sda1 rw\n` +
+      `55 29 8:1 ${escapeMount(join(realMixedRoot, "releases", "old", "bin"))} ${escapeMount(bindAliasSubdir)} rw,relatime - ext4 /dev/sda1 rw\n` +
+      `56 29 0:5 / ${escapeMount(customProcDir)} rw,nosuid,nodev,noexec - proc proc rw\n` +
+      "57 29 0:4 net:[4026532200] /run/netns/docker rw - nsfs nsfs rw\n";
+
+    const procWithBindMounts = await writeFakeProc("proc-bind-mounts", {
+      selfMountinfo: bindMountLines,
+      managerMountinfo: bindMountLines,
+    });
+
+    const procMalformedMountinfo = await writeFakeProc("proc-malformed", {
+      selfMountinfo:
+        "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\nnot-a-valid-mountinfo-line\n",
+    });
+
+    const procOrphanMountinfo = await writeFakeProc("proc-orphan", {
+      selfMountinfo:
+        "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+        "70 999 8:2 / /opt/orphan rw,relatime - ext4 /dev/sdb1 rw\n",
+      managerMountinfo:
+        "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+        "70 999 8:2 / /opt/orphan rw,relatime - ext4 /dev/sdb1 rw\n",
+    });
+
+    const procCyclicMountinfo = await writeFakeProc("proc-cyclic", {
+      selfMountinfo:
+        "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+        "70 71 8:2 / /opt/a rw,relatime - ext4 /dev/sdb1 rw\n" +
+        "71 70 8:2 / /opt/a/b rw,relatime - ext4 /dev/sdb1 rw\n",
+      managerMountinfo:
+        "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+        "70 71 8:2 / /opt/a rw,relatime - ext4 /dev/sdb1 rw\n" +
+        "71 70 8:2 / /opt/a/b rw,relatime - ext4 /dev/sdb1 rw\n",
+    });
+
+    const stackedParent = join(directory, "bun-stacked-srv");
+    const stackedRoot = join(stackedParent, "stargate", "managed");
+    await mkdir(stackedRoot, { recursive: true });
+    const realStackedParent = await realpath(stackedParent);
+    const hiddenAliasDir = join(fakeBinRoot, "hidden-mount-alias");
+    const bunInHiddenAlias = await writeFakeBinary("hidden-mount-alias/bun");
+
+    const hiddenMountLines =
+      "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+      `40 29 8:2 / ${escapeMount(join(realStackedParent, "stargate"))} rw,relatime - ext4 /dev/sdb1 rw\n` +
+      `45 29 8:6 / ${escapeMount(`${realStackedParent}-x`)} rw,relatime - ext4 /dev/sdf1 rw\n` +
+      `41 29 8:3 / ${escapeMount(realStackedParent)} rw,relatime - ext4 /dev/sdc1 rw\n` +
+      `42 29 8:3 /stargate/managed/releases/old/bin ${escapeMount(hiddenAliasDir)} rw,relatime - ext4 /dev/sdc1 rw\n`;
+
+    const procHiddenMount = await writeFakeProc("proc-hidden-mount", {
+      selfMountinfo: hiddenMountLines,
+      managerMountinfo: hiddenMountLines,
+    });
+
+    const overmountAncestorLines =
+      "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+      `41 29 8:2 / ${escapeMount(realStackedParent)} rw,relatime - ext4 /dev/sdb1 rw\n` +
+      `40 41 8:5 / ${escapeMount(join(realStackedParent, "stargate"))} rw,relatime - ext4 /dev/sde1 rw\n` +
+      `43 41 8:3 / ${escapeMount(realStackedParent)} rw,relatime - ext4 /dev/sdc1 rw\n` +
+      `44 29 8:3 /stargate/managed/releases/old/bin ${escapeMount(hiddenAliasDir)} rw,relatime - ext4 /dev/sdc1 rw\n`;
+
+    const procOvermountAncestor = await writeFakeProc(
+      "proc-overmount-ancestor",
+      {
+        selfMountinfo: overmountAncestorLines,
+        managerMountinfo: overmountAncestorLines,
+      },
+    );
+
+    const mixedSettings = {
+      ...config(mixedRoot, false),
+      testCommand: ["bun", "-e", ""],
+    };
+
+    await expect(
+      stageRelease({
+        config: mixedSettings,
+        release,
+        headers,
+        runner: gatewayRunner([bunOld], { [bunOld]: "1.4.4" }),
+        runID: "bun-gateway-old-fresh",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        gatewayUnit: "stargate.service",
+        bunVersion: "1.5.0",
+        procRoot,
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
+    expect(bunCalls).toEqual([]);
+    expect(
+      await lstat(join(mixedRoot, "releases", "0.2.0")).catch(() => null),
+    ).toBeNull();
+
+    // Repointing the gateway unit to Bun 1.5.0 allows fresh staging; default
+    // InstallCommand uses process.execPath while explicit testCommand stays verbatim.
+    const mixedStaged = await stageRelease({
+      config: mixedSettings,
+      release,
+      headers,
+      runner: gatewayRunner([bunNew], { [bunNew]: "1.5.0" }),
+      runID: "bun-gateway-new-fresh",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot,
+    });
+
+    expect(mixedStaged.reused).toBe(false);
+    expect(bunCalls).toEqual([
+      [process.execPath, "install", "--frozen-lockfile"],
+      ["bun", "-e", ""],
+    ]);
+
+    // A symlink to a verified native bun binary (even under
+    // ProtectHome=read-only and PrivateDevices=yes) resolves before probing.
+    const symlinkNewProbes: string[] = [];
+
+    const symlinkNewReused = await stageRelease({
+      config: mixedSettings,
+      release,
+      headers,
+      runner: gatewayRunner(
+        [bunSymlinkNew],
+        { [bunNew]: "1.5.0" },
+        symlinkNewProbes,
+        {
+          ProtectHome: { type: "s", data: "read-only" },
+          PrivateDevices: { type: "b", data: true },
+        },
+      ),
+      runID: "bun-gateway-symlink-new",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot,
+    });
+
+    expect(symlinkNewReused.reused).toBe(true);
+    expect(symlinkNewProbes).toEqual([bunNew]);
+
+    // A path containing a semicolon probes the real executable rather than a
+    // Truncated prefix such as <fakeBinRoot>/bun.
+    const semicolonProbes: string[] = [];
+
+    await expect(
+      stageRelease({
+        config: mixedSettings,
+        release,
+        headers,
+        runner: gatewayRunner(
+          [bunSemicolonOld],
+          {
+            [bunSemicolonDecoy]: "1.5.0",
+            [bunSemicolonOld]: "1.4.4",
+          },
+          semicolonProbes,
+        ),
+        runID: "bun-gateway-semicolon-old",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        gatewayUnit: "stargate.service",
+        bunVersion: "1.5.0",
+        procRoot,
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
+    expect(semicolonProbes).toEqual([bunSemicolonOld]);
+
+    // ...and reuse still rejects if the gateway unit points back to 1.4.4,
+    // Uses a version-suffixed binary or symlink to bun-1.4.4, runs a shell
+    // Wrapper or mise shim even when named `bun`, has multiple ExecStart
+    // Entries, or cannot be inspected via busctl.
+    const unprobedRejects: string[] = [];
+
+    for (const [runID, customRunner] of [
+      [
+        "bun-gateway-old-reused",
+        gatewayRunner([bunOld], { [bunOld]: "1.4.4" }),
+      ],
+      [
+        "bun-gateway-suffixed-old",
+        gatewayRunner([bunSuffixedOld], { [bunSuffixedOld]: "1.4.4" }),
+      ],
+      [
+        "bun-gateway-symlink-old",
+        gatewayRunner([bunSymlinkOld], { [bunSuffixedOld]: "1.4.4" }),
+      ],
+      [
+        "bun-gateway-shell-wrapper-named-bun",
+        gatewayRunner(
+          [bunShellWrapper],
+          { [bunShellWrapper]: "1.5.0" },
+          unprobedRejects,
+        ),
+      ],
+      [
+        "bun-gateway-mise-shim-named-bun",
+        gatewayRunner(
+          [miseShim],
+          { [miseShim]: "1.5.0", [miseReal]: "1.5.0" },
+          unprobedRejects,
+        ),
+      ],
+      [
+        "bun-gateway-wrapper",
+        gatewayRunner(
+          [nonBunWrapper],
+          { [nonBunWrapper]: "1.5.0" },
+          unprobedRejects,
+        ),
+      ],
+      [
+        "bun-gateway-bun-prefixed-wrapper",
+        gatewayRunner(
+          [bunPrefixedWrapper],
+          { [bunPrefixedWrapper]: "1.5.0" },
+          unprobedRejects,
+        ),
+      ],
+      [
+        "bun-gateway-bare-bun",
+        gatewayRunner(["bun"], { bun: "1.5.0" }, unprobedRejects),
+      ],
+      [
+        "bun-gateway-relative-bun",
+        gatewayRunner(["./bin/bun"], { "./bin/bun": "1.5.0" }, unprobedRejects),
+      ],
+      [
+        "bun-gateway-multi-execstart",
+        gatewayRunner(
+          [bunOld, bunNew],
+          {
+            [bunOld]: "1.4.4",
+            [bunNew]: "1.5.0",
+          },
+          unprobedRejects,
+        ),
+      ],
+      [
+        "bun-gateway-busctl-failed",
+        {
+          async run(command, options) {
+            if (command[0] === "busctl") {
+              return { code: 1, stdout: "", stderr: "no user bus" };
+            }
+
+            return runner.run(command, options);
+          },
+        } satisfies CommandRunner,
+      ],
+      [
+        "bun-gateway-bind-paths",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          BindPaths: { type: "a(ssbt)", data: [[bunOld, bunNew, false, 0]] },
+        }),
+      ],
+      [
+        "bun-gateway-bind-ro-paths",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          BindReadOnlyPaths: {
+            type: "a(ssbt)",
+            data: [[bunOld, bunNew, false, 0]],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-root-directory",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          RootDirectory: { type: "s", data: "/srv/chroot" },
+        }),
+      ],
+      [
+        "bun-gateway-root-image",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          RootImage: { type: "s", data: "/srv/root.raw" },
+        }),
+      ],
+      [
+        "bun-gateway-root-mstack",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          RootMStack: { type: "s", data: "/srv/mstack" },
+        }),
+      ],
+      [
+        "bun-gateway-temp-fs",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          TemporaryFileSystem: { type: "a(ss)", data: [["/opt", ""]] },
+        }),
+      ],
+      [
+        "bun-gateway-inaccessible-paths",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          InaccessiblePaths: { type: "as", data: [dirname(bunNew)] },
+        }),
+      ],
+      [
+        "bun-gateway-missing-inaccessible-paths",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          InaccessiblePaths: undefined,
+        }),
+      ],
+      [
+        "bun-gateway-no-exec-paths",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          NoExecPaths: { type: "as", data: [dirname(bunNew)] },
+        }),
+      ],
+      [
+        "bun-gateway-exec-paths",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExecPaths: { type: "as", data: ["/usr/bin"] },
+        }),
+      ],
+      [
+        "bun-gateway-private-tmp-ex",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          PrivateTmpEx: { type: "s", data: "disconnected" },
+        }),
+      ],
+      [
+        "bun-gateway-dev-path",
+        gatewayRunner(
+          ["/dev/runtime/bin/bun"],
+          { "/dev/runtime/bin/bun": "1.5.0" },
+          unprobedRejects,
+          { PrivateDevices: { type: "b", data: true } },
+        ),
+      ],
+      [
+        "bun-gateway-dev-symlink",
+        gatewayRunner(
+          [bunDevLink],
+          { [bunDevLink]: "1.5.0", "/dev/runtime/bin/bun": "1.5.0" },
+          unprobedRejects,
+          { PrivateDevices: { type: "b", data: true } },
+        ),
+      ],
+      [
+        "bun-gateway-missing-private-tmp",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          PrivateTmp: undefined,
+        }),
+      ],
+      [
+        "bun-gateway-missing-protect-home",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ProtectHome: undefined,
+        }),
+      ],
+      [
+        "bun-gateway-exec-start-pre",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExecStartPre: {
+            type: "a(sasbttttuii)",
+            data: [
+              [
+                "/bin/sh",
+                ["/bin/sh", "-c", "cp /old/bun /new/bun"],
+                false,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+              ],
+            ],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-exec-stop",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExecStop: {
+            type: "a(sasbttttuii)",
+            data: [
+              [
+                "/bin/sh",
+                ["/bin/sh", "-c", "true"],
+                false,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+              ],
+            ],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-exec-stop-post",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExecStopPost: {
+            type: "a(sasbttttuii)",
+            data: [
+              [
+                "/bin/sh",
+                ["/bin/sh", "-c", "true"],
+                false,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+              ],
+            ],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-exec-condition",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExecCondition: {
+            type: "a(sasbttttuii)",
+            data: [
+              [
+                "/bin/sh",
+                ["/bin/sh", "-c", "true"],
+                false,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+              ],
+            ],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-missing-exec-start-pre",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExecStartPre: undefined,
+        }),
+      ],
+      [
+        "bun-gateway-mount-images",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          MountImages: {
+            type: "a(ssba(ss))",
+            data: [["/img", "/opt", false, []]],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-extension-images",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExtensionImages: {
+            type: "a(sba(ss))",
+            data: [["/ext.raw", false, []]],
+          },
+        }),
+      ],
+      [
+        "bun-gateway-extension-dirs",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ExtensionDirectories: { type: "as", data: ["/srv/ext"] },
+        }),
+      ],
+      [
+        "bun-gateway-protect-home-tmpfs",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ProtectHome: { type: "s", data: "tmpfs" },
+        }),
+      ],
+      [
+        "bun-gateway-protect-home-yes",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          ProtectHome: { type: "s", data: "yes" },
+        }),
+      ],
+      [
+        "bun-gateway-inside-current",
+        gatewayRunner(
+          [bunInsideCurrent],
+          {
+            [bunInsideCurrent]: "1.5.0",
+            [await realpath(bunInsideCurrent)]: "1.5.0",
+          },
+          unprobedRejects,
+        ),
+      ],
+      [
+        "bun-gateway-via-current-symlink",
+        gatewayRunner(
+          [bunViaCurrent],
+          {
+            [bunViaCurrent]: "1.5.0",
+            [bunNew]: "1.5.0",
+          },
+          unprobedRejects,
+        ),
+      ],
+      [
+        "bun-gateway-trailing-slash-symlink",
+        gatewayRunner(
+          [bunTrailingSlashLink],
+          {
+            [bunTrailingSlashLink]: "1.5.0",
+            [bunNew]: "1.5.0",
+          },
+          unprobedRejects,
+        ),
+      ],
+      [
+        "bun-gateway-proc-self-exe",
+        gatewayRunner(
+          [bunProcSelfLink],
+          {
+            [bunProcSelfLink]: "1.5.0",
+            [process.execPath]: "1.5.0",
+            [await realpath(process.execPath)]: "1.5.0",
+          },
+          unprobedRejects,
+        ),
+      ],
+      [
+        "bun-gateway-private-tmp",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          PrivateTmp: { type: "b", data: true },
+        }),
+      ],
+      [
+        "bun-gateway-zero-manager-pid",
+        {
+          async run(command, options) {
+            if (
+              command[0] === "busctl" &&
+              command[7] === "GetConnectionUnixProcessID"
+            ) {
+              return {
+                code: 0,
+                stdout: '{"type":"u","data":[0]}\n',
+                stderr: "",
+              };
+            }
+
+            if (command[0] === "busctl" && command[7] === "LoadUnit") {
+              return { code: 0, stdout: loadUnitJson, stderr: "" };
+            }
+
+            if (command[0] === "busctl" && command[7] === "GetAll") {
+              return {
+                code: 0,
+                stdout: servicePropsJson([bunNew]),
+                stderr: "",
+              };
+            }
+
+            if (command[0] === bunNew && command[1] === "--version") {
+              unprobedRejects.push(bunNew);
+
+              return { code: 0, stdout: "1.5.0\n", stderr: "" };
+            }
+
+            return runner.run(command, options);
+          },
+        } satisfies CommandRunner,
+      ],
+      [
+        "bun-gateway-nonint-manager-pid",
+        {
+          async run(command, options) {
+            if (
+              command[0] === "busctl" &&
+              command[7] === "GetConnectionUnixProcessID"
+            ) {
+              return {
+                code: 0,
+                stdout: '{"type":"u","data":[1.5]}\n',
+                stderr: "",
+              };
+            }
+
+            if (command[0] === "busctl" && command[7] === "LoadUnit") {
+              return { code: 0, stdout: loadUnitJson, stderr: "" };
+            }
+
+            if (command[0] === "busctl" && command[7] === "GetAll") {
+              return {
+                code: 0,
+                stdout: servicePropsJson([bunNew]),
+                stderr: "",
+              };
+            }
+
+            if (command[0] === bunNew && command[1] === "--version") {
+              unprobedRejects.push(bunNew);
+
+              return { code: 0, stdout: "1.5.0\n", stderr: "" };
+            }
+
+            return runner.run(command, options);
+          },
+        } satisfies CommandRunner,
+      ],
+      [
+        "bun-gateway-bad-manager-pid-type",
+        {
+          async run(command, options) {
+            if (
+              command[0] === "busctl" &&
+              command[7] === "GetConnectionUnixProcessID"
+            ) {
+              return {
+                code: 0,
+                stdout: '{"type":"s","data":"bad"}\n',
+                stderr: "",
+              };
+            }
+
+            return runner.run(command, options);
+          },
+        } satisfies CommandRunner,
+      ],
+      [
+        "bun-gateway-missing-mount-prop",
+        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
+          BindPaths: undefined,
+        }),
+      ],
+      [
+        "bun-gateway-get-all-failed",
+        {
+          async run(command, options) {
+            if (
+              command[0] === "busctl" &&
+              command[7] === "GetConnectionUnixProcessID"
+            ) {
+              return { code: 0, stdout: managerPidJson, stderr: "" };
+            }
+
+            if (command[0] === "busctl" && command[7] === "LoadUnit") {
+              return { code: 0, stdout: loadUnitJson, stderr: "" };
+            }
+
+            if (command[0] === "busctl" && command[7] === "GetAll") {
+              return { code: 1, stdout: "", stderr: "unknown interface" };
+            }
+
+            return runner.run(command, options);
+          },
+        } satisfies CommandRunner,
+      ],
+      [
+        "bun-gateway-bad-unit-path",
+        {
+          async run(command, options) {
+            if (
+              command[0] === "busctl" &&
+              command[7] === "GetConnectionUnixProcessID"
+            ) {
+              return { code: 0, stdout: managerPidJson, stderr: "" };
+            }
+
+            if (command[0] === "busctl" && command[7] === "LoadUnit") {
+              return {
+                code: 0,
+                stdout: '{"type":"o","data":["/unexpected/path"]}\n',
+                stderr: "",
+              };
+            }
+
+            if (command[0] === "busctl" && command[7] === "GetAll") {
+              return {
+                code: 0,
+                stdout: servicePropsJson([bunNew]),
+                stderr: "",
+              };
+            }
+
+            if (command[0] === bunNew && command[1] === "--version") {
+              unprobedRejects.push(bunNew);
+
+              return { code: 0, stdout: "1.5.0\n", stderr: "" };
+            }
+
+            return runner.run(command, options);
+          },
+        } satisfies CommandRunner,
+      ],
+      [
+        "bun-gateway-bad-json",
+        {
+          async run(command, options) {
+            if (
+              command[0] === "busctl" &&
+              command[7] === "GetConnectionUnixProcessID"
+            ) {
+              return { code: 0, stdout: managerPidJson, stderr: "" };
+            }
+
+            if (command[0] === "busctl" && command[7] === "LoadUnit") {
+              return { code: 0, stdout: loadUnitJson, stderr: "" };
+            }
+
+            if (command[0] === "busctl" && command[7] === "GetAll") {
+              return {
+                code: 0,
+                stdout: '{"type":"s","data":"bad"}\n',
+                stderr: "",
+              };
+            }
+
+            return runner.run(command, options);
+          },
+        } satisfies CommandRunner,
+      ],
+      ["bun-gateway-empty-execstart", gatewayRunner([], {})],
+    ] as const) {
+      await expect(
+        stageRelease({
+          config: mixedSettings,
+          release,
+          headers,
+          runner: customRunner,
+          runID,
+          remaining: () => 300_000,
+          signal: AbortSignal.timeout(10_000),
+          gatewayUnit: "stargate.service",
+          bunVersion: "1.5.0",
+          procRoot,
+        }),
+      ).rejects.toMatchObject({ reason: "migration-required" });
+    }
+
+    // Updater mount namespace, root directory, or root mount ID mismatches
+    // (including stacked mounts on `/`) against systemd --user also fail
+    // Closed without probing.
+    for (const [runID, badProcRoot] of [
+      ["bun-updater-diff-mount-ns", procDiffNs],
+      ["bun-updater-diff-root", procDiffRoot],
+      ["bun-updater-diff-root-mount-id", procDiffMountId],
+      ["bun-updater-stacked-root", procStackedRoot],
+      ["bun-updater-malformed-mountinfo", procMalformedMountinfo],
+      ["bun-updater-orphan-mountinfo", procOrphanMountinfo],
+      ["bun-updater-cyclic-mountinfo", procCyclicMountinfo],
+      ["bun-updater-missing-proc", join(mixedRoot, "missing-proc")],
+    ] as const) {
+      await expect(
+        stageRelease({
+          config: mixedSettings,
+          release,
+          headers,
+          runner: gatewayRunner(
+            [bunNew],
+            { [bunNew]: "1.5.0" },
+            unprobedRejects,
+          ),
+          runID,
+          remaining: () => 300_000,
+          signal: AbortSignal.timeout(10_000),
+          gatewayUnit: "stargate.service",
+          bunVersion: "1.5.0",
+          procRoot: badProcRoot,
+        }),
+      ).rejects.toMatchObject({ reason: "migration-required" });
+    }
+
+    // Bind-mount aliases of the managed install root or any release
+    // Subdirectory (from mountinfo) and symlinks traversing a procfs mount
+    // Must all fail closed without probing.
+    for (const [runID, aliasPath] of [
+      ["bun-gateway-bind-alias-root", bunInBindAlias],
+      ["bun-gateway-bind-alias-subdir", bunInSubdirAlias],
+      ["bun-gateway-custom-proc-symlink", bunViaCustomProc],
+    ] as const) {
+      await expect(
+        stageRelease({
+          config: mixedSettings,
+          release,
+          headers,
+          runner: gatewayRunner(
+            [aliasPath],
+            { [aliasPath]: "1.5.0", [bunNew]: "1.5.0" },
+            unprobedRejects,
+          ),
+          runID,
+          remaining: () => 300_000,
+          signal: AbortSignal.timeout(10_000),
+          gatewayUnit: "stargate.service",
+          bunVersion: "1.5.0",
+          procRoot: procWithBindMounts,
+        }),
+      ).rejects.toMatchObject({ reason: "migration-required" });
+    }
+
+    expect(unprobedRejects).toEqual([]);
+
+    // Unrelated Bun paths still succeed when mountinfo includes nsfs entries,
+    // Proc mounts, and release bind mounts elsewhere.
+    const unrelatedWithBindMounts = await stageRelease({
+      config: mixedSettings,
+      release,
+      headers,
+      runner: gatewayRunner([bunNew], { [bunNew]: "1.5.0" }),
+      runID: "bun-gateway-unrelated-with-bind-mounts",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot: procWithBindMounts,
+    });
+
+    expect(unrelatedWithBindMounts.reused).toBe(true);
+
+    // A hidden mount under an overmounted ancestor must not mask the visible
+    // Ancestor filesystem's bind-mount alias of a release subdirectory, while
+    // Unrelated Bun paths still stage cleanly under the same mount table.
+    const stackedSettings = {
+      ...config(stackedRoot, false),
+      testCommand: ["bun", "-e", ""],
+    };
+
+    for (const [runID, stackedProc] of [
+      ["bun-gateway-hidden-sibling-mount", procHiddenMount],
+      ["bun-gateway-overmounted-ancestor", procOvermountAncestor],
+    ] as const) {
+      await expect(
+        stageRelease({
+          config: stackedSettings,
+          release,
+          headers,
+          runner: gatewayRunner(
+            [bunInHiddenAlias],
+            { [bunInHiddenAlias]: "1.5.0" },
+            unprobedRejects,
+          ),
+          runID,
+          remaining: () => 300_000,
+          signal: AbortSignal.timeout(10_000),
+          gatewayUnit: "stargate.service",
+          bunVersion: "1.5.0",
+          procRoot: stackedProc,
+        }),
+      ).rejects.toMatchObject({ reason: "migration-required" });
+    }
+
+    expect(unprobedRejects).toEqual([]);
+
+    const stagedUnderHiddenMount = await stageRelease({
+      config: stackedSettings,
+      release,
+      headers,
+      runner: gatewayRunner([bunNew], { [bunNew]: "1.5.0" }),
+      runID: "bun-gateway-unrelated-under-hidden-mount",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot: procHiddenMount,
+    });
+
+    expect(stagedUnderHiddenMount.reused).toBe(false);
+
+    // An overmounted bind-mount source path on a different disk is not an alias
+    // Of the release root and must not falsely reject an unrelated Bun binary.
+    const overmountedSourceDir = join(fakeBinRoot, "overmounted-storage");
+
+    const bunOnOvermountedDisk = await writeFakeBinary(
+      "overmounted-storage/stargate/bin/bun",
+    );
+
+    const mirrorBase = join(directory, "bun-mirror");
+    const mirrorReleaseRoot = join(mirrorBase, "stargate");
+    await mkdir(mirrorReleaseRoot, { recursive: true });
+    const realMirrorBase = await realpath(mirrorBase);
+
+    const overmountedSourceLines =
+      "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+      `70 29 8:1 ${escapeMount(overmountedSourceDir)} ${escapeMount(realMirrorBase)} rw,relatime - ext4 /dev/sda1 rw\n` +
+      `71 29 8:7 / ${escapeMount(overmountedSourceDir)} rw,relatime - ext4 /dev/sdg1 rw\n`;
+
+    const procOvermountedSource = await writeFakeProc(
+      "proc-overmounted-source",
+      {
+        selfMountinfo: overmountedSourceLines,
+        managerMountinfo: overmountedSourceLines,
+      },
+    );
+
+    const mirrorStaged = await stageRelease({
+      config: {
+        ...config(mirrorReleaseRoot, false),
+        testCommand: ["bun", "-e", ""],
+      },
+      release,
+      headers,
+      runner: gatewayRunner([bunOnOvermountedDisk], {
+        [bunOnOvermountedDisk]: "1.5.0",
+      }),
+      runID: "bun-gateway-overmounted-source-disk",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot: procOvermountedSource,
+    });
+
+    expect(mirrorStaged.reused).toBe(false);
+
+    // Conversely, if a release subdirectory is bind-mounted elsewhere and then
+    // Overmounted inside the release root by a different disk, the old bind
+    // Mount is no longer reachable from the visible release tree and succeeds;
+    // Meanwhile, a live ancestor bind mount of the release root's parent still
+    // Rejects aliases projected into it without probing.
+    const toolsBindDir = join(fakeBinRoot, "overmounted-tools-bind");
+
+    const bunInDetachedTools = await writeFakeBinary(
+      "overmounted-tools-bind/bun",
+    );
+
+    const parentAliasDir = join(fakeBinRoot, "ancestor-parent-alias");
+
+    const bunInParentAlias = await writeFakeBinary(
+      "ancestor-parent-alias/stargate/releases/old/bin/bun",
+    );
+
+    const realMirrorReleaseRoot = await realpath(mirrorReleaseRoot);
+
+    const inverseAndAncestorLines =
+      "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+      `72 29 8:1 ${escapeMount(join(realMirrorReleaseRoot, "tools"))} ${escapeMount(toolsBindDir)} rw,relatime - ext4 /dev/sda1 rw\n` +
+      `73 29 8:8 / ${escapeMount(join(realMirrorReleaseRoot, "tools"))} rw,relatime - ext4 /dev/sdh1 rw\n` +
+      `74 29 8:1 ${escapeMount(realMirrorBase)} ${escapeMount(parentAliasDir)} rw,relatime - ext4 /dev/sda1 rw\n`;
+
+    const procInverseAndAncestor = await writeFakeProc(
+      "proc-inverse-and-ancestor",
+      {
+        selfMountinfo: inverseAndAncestorLines,
+        managerMountinfo: inverseAndAncestorLines,
+      },
+    );
+
+    const detachedToolsReused = await stageRelease({
+      config: {
+        ...config(mirrorReleaseRoot, false),
+        testCommand: ["bun", "-e", ""],
+      },
+      release,
+      headers,
+      runner: gatewayRunner([bunInDetachedTools], {
+        [bunInDetachedTools]: "1.5.0",
+      }),
+      runID: "bun-gateway-detached-overmounted-subdir-bind",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot: procInverseAndAncestor,
+    });
+
+    expect(detachedToolsReused.reused).toBe(true);
+
+    await expect(
+      stageRelease({
+        config: {
+          ...config(mirrorReleaseRoot, false),
+          testCommand: ["bun", "-e", ""],
+        },
+        release,
+        headers,
+        runner: gatewayRunner(
+          [bunInParentAlias],
+          { [bunInParentAlias]: "1.5.0" },
+          unprobedRejects,
+        ),
+        runID: "bun-gateway-projected-ancestor-alias",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        gatewayUnit: "stargate.service",
+        bunVersion: "1.5.0",
+        procRoot: procInverseAndAncestor,
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
+    expect(unprobedRejects).toEqual([]);
+
+    // When `<root>/releases` (or `current`) is a symlink to another directory,
+    // Direct paths and bind-mount aliases of its subdirectories must fail
+    // Closed without probing, while unrelated Bun paths still stage cleanly.
+    const symlinkedRoot = join(directory, "bun-symlinked-releases-root");
+    const externalReleases = join(directory, "bun-external-releases");
+    const externalCurrent = join(directory, "bun-external-current");
+    const externalPrevious = join(directory, "bun-external-previous");
+    await mkdir(symlinkedRoot, { recursive: true });
+    await mkdir(join(externalReleases, "1.2.0", "bin"), { recursive: true });
+    await mkdir(join(externalCurrent, "bin"), { recursive: true });
+    await mkdir(join(externalPrevious, "bin"), { recursive: true });
+    await symlink(externalReleases, join(symlinkedRoot, "releases"));
+    await symlink(externalCurrent, join(symlinkedRoot, "current"));
+    await symlink(externalPrevious, join(symlinkedRoot, "previous"));
+    const realExternalReleases = await realpath(externalReleases);
+    const realExternalCurrent = await realpath(externalCurrent);
+    const realExternalPrevious = await realpath(externalPrevious);
+
+    const bunDirectInExternalReleases = join(
+      realExternalReleases,
+      "1.2.0",
+      "bin",
+      "bun",
+    );
+
+    await writeFile(
+      bunDirectInExternalReleases,
+      new Uint8Array([0x7f, 0x45, 0x4c, 0x46]),
+    );
+    await chmod(bunDirectInExternalReleases, 0o755);
+
+    const externalReleasesBindDir = join(fakeBinRoot, "ext-releases-bind");
+
+    const bunInExternalReleasesBind = await writeFakeBinary(
+      "ext-releases-bind/bun",
+    );
+
+    const externalCurrentBindDir = join(fakeBinRoot, "ext-current-bind");
+
+    const bunInExternalCurrentBind = await writeFakeBinary(
+      "ext-current-bind/bun",
+    );
+
+    const externalPreviousBindDir = join(fakeBinRoot, "ext-previous-bind");
+
+    const bunInExternalPreviousBind = await writeFakeBinary(
+      "ext-previous-bind/bun",
+    );
+
+    const symlinkedReleasesMountLines =
+      "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+      `60 29 8:1 ${escapeMount(join(realExternalReleases, "1.2.0", "bin"))} ${escapeMount(externalReleasesBindDir)} rw,relatime - ext4 /dev/sda1 rw\n` +
+      `61 29 8:1 ${escapeMount(join(realExternalCurrent, "bin"))} ${escapeMount(externalCurrentBindDir)} rw,relatime - ext4 /dev/sda1 rw\n` +
+      `62 29 8:1 ${escapeMount(join(realExternalPrevious, "bin"))} ${escapeMount(externalPreviousBindDir)} rw,relatime - ext4 /dev/sda1 rw\n`;
+
+    const procSymlinkedReleases = await writeFakeProc(
+      "proc-symlinked-releases",
+      {
+        selfMountinfo: symlinkedReleasesMountLines,
+        managerMountinfo: symlinkedReleasesMountLines,
+      },
+    );
+
+    const symlinkedSettings = {
+      ...config(symlinkedRoot, false),
+      testCommand: ["bun", "-e", ""],
+    };
+
+    for (const [runID, aliasPath] of [
+      ["bun-gateway-symlinked-releases-direct", bunDirectInExternalReleases],
+      ["bun-gateway-symlinked-releases-bind", bunInExternalReleasesBind],
+      ["bun-gateway-symlinked-current-bind", bunInExternalCurrentBind],
+      ["bun-gateway-symlinked-previous-bind", bunInExternalPreviousBind],
+    ] as const) {
+      await expect(
+        stageRelease({
+          config: symlinkedSettings,
+          release,
+          headers,
+          runner: gatewayRunner(
+            [aliasPath],
+            { [aliasPath]: "1.5.0" },
+            unprobedRejects,
+          ),
+          runID,
+          remaining: () => 300_000,
+          signal: AbortSignal.timeout(10_000),
+          gatewayUnit: "stargate.service",
+          bunVersion: "1.5.0",
+          procRoot: procSymlinkedReleases,
+        }),
+      ).rejects.toMatchObject({ reason: "migration-required" });
+    }
+
+    expect(unprobedRejects).toEqual([]);
+
+    const stagedWithSymlinkedReleases = await stageRelease({
+      config: symlinkedSettings,
+      release,
+      headers,
+      runner: gatewayRunner([bunNew], { [bunNew]: "1.5.0" }),
+      runID: "bun-gateway-unrelated-symlinked-releases",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot: procSymlinkedReleases,
+    });
+
+    expect(stagedWithSymlinkedReleases.reused).toBe(false);
+
+    // Explicitly configuring ["bun", "install", "--frozen-lockfile"] or
+    // ["bun", "test"] preserves those commands verbatim rather than rewriting
+    // Them to process.execPath.
+    const explicitRoot = await newRoot("bun-explicit-commands");
+
+    const explicitParsed = Schema.decodeUnknownSync(maintenanceSchema)({
+      stargate: {
+        root: explicitRoot,
+        installCommand: ["bun", "install", "--frozen-lockfile"],
+        testCommand: ["bun", "test"],
+      },
+    }).stargate;
+
+    if (!explicitParsed) {
+      throw new Error("missing explicit release configuration");
+    }
+
+    bunCalls.length = 0;
+
+    await stageRelease({
+      config: {
+        ...config(explicitRoot, false),
+        installCommand: explicitParsed.installCommand,
+        testCommand: explicitParsed.testCommand,
+      },
+      release,
+      headers,
+      runner: gatewayRunner([bunNew], { [bunNew]: "1.5.0" }),
+      runID: "bun-explicit-default-match",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot,
+    });
+
+    expect(bunCalls).toEqual([
+      ["bun", "install", "--frozen-lockfile"],
+      ["bun", "test"],
+    ]);
+
+    // Even when the gateway unit executes process.execPath directly, staging
+    // Still probes the binary on disk so an in-place downgrade fails closed.
+    const realExecPath = await realpath(process.execPath);
+    const replacedExecProbes: string[] = [];
+
+    await expect(
+      stageRelease({
+        config: mixedSettings,
+        release,
+        headers,
+        runner: gatewayRunner(
+          [process.execPath],
+          { [process.execPath]: "1.4.4", [realExecPath]: "1.4.4" },
+          replacedExecProbes,
+        ),
+        runID: "bun-gateway-same-binary-replaced",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        gatewayUnit: "stargate.service",
+        procRoot,
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
+    expect(replacedExecProbes).toEqual([realExecPath]);
+
+    const sameBinaryProbes: string[] = [];
+
+    const sameBinaryReused = await stageRelease({
+      config: mixedSettings,
+      release,
+      headers,
+      runner: gatewayRunner(
+        [process.execPath],
+        { [process.execPath]: Bun.version, [realExecPath]: Bun.version },
+        sameBinaryProbes,
+      ),
+      runID: "bun-gateway-same-binary",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      procRoot,
+    });
+
+    expect(sameBinaryReused.reused).toBe(true);
+    expect(sameBinaryProbes).toEqual([realExecPath]);
   });
 });

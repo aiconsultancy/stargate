@@ -12,7 +12,10 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { Result, Schema } from "effect";
-import { settingsPattern } from "../../../../config/settings-schema";
+import {
+  isSettingsDefaultArray,
+  settingsPattern,
+} from "../../../../config/settings-schema";
 import { inspectArchive, verifyExtracted } from "./archive";
 import {
   type GitHubRelease,
@@ -29,6 +32,7 @@ import {
 } from "../exec";
 import { replaceLink } from "../files";
 import { writePluginDigest } from "./plugin-digest";
+import { type CandidateBunInput, requireCandidateBun } from "./release-bun";
 import {
   type ReleaseMetadata,
   metadataFile,
@@ -523,6 +527,12 @@ export async function sameTree(left: string, right: string) {
   );
 }
 
+function resolveStagingCommand(command: readonly string[]): string[] {
+  return isSettingsDefaultArray(command) && command[0] === "bun"
+    ? [process.execPath, ...command.slice(1)]
+    : [...command];
+}
+
 export type StageInput = {
   config: StargateReleaseConfig;
   release: ReleaseCandidate;
@@ -532,6 +542,12 @@ export type StageInput = {
   /** Milliseconds left before the step must stop. */
   remaining: () => number;
   signal: AbortSignal;
+  /** Gateway systemd unit name, to verify its Bun binary before switching. */
+  gatewayUnit?: string;
+  /** Override for tests; defaults to the running Bun interpreter version. */
+  bunVersion?: string;
+  /** Fake `/proc` root for tests; production uses Linux `/proc`. */
+  procRoot?: string;
 };
 
 const minutes = (n: number) => n * 60_000;
@@ -586,6 +602,8 @@ export async function stageRelease(input: StageInput) {
     existing?.version === release.version &&
     existing.verification === "verified"
   ) {
+    await requireCandidateBun(target, { ...input, releaseRoot: config.root });
+
     return { directory: target, metadata: existing, reused: true };
   }
 
@@ -672,6 +690,8 @@ export async function stageRelease(input: StageInput) {
       treeResult = "equal";
     }
 
+    await requireCandidateBun(source, { ...input, releaseRoot: config.root });
+
     if (await lstat(target).catch(() => null)) {
       await rename(
         target,
@@ -687,7 +707,7 @@ export async function stageRelease(input: StageInput) {
     const env = await isolatedEnvironment(staging);
     await must(
       runner,
-      config.installCommand,
+      resolveStagingCommand(config.installCommand),
       {
         cwd: target,
         timeoutMs: budget(input, minutes(15)),
@@ -698,7 +718,7 @@ export async function stageRelease(input: StageInput) {
     );
     await must(
       runner,
-      config.testCommand,
+      resolveStagingCommand(config.testCommand),
       {
         cwd: target,
         timeoutMs: budget(input, minutes(30)),
@@ -901,4 +921,16 @@ export async function pruneReleases(
   }
 
   return removed;
+}
+
+/** Re-verify Bun compatibility for an already staged release before stopping the gateway. */
+export async function verifyStagedReleaseBun(
+  root: string,
+  version: string,
+  input: Omit<CandidateBunInput, "releaseRoot">,
+): Promise<void> {
+  await requireCandidateBun(join(layout(root).releases, version), {
+    ...input,
+    releaseRoot: root,
+  });
 }

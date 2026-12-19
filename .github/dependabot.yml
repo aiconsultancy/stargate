@@ -10,13 +10,16 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 1
-      # Operator-approved immediate updates (November 2026): the Rust
-      # TypeScript checker, the Bun runtime package, and Effect. The Effect
-      # version-alignment group policy above is unchanged.
+      # Operator-approved immediate updates (November 2026; updated December
+      # 2026 for Bun's companion declaration packages): the Rust TypeScript
+      # checker, the Bun runtime and declaration packages, and Effect. The
+      # Effect version-alignment group policy above is unchanged.
       exclude:
         - tsrs
         - "@tsrs/*"
         - bun
+        - "@types/bun"
+        - bun-types
         - effect
         - "@effect/*"
     commit-message:

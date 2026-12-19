@@ -1,6 +1,16 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect, Schema } from "effect";
+import { RuntimeStopped, start, startFailureMessage } from "../src/app/runtime";
+import { manageService } from "../src/app/service";
+import { maintenanceCli } from "../src/automation/maintenance/nightly/cli";
+import {
+  UnsupportedBunError,
+  assertSupportedBun,
+} from "../src/lib/installation-paths";
 import { zodStringRecord } from "./fixtures/zod-string-record";
 
 // An exact release: three numbers, no range.
@@ -220,5 +230,135 @@ test("Dependabot updates OpenCode and Effect together after one day", async () =
   for (const update of updates) {
     expect(update.schedule.interval).toBe("daily");
     expect(update.cooldown["default-days"]).toBe(1);
+  }
+});
+
+test("running Bun, mise pin, packageManager, and startup guard satisfy engines.bun", async () => {
+  const manifest = Schema.decodeUnknownSync(
+    Schema.Struct({
+      engines: Schema.Struct({ bun: Schema.String }),
+      packageManager: Schema.String,
+    }),
+  )(await Bun.file(new URL("../package.json", import.meta.url)).json());
+
+  const mise = Schema.decodeUnknownSync(
+    Schema.Struct({
+      tools: Schema.Struct({ bun: Schema.String }),
+    }),
+  )(
+    Bun.TOML.parse(
+      await Bun.file(new URL("../mise.toml", import.meta.url)).text(),
+    ),
+  );
+
+  const pinned = decodePin(mise.tools.bun);
+  expect(manifest.packageManager).toBe(`bun@${pinned}`);
+  expect(Bun.semver.satisfies(pinned, manifest.engines.bun)).toBe(true);
+  // Runs during nightly release staging so hosts on an older Bun fail closed.
+  expect(Bun.semver.satisfies(Bun.version, manifest.engines.bun)).toBe(true);
+  expect(() => assertSupportedBun(pinned, manifest.engines.bun)).not.toThrow();
+  expect(() => assertSupportedBun("1.4.4", ">=1.5.0")).toThrow(
+    UnsupportedBunError,
+  );
+  expect(() => assertSupportedBun("1.4.4", ">=1.5.0")).toThrow(
+    "Stargate requires Bun >=1.5.0 (running 1.4.4)",
+  );
+
+  // Verify every call site invokes the Bun version guard before side effects.
+  const dir = await mkdtemp(join(tmpdir(), "stargate-bun-guard-"));
+  const unitsDirectory = join(dir, "systemd-user");
+  await mkdir(unitsDirectory, { recursive: true });
+
+  try {
+    const configPath = join(dir, "stargate.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        dataDirectory: join(dir, "data"),
+        maintenance: {
+          enabled: false,
+          report: { bot: "helper", channel: "C123" },
+          droid: {
+            enabled: true,
+            backend: {
+              provider: {
+                baseURL: "http://127.0.0.1:8317/v1",
+                apiKeyEnv: "STARGATE_DROID_TEST_KEY",
+              },
+            },
+          },
+        },
+        bots: [
+          {
+            id: "helper",
+            slack: {
+              appId: "A123",
+              appTokenEnv: "SLACK_APP_TOKEN",
+              botTokenEnv: "SLACK_BOT_TOKEN",
+            },
+            access: { users: ["U123"], channels: ["C123"] },
+            backend: {
+              type: "pi-durable",
+              model: "openai/gpt-5",
+              directory: dir,
+            },
+          },
+        ],
+      }),
+    );
+
+    const systemctlCalls: string[][] = [];
+
+    const fakeRunner = {
+      async run(command: readonly string[]) {
+        systemctlCalls.push([...command]);
+
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    await expect(
+      start(join(dir, "missing.json"), "1.4.4"),
+    ).rejects.toBeInstanceOf(UnsupportedBunError);
+    await expect(
+      manageService("install", join(dir, "missing.json"), "stargate", {
+        bunVersion: "1.4.4",
+        unitsDirectory,
+        runSystemctl: async (...args) => {
+          systemctlCalls.push(["systemctl", "--user", ...args]);
+
+          return { stdout: "" };
+        },
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedBunError);
+    await expect(
+      maintenanceCli("install-timer", {
+        configPath,
+        bunVersion: "1.4.4",
+        unitsDirectory,
+        runner: fakeRunner,
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedBunError);
+    await expect(
+      maintenanceCli("install-droid-timer", {
+        configPath,
+        bunVersion: "1.4.4",
+        unitsDirectory,
+        runner: fakeRunner,
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedBunError);
+    expect(await readdir(unitsDirectory)).toEqual([]);
+    expect(systemctlCalls).toEqual([]);
+
+    const unsupported = new UnsupportedBunError("1.4.4", ">=1.5.0");
+    expect(startFailureMessage(unsupported)).toBe(unsupported.message);
+    expect(
+      startFailureMessage(new RuntimeStopped({ worker: "runtime" })),
+    ).toContain("runtime failure");
+    expect(startFailureMessage(new Error("raw-secret-token"))).not.toContain(
+      "raw-secret-token",
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

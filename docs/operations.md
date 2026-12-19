@@ -131,7 +131,9 @@ No `sudo`. Installation writes `~/.config/systemd/user/stargate.service` and rel
 systemd; it does **not** enable or start the service. The unit uses absolute
 Bun/entrypoint paths, config-directory working directory, private umask, and
 the optional config companion as `EnvironmentFile`. Keep the checkout and
-the Bun executable in place. Reinstall the unit after moving either.
+the Bun executable in place. Reinstall the unit after moving either. When
+upgrading Bun, follow [Upgrading Bun](maintenance.md#upgrading-bun) to repoint
+both the gateway and maintenance units.
 
 Each service install configures one Stargate instance under the current Linux
 user. OpenCode engine provisioning and officer isolation require separate setup.

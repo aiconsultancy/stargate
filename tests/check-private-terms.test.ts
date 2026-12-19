@@ -48,7 +48,7 @@ type Repo = {
     args: string[],
     env?: Record<string, string | undefined>,
     stdin?: string,
-  ) => { code: number; output: string };
+  ) => { code: number | null; output: string };
 };
 
 function repo(): Repo {

@@ -39,7 +39,7 @@ _The monitoring pilot in Subspace, shown with synthetic telemetry._
 
 ## Install
 
-You need Git and [Bun](https://bun.com/) 1.4.4, the version pinned for this
+You need Git and [Bun](https://bun.com/) 1.5.0, the version pinned for this
 project. If you use [mise](https://mise.jdx.dev/), run `mise install bun` once
 you are inside the checkout. Without shell activation, use
 `mise exec -- bun …` for the Bun commands.
