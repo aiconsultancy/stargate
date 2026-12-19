@@ -1354,44 +1354,56 @@ how to resume from the journal. For existing profiles, use
 ## Upgrading Bun
 
 Installed Linux systemd units (`stargate.service`, `stargate-maintenance.service`,
-and `stargate-maintenance-droid.service` if configured) capture the absolute Bun
-binary path at installation time, and `stageRelease` runs `bun install` and
-`bun test` using the updater's running Bun. Installing a newer Bun via `mise`
-does not rewrite existing unit files.
+and `stargate-maintenance-droid.service` if configured, or their custom `--name`
+equivalents) capture the absolute Bun binary path at installation time, and
+`stageRelease` runs `bun install` and `bun test` using the updater's running
+Bun. Installing a newer Bun via `mise` does not rewrite existing unit files.
 
 Release staging checks the candidate's `package.json` `engines.bun` range
-directly (on both fresh staging and reuse of a previously verified release),
-and gateway startup enforces `engines.bun` before acquiring locks or writing
-readiness. For the first upgrade from an older 1.4.4 updater (which predates
-the `stageRelease` engines check), the pre-switch staging safeguard depends on
-the default full `bun test` command running `tests/dependencies.test.ts`.
+directly against both the updater's Bun and the configured gateway unit's Bun
+executable (on both fresh staging and reuse of a previously verified release),
+reporting `migration-required` without switching `current` or marking the
+release known-bad when either binary is too old. Gateway startup also enforces
+`engines.bun` before acquiring locks or writing readiness. For the first
+upgrade from an older 1.4.4 updater (which predates the `stageRelease` engines
+check), the pre-switch staging safeguard depends on the default full `bun test`
+command running `tests/dependencies.test.ts`.
 
-If only the maintenance unit is repointed (or a custom `testCommand` skips
-`tests/dependencies.test.ts` on an older updater), staging can pass while
-`stargate.service` on the old Bun exits on startup with `UnsupportedBunError`,
-triggers rollback, and marks that release known-bad (`failedReleases`). After
-repointing `stargate.service`, recover with:
+If an older updater or a custom gateway wrapper bypasses staging checks while
+`stargate.service` still runs an older Bun, gateway startup exits with
+`UnsupportedBunError`, triggers rollback, and marks that release known-bad
+(`failedReleases`). After repointing `stargate.service`, when `current` is a
+verified managed release, recover with:
 
 ```sh
 "$NEW_BUN" "$root/current/src/main.ts" maintenance update --version X.Y.Z --now --retry-failed --config "$config"
 ```
 
+If rollback restored an _adopted_ release (the first update after
+[migration](#migration-of-an-existing-install)), `maintenance update --now`
+refuses to run from an adopted baseline; either wait for the next release or
+install the target release manually per
+[Runbook: install a release by hand](#runbook-install-a-release-by-hand).
+
 Before upgrading to a Stargate release that raises `engines.bun`, repoint the
 host at an idle boundary:
 
-1. **Pause maintenance timers and wait for any active run.** Record which
-   timers are currently enabled, disable them first, and confirm no maintenance
-   or recovery service is running before touching any unit file:
+1. **Pause maintenance timers and wait for any active run.** Substitute your
+   installed unit names if you used `--name`. Record which timers are currently
+   enabled, disable them first, do not start a manual `maintenance update --now`
+   during the cutover, and confirm no maintenance, droid, or transient update
+   unit (including its recovery hook) is active before touching any unit file:
 
    ```sh
    systemctl --user is-enabled stargate-maintenance.timer stargate-maintenance-droid.timer || true
    systemctl --user disable --now stargate-maintenance.timer
    systemctl --user disable --now stargate-maintenance-droid.timer 2>/dev/null || true
    systemctl --user is-active stargate-maintenance.service stargate-maintenance-droid.service || true
+   systemctl --user list-units --type=service --state=activating,active,deactivating 'stargate-update-*.service'
    ```
 
-   Wait until `is-active` reports inactive for every maintenance unit (and any
-   `stargate-maintenance-update.service`) before continuing.
+   Wait until every maintenance service is inactive and no `stargate-update-*.service`
+   unit is listed before continuing.
 
 2. **Install the required Bun release explicitly** and verify its absolute path
    and version before changing any unit (do not rely on unqualified `mise which
@@ -1432,10 +1444,12 @@ host at an idle boundary:
    systemctl --user status stargate.service
    ```
 
-5. **Verify every unit and restore only the previously enabled timers:**
+5. **Verify every unit and restore only the previously enabled timers**
+   (include `stargate-maintenance-droid.service` when installed, and substitute
+   custom `--name` unit names):
 
    ```sh
-   systemctl --user cat stargate.service stargate-maintenance.service | grep -E 'ExecStart|ExecStopPost|PATH='
+   systemctl --user cat stargate.service stargate-maintenance.service stargate-maintenance-droid.service 2>/dev/null | grep -E 'ExecStart|ExecStopPost|PATH='
    "$NEW_BUN" "$root/current/src/main.ts" maintenance plan --config "$config"
    ```
 

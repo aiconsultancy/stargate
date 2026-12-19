@@ -906,6 +906,87 @@ describe("Stargate release update", () => {
         bunVersion: "1.4.4",
       }),
     ).rejects.toMatchObject({ reason: "migration-required" });
+
+    // Even with a 1.5.0 updater, a gateway unit still pinned to Bun 1.4.4 fails
+    // Staging as migration-required on both fresh and reused releases.
+    const gatewayRunner = (
+      gatewayBunPath: string,
+      gatewayBunVersion: string,
+    ): CommandRunner => ({
+      async run(command, options) {
+        if (
+          command[0] === "systemctl" &&
+          command[1] === "--user" &&
+          command[2] === "show"
+        ) {
+          return {
+            code: 0,
+            stdout: `{ path=${gatewayBunPath} ; argv[]=${gatewayBunPath} /srv/stargate/current/src/main.ts start ; ignore_errors=no ; }\n`,
+            stderr: "",
+          };
+        }
+
+        if (command[0] === gatewayBunPath && command[1] === "--version") {
+          return { code: 0, stdout: `${gatewayBunVersion}\n`, stderr: "" };
+        }
+
+        return runner.run(command, options);
+      },
+    });
+
+    const mixedRoot = await newRoot("bun-mixed-gateway");
+
+    const mixedSettings = {
+      ...config(mixedRoot, false),
+      testCommand: ["bun", "-e", ""],
+    };
+
+    await expect(
+      stageRelease({
+        config: mixedSettings,
+        release,
+        headers,
+        runner: gatewayRunner("/opt/bun-1.4.4/bin/bun", "1.4.4"),
+        runID: "bun-gateway-old-fresh",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        gatewayUnit: "stargate.service",
+        bunVersion: "1.5.0",
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
     expect(bunCalls).toEqual([]);
+    expect(
+      await lstat(join(mixedRoot, "releases", "0.2.0")).catch(() => null),
+    ).toBeNull();
+
+    // Repointing the gateway unit to Bun 1.5.0 allows fresh staging...
+    const mixedStaged = await stageRelease({
+      config: mixedSettings,
+      release,
+      headers,
+      runner: gatewayRunner("/opt/bun-1.5.0/bin/bun", "1.5.0"),
+      runID: "bun-gateway-new-fresh",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+    });
+
+    expect(mixedStaged.reused).toBe(false);
+
+    // ...and reuse still rejects if the gateway unit points back to 1.4.4.
+    await expect(
+      stageRelease({
+        config: mixedSettings,
+        release,
+        headers,
+        runner: gatewayRunner("/opt/bun-1.4.4/bin/bun", "1.4.4"),
+        runID: "bun-gateway-old-reused",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        gatewayUnit: "stargate.service",
+        bunVersion: "1.5.0",
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
   });
 });

@@ -141,8 +141,6 @@ import {
   buildUpdateSnapshot,
 } from "../automation/maintenance/update-notice";
 
-export { UnsupportedBunError };
-
 function slackHumanCheck(
   team: string,
   lookup: (user: string, signal: AbortSignal) => Promise<unknown> | undefined,

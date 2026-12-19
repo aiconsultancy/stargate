@@ -1506,28 +1506,22 @@ export async function runMaintenance(
     };
 
     // ---- Prepare: nothing live changes ---------------------------------
-    let staged: string | undefined;
-
-    if (stargate && m.stargate) {
-      try {
-        staged = (
-          await stageRelease({
-            config: m.stargate,
-            release: stargate.candidate,
-            headers: stargate.headers,
-            runner: run,
-            runID,
-            remaining,
-            signal,
-          })
-        ).metadata.version;
-        rec.step("stargate-stage", "ok");
-      } catch (error) {
-        signal.throwIfAborted();
-        rec.step("stargate-stage", "failed", reasonOf(error));
-        rec.update("stargate", { status: "failed", reason: reasonOf(error) });
-      }
-    }
+    const staged =
+      stargate && m.stargate
+        ? await stageStargateCandidate(
+            {
+              config: m.stargate,
+              release: stargate.candidate,
+              headers: stargate.headers,
+              runner: run,
+              runID,
+              remaining,
+              signal,
+              gatewayUnit: m.services.gateway,
+            },
+            rec,
+          )
+        : undefined;
 
     let proxyDigest: { asset: string; binary: string } | undefined;
 
@@ -2222,5 +2216,23 @@ export async function acceptCurrent(
     };
   } finally {
     held.close();
+  }
+}
+
+async function stageStargateCandidate(
+  input: Parameters<typeof stageRelease>[0],
+  rec: ReportRecorder,
+): Promise<string | undefined> {
+  try {
+    const version = (await stageRelease(input)).metadata.version;
+    rec.step("stargate-stage", "ok");
+
+    return version;
+  } catch (error) {
+    input.signal.throwIfAborted();
+    rec.step("stargate-stage", "failed", reasonOf(error));
+    rec.update("stargate", { status: "failed", reason: reasonOf(error) });
+
+    return;
   }
 }

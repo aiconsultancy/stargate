@@ -531,7 +531,76 @@ const candidateEnginesSchema = Schema.Struct({
   ),
 });
 
-async function requireCandidateBun(directory: string, version = Bun.version) {
+/** Extract the last effective `path=...` executable from `systemctl show -p ExecStart --value`. */
+function gatewayUnitExecutable(execStart: string): string | undefined {
+  let executable: string | undefined;
+
+  for (const match of execStart.matchAll(/\{\s*path=([^;\n]+?)\s*;/g)) {
+    const candidate = match[1]?.trim();
+
+    if (candidate) {
+      executable = candidate;
+    }
+  }
+
+  return executable;
+}
+
+async function checkGatewayUnitBun(
+  input: StageInput,
+  required: string,
+): Promise<void> {
+  if (!input.gatewayUnit) {
+    return;
+  }
+
+  input.signal.throwIfAborted();
+
+  const shown = await input.runner.run(
+    [
+      "systemctl",
+      "--user",
+      "show",
+      "--property=ExecStart",
+      "--value",
+      input.gatewayUnit,
+    ],
+    { timeoutMs: 5000 },
+  );
+
+  if (shown.code !== 0) {
+    return;
+  }
+
+  const executable = gatewayUnitExecutable(shown.stdout);
+
+  if (!executable || basename(executable) !== "bun") {
+    return;
+  }
+
+  if (executable === process.execPath && input.bunVersion === undefined) {
+    return;
+  }
+
+  input.signal.throwIfAborted();
+
+  const probed = await input.runner.run([executable, "--version"], {
+    timeoutMs: 5000,
+    inheritEnv: false,
+  });
+
+  const version = probed.stdout.trim();
+
+  if (
+    probed.code !== 0 ||
+    !/^\d+\.\d+\.\d+/.test(version) ||
+    !Bun.semver.satisfies(version, required)
+  ) {
+    throw new StepError("migration-required");
+  }
+}
+
+async function requireCandidateBun(directory: string, input: StageInput) {
   const manifest: unknown = await Bun.file(join(directory, "package.json"))
     .json()
     .catch(() => null);
@@ -548,9 +617,17 @@ async function requireCandidateBun(directory: string, version = Bun.version) {
 
   const required = decoded.success.engines?.bun;
 
-  if (required !== undefined && !Bun.semver.satisfies(version, required)) {
+  if (required === undefined) {
+    return;
+  }
+
+  const version = input.bunVersion ?? Bun.version;
+
+  if (!Bun.semver.satisfies(version, required)) {
     throw new StepError("migration-required");
   }
+
+  await checkGatewayUnitBun(input, required);
 }
 
 export type StageInput = {
@@ -562,6 +639,8 @@ export type StageInput = {
   /** Milliseconds left before the step must stop. */
   remaining: () => number;
   signal: AbortSignal;
+  /** Gateway systemd unit name, to verify its Bun binary before switching. */
+  gatewayUnit?: string;
   /** Override for tests; defaults to the running Bun interpreter version. */
   bunVersion?: string;
 };
@@ -618,7 +697,7 @@ export async function stageRelease(input: StageInput) {
     existing?.version === release.version &&
     existing.verification === "verified"
   ) {
-    await requireCandidateBun(target, input.bunVersion);
+    await requireCandidateBun(target, input);
 
     return { directory: target, metadata: existing, reused: true };
   }
@@ -706,7 +785,7 @@ export async function stageRelease(input: StageInput) {
       treeResult = "equal";
     }
 
-    await requireCandidateBun(source, input.bunVersion);
+    await requireCandidateBun(source, input);
 
     if (await lstat(target).catch(() => null)) {
       await rename(

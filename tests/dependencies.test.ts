@@ -266,6 +266,8 @@ test("running Bun, mise pin, packageManager, and startup guard satisfy engines.b
 
   // Verify every call site invokes the Bun version guard before side effects.
   const dir = await mkdtemp(join(tmpdir(), "stargate-bun-guard-"));
+  const previousHome = process.env["HOME"];
+  process.env["HOME"] = dir;
 
   try {
     const configPath = join(dir, "stargate.json");
@@ -330,6 +332,12 @@ test("running Bun, mise pin, packageManager, and startup guard satisfy engines.b
       "raw-secret-token",
     );
   } finally {
+    if (previousHome === undefined) {
+      delete process.env["HOME"];
+    } else {
+      process.env["HOME"] = previousHome;
+    }
+
     await rm(dir, { recursive: true, force: true });
   }
 });
