@@ -3022,6 +3022,131 @@ describe("operator update", () => {
 
     expect(statusOf(upgraded, "stargate")).toBe("updated");
     expect((await live()).release).toBe("releases/0.2.0");
+
+    // On a scheduled run with draining off, work that arrives during the
+    // Pre-stop Bun recheck must be caught by idle-before-stop so the gateway
+    // Is never stopped.
+    {
+      const scheduled = await install(
+        {
+          components: {
+            stargate: true,
+            cliproxyapi: false,
+            agentClis: false,
+            models: false,
+          },
+        },
+        false,
+      );
+
+      fixture.commands = [];
+      let scheduledProbes = 0;
+
+      const baseScheduledRunner = withGatewayProbe(
+        servicePropsResult([bunNew]),
+        { [bunNew]: "1.5.0" },
+      );
+
+      const workDuringRecheckRunner: CommandRunner = {
+        async run(command, options) {
+          if (command[0] === bunNew && command[1] === "--version") {
+            fixture.commands.push([...command]);
+            scheduledProbes++;
+
+            if (scheduledProbes === 2) {
+              const store = openStore(
+                join(scheduled.config.dataDirectory, "stargate.sqlite"),
+              );
+
+              store.enqueue({
+                eventId: "E-bun-recheck",
+                botKey: "k",
+                conversation: '["k","C123","3.0"]',
+                channel: "C123",
+                thread: "3.0",
+                user: "U123",
+                text: "arrived during recheck",
+              });
+              store.close();
+            }
+
+            return ok("1.5.0\n");
+          }
+
+          return baseScheduledRunner.run(command, options);
+        },
+      };
+
+      const { report: deferredReport } = await run(
+        scheduled.config,
+        scheduled.path,
+        "run",
+        { runner: workDuringRecheckRunner, procRoot },
+      );
+
+      expect(scheduledProbes).toBe(2);
+      expect(deferredReport).toMatchObject({
+        outcome: "deferred",
+        reason: "busy-gateway",
+      });
+      expect(commands("systemctl --user stop")).toEqual([]);
+      expect((await live()).release).toBe("releases/old");
+    }
+
+    // In a mixed scheduled run, a failed pre-stop Bun recheck drops only the
+    // Stargate release without switching current or marking it known-bad,
+    // While the remaining component update still completes.
+    {
+      const mixed = await install(
+        {
+          components: {
+            stargate: true,
+            cliproxyapi: false,
+            agentClis: true,
+            models: false,
+          },
+        },
+        false,
+      );
+
+      fixture.commands = [];
+      let mixedProbes = 0;
+
+      const baseMixedRunner = withGatewayProbe(servicePropsResult([bunNew]), {
+        [bunNew]: "1.5.0",
+      });
+
+      const mixedRecheckRunner: CommandRunner = {
+        async run(command, options) {
+          if (command[0] === bunNew && command[1] === "--version") {
+            fixture.commands.push([...command]);
+            mixedProbes++;
+
+            return ok(mixedProbes === 1 ? "1.5.0\n" : "1.4.4\n");
+          }
+
+          return baseMixedRunner.run(command, options);
+        },
+      };
+
+      const { report: mixedReport } = await run(
+        mixed.config,
+        mixed.path,
+        "run",
+        { runner: mixedRecheckRunner, procRoot },
+      );
+
+      expect(mixedProbes).toBe(2);
+      expect(statusOf(mixedReport, "stargate")).toBe("failed");
+      expect(
+        mixedReport.components.find((c) => c.id === "stargate")?.reason,
+      ).toBe("migration-required");
+      expect(statusOf(mixedReport, "npm:@opencode/cli")).toBe("updated");
+      expect((await live()).release).toBe("releases/old");
+      expect(
+        (await readState(mixed.config.dataDirectory)).failedReleases["0.2.0"],
+      ).toBeUndefined();
+    }
   });
 
   test("a release that cannot be verified is not installed", async () => {

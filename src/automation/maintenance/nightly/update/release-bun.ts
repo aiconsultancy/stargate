@@ -477,7 +477,11 @@ function collectMountForbiddenRoots(
         forbidden.add(entry.mountPoint);
       } else if (isInsideDirectory(backing.path, entry.mntRoot)) {
         const rel = relative(entry.mntRoot, backing.path);
-        forbidden.add(rel ? join(entry.mountPoint, rel) : entry.mountPoint);
+        const projected = rel ? join(entry.mountPoint, rel) : entry.mountPoint;
+
+        if (findCoveringMount(mounts, projected) === entry) {
+          forbidden.add(projected);
+        }
       }
     }
   }

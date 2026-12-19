@@ -1947,6 +1947,52 @@ describe("Stargate release update", () => {
 
     expect(stagedUnderHiddenMount.reused).toBe(false);
 
+    // An overmounted bind-mount source path on a different disk is not an alias
+    // Of the release root and must not falsely reject an unrelated Bun binary.
+    const overmountedSourceDir = join(fakeBinRoot, "overmounted-storage");
+
+    const bunOnOvermountedDisk = await writeFakeBinary(
+      "overmounted-storage/stargate/bin/bun",
+    );
+
+    const mirrorBase = join(directory, "bun-mirror");
+    const mirrorReleaseRoot = join(mirrorBase, "stargate");
+    await mkdir(mirrorReleaseRoot, { recursive: true });
+    const realMirrorBase = await realpath(mirrorBase);
+
+    const overmountedSourceLines =
+      "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+      `70 29 8:1 ${escapeMount(overmountedSourceDir)} ${escapeMount(realMirrorBase)} rw,relatime - ext4 /dev/sda1 rw\n` +
+      `71 29 8:7 / ${escapeMount(overmountedSourceDir)} rw,relatime - ext4 /dev/sdg1 rw\n`;
+
+    const procOvermountedSource = await writeFakeProc(
+      "proc-overmounted-source",
+      {
+        selfMountinfo: overmountedSourceLines,
+        managerMountinfo: overmountedSourceLines,
+      },
+    );
+
+    const mirrorStaged = await stageRelease({
+      config: {
+        ...config(mirrorReleaseRoot, false),
+        testCommand: ["bun", "-e", ""],
+      },
+      release,
+      headers,
+      runner: gatewayRunner([bunOnOvermountedDisk], {
+        [bunOnOvermountedDisk]: "1.5.0",
+      }),
+      runID: "bun-gateway-overmounted-source-disk",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot: procOvermountedSource,
+    });
+
+    expect(mirrorStaged.reused).toBe(false);
+
     // When `<root>/releases` (or `current`) is a symlink to another directory,
     // Direct paths and bind-mount aliases of its subdirectories must fail
     // Closed without probing, while unrelated Bun paths still stage cleanly.

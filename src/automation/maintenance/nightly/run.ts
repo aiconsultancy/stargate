@@ -740,6 +740,21 @@ export async function runMaintenance(
 
       signal.throwIfAborted();
 
+      const gatewayUnit = m.services.gateway;
+
+      if (staged && m.stargate) {
+        staged = await recheckStagedBun(
+          m.stargate.root,
+          staged,
+          { runner: run, signal, gatewayUnit, procRoot: deps.procRoot },
+          rec,
+        );
+
+        if (!staged && !proxyDigest && !cliChanged && !modelWork()) {
+          return;
+        }
+      }
+
       const restartNeeded =
         !gatewayOnly &&
         (cliChanged ||
@@ -764,21 +779,6 @@ export async function runMaintenance(
 
       // Gate 2 right before the stop; gate 3 after it (work cannot arrive).
       await gate("idle-before-stop");
-      const gatewayUnit = m.services.gateway;
-
-      if (staged && m.stargate) {
-        staged = await recheckStagedBun(
-          m.stargate.root,
-          staged,
-          { runner: run, signal, gatewayUnit, procRoot: deps.procRoot },
-          rec,
-        );
-
-        if (!staged && !proxyDigest && !cliChanged && !modelWork()) {
-          return;
-        }
-      }
-
       await stopGatewayIfRunning(run, gatewayUnit, journal, rec);
 
       await gate("idle-after-stop");
