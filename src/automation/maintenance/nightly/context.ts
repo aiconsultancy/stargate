@@ -26,6 +26,8 @@ export type Dependencies = {
   cleanup?: typeof runCleanup;
   /** Isolated barrier directory for tests; production uses the host/user scope. */
   drainDirectory?: string;
+  /** Fake `/proc` root for tests; production uses Linux `/proc`. */
+  procRoot?: string;
 };
 
 export const defaultDependencies: Dependencies = {

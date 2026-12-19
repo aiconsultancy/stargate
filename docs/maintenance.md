@@ -184,48 +184,48 @@ Add a top-level `maintenance` section to `stargate.json`. The schema is strict;
 }
 ```
 
-| Setting                                           | Default                                                             | Meaning                                                                                                             |
-| ------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                                         | `false`                                                             | `run` refuses to start when false. `plan` and `update` always work.                                                 |
-| `drain.enabled`                                   | `false`                                                             | Announce and hold new work before a restarting run, including `update --now` and `run --outside-window`.            |
-| `drain.deadlineMinutes`                           | `10`                                                                | Maximum drain wait, 1–1440 minutes, bounded by this run's remaining apply window.                                   |
-| `installID`                                       | hash of host and config path                                        | Stable identity for jitter and reports.                                                                             |
-| `window.start`, `window.end`                      | `00:00`, `01:00`                                                    | Local wall-clock times; the end can be after midnight.                                                              |
-| `window.timeZone`                                 | `Europe/London`                                                     | IANA zone. Daylight saving time applies.                                                                            |
-| `window.jitterMinutes`                            | `15`                                                                | Maximum per-install start delay.                                                                                    |
-| `window.reserveMinutes`                           | `10`                                                                | No new change starts in the last N minutes; they are kept for rollback.                                             |
-| `components.*`                                    | `false`                                                             | `stargate`, `cliproxyapi`, `agentClis`, `models`. Each needs its section.                                           |
-| `report`                                          | none                                                                | Bot and channel for the Slack summary. The channel must be allowed for the bot.                                     |
-| `services.gateway`                                | `stargate.service`                                                  | User unit of this gateway.                                                                                          |
-| `services.openCodeRestart`                        | `systemctl --user restart opencode2.service`                        | Command that restarts the shared OpenCode server.                                                                   |
-| `idle.pollSeconds`                                | `30`                                                                | Idle-gate poll interval.                                                                                            |
-| `idle.cronHorizonMinutes`                         | `10`                                                                | A cron schedule due within this time blocks maintenance. See [Idle gate](#idle-gate).                               |
-| `proxy.url`, `proxy.clientKeyFile`                | loopback `:8317`, required                                          | CLIProxyAPI endpoint and its private client-key file (mode 0600).                                                   |
-| `stargate.root`                                   | required                                                            | Install root. See [install layout](#install-layout).                                                                |
-| `stargate.repository`, `stargate.branch`          | `aiconsultancy/stargate`, `main`                                    | Release source.                                                                                                     |
-| `stargate.tokenEnv`                               | none                                                                | Environment variable with a read-only GitHub token. Without it, Stargate uses `gh auth token` if `gh` is available. |
-| `stargate.author`                                 | `github-actions[bot]`                                               | The only accepted release and asset author.                                                                         |
-| `stargate.checkout`                               | none (required)                                                     | Local clone (bare is fine) for the tree comparison. Without it the update fails closed (`not-configured`).          |
-| `stargate.requireTreeCheck`                       | `true`                                                              | `false` accepts releases without the tree comparison. Not recommended: see [Stargate releases](#stargate-releases). |
-| `stargate.coolOffHours`                           | `0`                                                                 | Release age before install. Stargate releases are this project's own CI output.                                     |
-| `stargate.keep`                                   | `3`                                                                 | Managed releases kept, always including `current` and `previous`.                                                   |
-| `stargate.installCommand`, `stargate.testCommand` | `bun install --frozen-lockfile`, `bun test`                         | Run in the new release directory before the switch.                                                                 |
-| `cliproxyapi.link`                                | required                                                            | Stable symlink that the proxy unit's `ExecStart` runs.                                                              |
-| `cliproxyapi.binary`                              | required                                                            | Installed binary path with `{version}`.                                                                             |
-| `cliproxyapi.asset`                               | `CLIProxyAPI_{version}_linux_amd64.tar.gz`                          | Release asset to download; its GitHub SHA-256 digest is pinned.                                                     |
-| `cliproxyapi.executable`                          | `cli-proxy-api`                                                     | Executable inside the asset, installed as `binary`.                                                                 |
-| `cliproxyapi.coolOffHours`                        | `24`                                                                | Minimum age of the release and of each of its assets.                                                               |
-| `agentClis.prefix`                                | required                                                            | npm global prefix.                                                                                                  |
-| `agentClis.packages`                              | the four CLIs below                                                 | `{ name, command }` pairs.                                                                                          |
-| `agentClis.allowScripts`                          | `@opencode/cli`, `@anthropic-ai/claude-code`, `protobufjs`, `koffi` | Only these may run install scripts (`--strict-allow-scripts`); empty: `--ignore-scripts`.                           |
-| `agentClis.lockFile`                              | none                                                                | Shared `flock` lock of an existing updater.                                                                         |
-| `agentClis.coolOffHours`                          | `24`                                                                | Minimum npm publication age, also for dependencies (`--before`).                                                    |
-| `models.families`                                 | Claude Opus, Sonnet, Haiku; GPT Sol, Terra, Luna                    | Families that can move automatically.                                                                               |
-| `models.providers`                                | `openai-proxy`, `claude-proxy`                                      | OpenCode providers that route through the proxy.                                                                    |
-| `models.agentProfiles`                            | none                                                                | Global child-agent profiles directory.                                                                              |
-| `models.teamFiles`                                | `[]`                                                                | Team JSON files whose models follow upgrades.                                                                       |
-| `models.probes`                                   | `2`                                                                 | Maximum health probes per current model and night.                                                                  |
-| `droid`                                           | none                                                                | Monitoring agent; see [Maintenance droid](#maintenance-droid).                                                      |
+| Setting                                           | Default                                                             | Meaning                                                                                                                                           |
+| ------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                                         | `false`                                                             | `run` refuses to start when false. `plan` and `update` always work.                                                                               |
+| `drain.enabled`                                   | `false`                                                             | Announce and hold new work before a restarting run, including `update --now` and `run --outside-window`.                                          |
+| `drain.deadlineMinutes`                           | `10`                                                                | Maximum drain wait, 1–1440 minutes, bounded by this run's remaining apply window.                                                                 |
+| `installID`                                       | hash of host and config path                                        | Stable identity for jitter and reports.                                                                                                           |
+| `window.start`, `window.end`                      | `00:00`, `01:00`                                                    | Local wall-clock times; the end can be after midnight.                                                                                            |
+| `window.timeZone`                                 | `Europe/London`                                                     | IANA zone. Daylight saving time applies.                                                                                                          |
+| `window.jitterMinutes`                            | `15`                                                                | Maximum per-install start delay.                                                                                                                  |
+| `window.reserveMinutes`                           | `10`                                                                | No new change starts in the last N minutes; they are kept for rollback.                                                                           |
+| `components.*`                                    | `false`                                                             | `stargate`, `cliproxyapi`, `agentClis`, `models`. Each needs its section.                                                                         |
+| `report`                                          | none                                                                | Bot and channel for the Slack summary. The channel must be allowed for the bot.                                                                   |
+| `services.gateway`                                | `stargate.service`                                                  | User unit of this gateway.                                                                                                                        |
+| `services.openCodeRestart`                        | `systemctl --user restart opencode2.service`                        | Command that restarts the shared OpenCode server.                                                                                                 |
+| `idle.pollSeconds`                                | `30`                                                                | Idle-gate poll interval.                                                                                                                          |
+| `idle.cronHorizonMinutes`                         | `10`                                                                | A cron schedule due within this time blocks maintenance. See [Idle gate](#idle-gate).                                                             |
+| `proxy.url`, `proxy.clientKeyFile`                | loopback `:8317`, required                                          | CLIProxyAPI endpoint and its private client-key file (mode 0600).                                                                                 |
+| `stargate.root`                                   | required                                                            | Install root. See [install layout](#install-layout).                                                                                              |
+| `stargate.repository`, `stargate.branch`          | `aiconsultancy/stargate`, `main`                                    | Release source.                                                                                                                                   |
+| `stargate.tokenEnv`                               | none                                                                | Environment variable with a read-only GitHub token. Without it, Stargate uses `gh auth token` if `gh` is available.                               |
+| `stargate.author`                                 | `github-actions[bot]`                                               | The only accepted release and asset author.                                                                                                       |
+| `stargate.checkout`                               | none (required)                                                     | Local clone (bare is fine) for the tree comparison. Without it the update fails closed (`not-configured`).                                        |
+| `stargate.requireTreeCheck`                       | `true`                                                              | `false` accepts releases without the tree comparison. Not recommended: see [Stargate releases](#stargate-releases).                               |
+| `stargate.coolOffHours`                           | `0`                                                                 | Release age before install. Stargate releases are this project's own CI output.                                                                   |
+| `stargate.keep`                                   | `3`                                                                 | Managed releases kept, always including `current` and `previous`.                                                                                 |
+| `stargate.installCommand`, `stargate.testCommand` | `bun install --frozen-lockfile`, `bun test`                         | Run in the new release directory before the switch (omitted defaults execute the updater's own Bun binary; explicit overrides run as configured). |
+| `cliproxyapi.link`                                | required                                                            | Stable symlink that the proxy unit's `ExecStart` runs.                                                                                            |
+| `cliproxyapi.binary`                              | required                                                            | Installed binary path with `{version}`.                                                                                                           |
+| `cliproxyapi.asset`                               | `CLIProxyAPI_{version}_linux_amd64.tar.gz`                          | Release asset to download; its GitHub SHA-256 digest is pinned.                                                                                   |
+| `cliproxyapi.executable`                          | `cli-proxy-api`                                                     | Executable inside the asset, installed as `binary`.                                                                                               |
+| `cliproxyapi.coolOffHours`                        | `24`                                                                | Minimum age of the release and of each of its assets.                                                                                             |
+| `agentClis.prefix`                                | required                                                            | npm global prefix.                                                                                                                                |
+| `agentClis.packages`                              | the four CLIs below                                                 | `{ name, command }` pairs.                                                                                                                        |
+| `agentClis.allowScripts`                          | `@opencode/cli`, `@anthropic-ai/claude-code`, `protobufjs`, `koffi` | Only these may run install scripts (`--strict-allow-scripts`); empty: `--ignore-scripts`.                                                         |
+| `agentClis.lockFile`                              | none                                                                | Shared `flock` lock of an existing updater.                                                                                                       |
+| `agentClis.coolOffHours`                          | `24`                                                                | Minimum npm publication age, also for dependencies (`--before`).                                                                                  |
+| `models.families`                                 | Claude Opus, Sonnet, Haiku; GPT Sol, Terra, Luna                    | Families that can move automatically.                                                                                                             |
+| `models.providers`                                | `openai-proxy`, `claude-proxy`                                      | OpenCode providers that route through the proxy.                                                                                                  |
+| `models.agentProfiles`                            | none                                                                | Global child-agent profiles directory.                                                                                                            |
+| `models.teamFiles`                                | `[]`                                                                | Team JSON files whose models follow upgrades.                                                                                                     |
+| `models.probes`                                   | `2`                                                                 | Maximum health probes per current model and night.                                                                                                |
+| `droid`                                           | none                                                                | Monitoring agent; see [Maintenance droid](#maintenance-droid).                                                                                    |
 
 Default agent CLIs: `@opencode/cli` (`opencode2`), `@openai/codex` (`codex`),
 `@anthropic-ai/claude-code` (`claude`), `@earendil-works/pi-coding-agent` (`pi`).
@@ -561,7 +561,23 @@ downgrades.
 ```
 
 Launchers, the gateway unit and every captain/crew `opencode.json` plugin
-`package` reference `current` (directly or through the wrapper). OpenCode
+`package` reference `current` (directly or through the wrapper). For managed
+Stargate updates to verify `engines.bun` before switching releases, a per-user
+D-Bus session (`busctl --user status`) must be available, the maintenance
+process and `stargate.service` must share the per-user systemd manager's mount
+namespace, root mount, and root directory without filesystem-remapping mount
+directives (no `BindPaths`, `BindReadOnlyPaths`, `RootDirectory`, `RootImage`,
+`RootMStack`, `TemporaryFileSystem`, `InaccessiblePaths`, `NoExecPaths`,
+`ExecPaths`, `MountImages`, `ExtensionImages`, `ExtensionDirectories`,
+`ProtectHome=yes|tmpfs`, `PrivateTmp=yes`, or `PrivateTmpEx`) or lifecycle
+hooks (`ExecCondition`, `ExecStartPre`, `ExecStop`, or `ExecStopPost`), and
+`stargate.service`'s `ExecStart` must invoke a single absolute native `bun`
+binary outside the managed install root `<root>` (with no symlink step,
+bind-mount alias of `<root>` or any release subdirectory, or traversal through
+`/proc`, `/dev`, `/sys`, or kernel module directories along the path, and not a
+bare `bun` name, a `mise`
+shim, a wrapper script even if named `bun`, or a compiled native shim that
+dispatches by environment). OpenCode
 loads a plugin once per process, so a release switch restarts the shared
 OpenCode server, unless the crew plugin is unchanged (see
 [gateway-only update](#gateway-only-update)). `.staging-*` and `.failed-*` directories are this tool's own
@@ -1323,7 +1339,13 @@ how to resume from the journal. For existing profiles, use
 
 4. **Point launchers and profiles at stable paths.** Follow the
    [install layout](#install-layout) for the gateway launcher and any
-   OpenCode plugin and skill paths. Keep an installation's custom plugin
+   OpenCode plugin and skill paths; ensure `stargate.service`'s `ExecStart`
+   invokes a single absolute native `bun` executable path directly outside
+   `<root>` (with no symlink step, bind-mount alias of `<root>` or any release
+   subdirectory, or traversal through `/proc`, `/dev`, `/sys`, or kernel module
+   directories along the path)
+   so managed release staging can verify `engines.bun`. Keep an installation's
+   custom plugin
    wrapper outside the release directory. If opting into proxy updates,
    follow the [CLIProxyAPI layout](#cliproxyapi). At the idle boundary, stop
    the gateway and back up its SQLite state before changing any paths.
@@ -1350,6 +1372,162 @@ how to resume from the journal. For existing profiles, use
    check the [report](#reports) and readiness record, and follow
    [journal recovery](#journal-and-recovery) if it reports an incomplete
    rollback.
+
+## Upgrading Bun
+
+Installed Linux systemd units (`stargate.service`, `stargate-maintenance.service`,
+and `stargate-maintenance-droid.service` if configured, or their custom `--name`
+equivalents) capture the absolute Bun binary path at installation time, and
+`stageRelease` runs omitted default `bun install` and `bun test` commands using
+the updater's running Bun. Installing a newer Bun via `mise` does not rewrite
+existing unit files.
+
+Release staging checks the candidate's `package.json` `engines.bun` range
+directly against both the updater's Bun and the configured gateway unit's Bun
+executable (on both fresh staging and reuse of a previously verified release).
+Staging fails closed with `migration-required` — without switching `current` or
+marking the release known-bad — if either binary is older than `engines.bun`,
+if a per-user D-Bus session (`busctl --user status`) cannot inspect the gateway
+unit's properties or resolve the user systemd manager's PID, if the updater
+process does not share the user systemd manager's mount namespace, root mount
+ID, and root directory (`/proc/<pid>/ns/mnt`, `/proc/<pid>/mountinfo`, and
+`/proc/<pid>/root`, for example when a maintenance drop-in adds bind mounts or
+a private mount namespace), if the gateway unit configures filesystem-remapping
+mount directives (`BindPaths`, `BindReadOnlyPaths`, `RootDirectory`,
+`RootImage`, `RootMStack`, `TemporaryFileSystem`, `InaccessiblePaths`,
+`NoExecPaths`, `ExecPaths`, `MountImages`, `ExtensionImages`,
+`ExtensionDirectories`, `ProtectHome=yes|tmpfs`, `PrivateTmp=yes`, or
+`PrivateTmpEx`) or lifecycle hooks (`ExecCondition`, `ExecStartPre`, `ExecStop`,
+or `ExecStopPost`), or if `ExecStart` does not resolve to a single absolute
+native `bun` binary outside the managed install root `<root>` (rejecting paths,
+intermediate symlinks, or bind-mount aliases of `<root>` or any release
+subdirectory, paths traversing `/proc`, `/dev`, `/sys`, or kernel module
+directories, bare `bun` commands,
+multiple `ExecStart` entries, `mise` shims, or shell/wrapper scripts even when
+named `bun`). Staging checks this before installing/testing and rechecks it
+immediately before stopping the gateway. Do not point `stargate.service` at
+a compiled native shim named `bun` (such as a proto-style shim), because a
+copied native shim may not be distinguishable from `bun` before probing. An operator-only `maintenance update`
+exits without stopping the gateway; a scheduled nightly run still skips the
+Stargate release without switching `current` or marking it known-bad, though
+other enabled maintenance components may still proceed and restart the gateway.
+Gateway startup also enforces `engines.bun` before acquiring locks or writing
+readiness. For the first upgrade from an older 1.4.4 updater (which predates
+the `stageRelease` engines check), the pre-switch staging safeguard depends on
+the default full `bun test` command running `tests/dependencies.test.ts`.
+
+If an older updater bypasses staging checks while `stargate.service` still runs
+an older Bun, gateway startup exits with `UnsupportedBunError`, triggers
+rollback, and marks that release known-bad (`failedReleases`). After repointing
+`stargate.service`, when `current` is a verified managed release, recover with:
+
+```sh
+"$NEW_BUN" "$root/current/src/main.ts" maintenance update --version X.Y.Z --now --retry-failed --config "$config"
+```
+
+If rollback restored an _adopted_ release (the first update after
+[migration](#migration-of-an-existing-install)), `maintenance update --now`
+refuses to run from an adopted baseline and the nightly run skips the
+known-bad version; wait for a newer eligible release so the nightly updater can
+stage and switch from the adopted baseline.
+
+Before upgrading to a Stargate release that raises `engines.bun`, repoint the
+host at an idle boundary:
+
+1. **Pause maintenance timers and wait for any active run.** Substitute your
+   installed unit names if you used `--name`. Record which timers are currently
+   enabled, disable them first, do not start a manual `maintenance update --now`
+   during the cutover, and confirm no maintenance, droid, or transient update
+   unit (including its recovery hook) is active before touching any unit file:
+
+   ```sh
+   systemctl --user is-enabled stargate-maintenance.timer stargate-maintenance-droid.timer || true
+   systemctl --user disable --now stargate-maintenance.timer
+   systemctl --user disable --now stargate-maintenance-droid.timer 2>/dev/null || true
+   systemctl --user is-active stargate-maintenance.service stargate-maintenance-droid.service || true
+   systemctl --user list-units --type=service --state=activating,active,deactivating 'stargate-update-*.service'
+   systemctl --user list-jobs
+   ```
+
+   Wait until every maintenance service is inactive, no
+   `stargate-update-*.service` unit is listed, and `list-jobs` shows no queued
+   maintenance, droid, or `stargate-update-*` jobs before continuing.
+
+2. **Install the required Bun release explicitly** and verify its absolute path
+   and version before changing any unit (do not rely on unqualified `mise which
+   bun` inside a checkout still pinned to an older version):
+
+   ```sh
+   mise install bun@1.5.0
+   NEW_BUN="$(mise exec bun@1.5.0 -- bun -e 'console.log(process.execPath)')"
+   "$NEW_BUN" --version
+   ```
+
+   Confirm `"$NEW_BUN" --version` prints `1.5.0` (or another version satisfying
+   `engines.bun`) before proceeding.
+
+3. **Back up and edit only the Bun binary path in existing units.** Inspect
+   every `stargate*.service` file in `~/.config/systemd/user/` (and any drop-in
+   overrides), back them up, and replace only the old Bun executable path while
+   preserving the entrypoint, arguments, and environment (managed release
+   staging requires `stargate.service`'s `ExecStart` to invoke a single absolute
+   native `bun` binary directly outside `<root>`, with no symlink step,
+   bind-mount alias of `<root>` or any release subdirectory, or traversal
+   through `/proc`, `/dev`, `/sys`, or kernel module directories along the
+   path, rather than a bare `bun` command
+   or an opaque wrapper):
+   - `stargate.service`: update the Bun binary path in `ExecStart`. Works for
+     both managed release installs (`<root>/current/src/main.ts`) and
+     checkout-based installs (`docs/operations.md`).
+   - `stargate-maintenance.service`: update the Bun binary path in `ExecStart`,
+     `ExecStopPost`, and the leading directory of `Environment=PATH=...`.
+   - `stargate-maintenance-droid.service` (if installed): update the Bun binary
+     path in `ExecStart` and the leading directory of `Environment=PATH=...`.
+
+   Do **not** run `service uninstall` / `service install` through
+   `<root>/current/src/main.ts` on a managed release install: Bun resolves
+   `import.meta.url` across the `current` symlink to
+   `<root>/releases/<version>/src/main.ts`, pinning `ExecStart` to one release
+   directory and breaking subsequent release switches.
+
+4. **Reload systemd and restart the gateway at an idle boundary:**
+
+   ```sh
+   systemctl --user daemon-reload
+   systemctl --user restart stargate.service
+   systemctl --user status stargate.service
+   ```
+
+5. **Verify every unit and restore only the previously enabled timers**
+   (include `stargate-maintenance-droid.service` when installed, and substitute
+   custom `--name` unit names):
+
+   ```sh
+   systemctl --user cat stargate.service stargate-maintenance.service stargate-maintenance-droid.service 2>/dev/null | grep -E 'ExecStart|ExecStopPost|PATH='
+   "$NEW_BUN" "$root/current/src/main.ts" maintenance plan --config "$config"
+   ```
+
+   For checkout-based installs with `maintenance` configured (no
+   `maintenance.stargate`), run
+   `"$NEW_BUN" /path/to/checkout/src/main.ts maintenance plan --config "$config"`
+   before re-enabling the timers. For checkout-based installs without
+   `maintenance`, run `"$NEW_BUN" /path/to/checkout/src/main.ts config check --config "$config"`
+   instead. Confirm:
+   - every `ExecStart`, `ExecStopPost`, and `PATH` entry uses `$NEW_BUN`;
+   - on managed release installs, every `ExecStart` and `ExecStopPost`
+     entrypoint still points at `<root>/current/src/main.ts` (never
+     `<root>/releases/<version>/src/main.ts`);
+   - the gateway readiness record is fresh and `maintenance plan` succeeds.
+
+   Only after verifying the gateway, re-enable the timers that were enabled in
+   step 1:
+
+   ```sh
+   systemctl --user enable --now stargate-maintenance.timer
+   ```
+
+   Re-enable `stargate-maintenance-droid.timer` too if it was enabled before
+   step 1.
 
 ## Limits
 

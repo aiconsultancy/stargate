@@ -843,14 +843,7 @@ describe("architecture graph mechanics", () => {
   test("rejects unresolved local imports rather than dropping their edges", async () => {
     const root = await fixture({ "src/main.ts": 'import "./missing";' });
 
-    // Bun 1.4.4's rejects matcher blocks native parser filesystem callbacks.
-    // Await the result before passing it to a synchronous matcher.
-    const error: unknown = await buildGraph(root).catch(
-      (error: unknown) => error,
-    );
-
-    expect(error).toBeInstanceOf(Error);
-    expect(String(error)).toContain("./missing");
+    await expect(buildGraph(root)).rejects.toThrow("./missing");
   });
 
   test("resolves local aliases rather than mistaking them for dependencies", async () => {
@@ -869,12 +862,7 @@ describe("architecture graph mechanics", () => {
   test("rejects path traversal outside the repository", async () => {
     const root = await fixture({ "src/main.ts": 'import "../../outside.ts";' });
 
-    const error: unknown = await buildGraph(root).catch(
-      (error: unknown) => error,
-    );
-
-    expect(error).toBeInstanceOf(Error);
-    expect(String(error)).toContain("outside repository");
+    await expect(buildGraph(root)).rejects.toThrow("outside repository");
   });
 
   test("rejects symlinked files and directories, even inside the repository", async () => {
@@ -896,11 +884,9 @@ describe("architecture graph mechanics", () => {
       "src/folder/index.ts": "",
     });
 
-    const error: unknown = await buildGraph(root).catch(
-      (error: unknown) => error,
+    await expect(buildGraph(root)).rejects.toThrow(
+      "unresolved local import ./folder.ts",
     );
-
-    expect(String(error)).toContain("unresolved local import ./folder.ts");
   });
 
   test("rejects an absolute import rather than treating it as a package", async () => {
@@ -908,11 +894,7 @@ describe("architecture graph mechanics", () => {
       "src/main.ts": 'import "/outside/module.ts";',
     });
 
-    const error: unknown = await buildGraph(root).catch(
-      (error: unknown) => error,
-    );
-
-    expect(String(error)).toContain("absolute source import");
+    await expect(buildGraph(root)).rejects.toThrow("absolute source import");
   });
 
   test("new root identities fail even when the root count stays flat", () => {

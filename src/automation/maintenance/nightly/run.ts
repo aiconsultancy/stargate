@@ -78,6 +78,7 @@ import {
   pruneReleases,
   stageRelease,
   switchCurrent,
+  verifyStagedReleaseBun,
 } from "./update/release";
 import {
   type Report,
@@ -739,6 +740,21 @@ export async function runMaintenance(
 
       signal.throwIfAborted();
 
+      const gatewayUnit = m.services.gateway;
+
+      if (staged && m.stargate) {
+        staged = await recheckStagedBun(
+          m.stargate.root,
+          staged,
+          { runner: run, signal, gatewayUnit, procRoot: deps.procRoot },
+          rec,
+        );
+
+        if (!staged && !proxyDigest && !cliChanged && !modelWork()) {
+          return;
+        }
+      }
+
       const restartNeeded =
         !gatewayOnly &&
         (cliChanged ||
@@ -763,25 +779,7 @@ export async function runMaintenance(
 
       // Gate 2 right before the stop; gate 3 after it (work cannot arrive).
       await gate("idle-before-stop");
-      const gatewayUnit = m.services.gateway;
-
-      if (await unitRunning(run, gatewayUnit)) {
-        await journal.set("gateway", { restartPending: false });
-
-        const stopped = await run.run(
-          ["systemctl", "--user", "stop", gatewayUnit],
-          {
-            timeoutMs: bounds.stop,
-          },
-        );
-
-        if (stopped.code !== 0) {
-          rec.step("gateway-stop", "failed", "restart-failed");
-          throw new StepError("restart-failed");
-        }
-
-        rec.step("gateway-stop", "ok");
-      }
+      await stopGatewayIfRunning(run, gatewayUnit, journal, rec);
 
       await gate("idle-after-stop");
 
@@ -1506,28 +1504,22 @@ export async function runMaintenance(
     };
 
     // ---- Prepare: nothing live changes ---------------------------------
-    let staged: string | undefined;
-
-    if (stargate && m.stargate) {
-      try {
-        staged = (
-          await stageRelease({
-            config: m.stargate,
-            release: stargate.candidate,
-            headers: stargate.headers,
-            runner: run,
-            runID,
-            remaining,
-            signal,
-          })
-        ).metadata.version;
-        rec.step("stargate-stage", "ok");
-      } catch (error) {
-        signal.throwIfAborted();
-        rec.step("stargate-stage", "failed", reasonOf(error));
-        rec.update("stargate", { status: "failed", reason: reasonOf(error) });
-      }
-    }
+    let staged =
+      stargate && m.stargate
+        ? await stageStargateCandidate(
+            m.stargate,
+            stargate,
+            {
+              runner: run,
+              runID,
+              remaining,
+              signal,
+              gatewayUnit: m.services.gateway,
+              procRoot: deps.procRoot,
+            },
+            rec,
+          )
+        : undefined;
 
     let proxyDigest: { asset: string; binary: string } | undefined;
 
@@ -2223,4 +2215,104 @@ export async function acceptCurrent(
   } finally {
     held.close();
   }
+}
+
+async function stageStargateCandidate(
+  config: NonNullable<MaintenanceConfig["stargate"]>,
+  planned: {
+    candidate: Parameters<typeof stageRelease>[0]["release"];
+    headers: Record<string, string>;
+  },
+  context: Pick<
+    Parameters<typeof stageRelease>[0],
+    "runner" | "runID" | "remaining" | "signal"
+  > & { gatewayUnit: string; procRoot?: string | undefined },
+  rec: ReportRecorder,
+): Promise<string | undefined> {
+  try {
+    const stageInput: Parameters<typeof stageRelease>[0] = {
+      config,
+      release: planned.candidate,
+      headers: planned.headers,
+      runner: context.runner,
+      runID: context.runID,
+      remaining: context.remaining,
+      signal: context.signal,
+      gatewayUnit: context.gatewayUnit,
+    };
+
+    if (context.procRoot !== undefined) {
+      stageInput.procRoot = context.procRoot;
+    }
+
+    const version = (await stageRelease(stageInput)).metadata.version;
+
+    rec.step("stargate-stage", "ok");
+
+    return version;
+  } catch (error) {
+    context.signal.throwIfAborted();
+    rec.step("stargate-stage", "failed", reasonOf(error));
+    rec.update("stargate", { status: "failed", reason: reasonOf(error) });
+
+    return;
+  }
+}
+
+async function recheckStagedBun(
+  root: string,
+  version: string,
+  context: {
+    runner: CommandRunner;
+    signal: AbortSignal;
+    gatewayUnit: string;
+    procRoot?: string | undefined;
+  },
+  rec: ReportRecorder,
+): Promise<string | undefined> {
+  try {
+    const input: Parameters<typeof verifyStagedReleaseBun>[2] = {
+      runner: context.runner,
+      signal: context.signal,
+      gatewayUnit: context.gatewayUnit,
+    };
+
+    if (context.procRoot !== undefined) {
+      input.procRoot = context.procRoot;
+    }
+
+    await verifyStagedReleaseBun(root, version, input);
+
+    return version;
+  } catch (error) {
+    context.signal.throwIfAborted();
+    rec.step("stargate-bun-recheck", "failed", reasonOf(error));
+    rec.update("stargate", { status: "failed", reason: reasonOf(error) });
+
+    return;
+  }
+}
+
+async function stopGatewayIfRunning(
+  run: CommandRunner,
+  gatewayUnit: string,
+  journal: Journal,
+  rec: ReportRecorder,
+): Promise<void> {
+  if (!(await unitRunning(run, gatewayUnit))) {
+    return;
+  }
+
+  await journal.set("gateway", { restartPending: false });
+
+  const stopped = await run.run(["systemctl", "--user", "stop", gatewayUnit], {
+    timeoutMs: bounds.stop,
+  });
+
+  if (stopped.code !== 0) {
+    rec.step("gateway-stop", "failed", "restart-failed");
+    throw new StepError("restart-failed");
+  }
+
+  rec.step("gateway-stop", "ok");
 }

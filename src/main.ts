@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { runCli } from "./app/cli";
-import { RuntimeStopped, start } from "./app/runtime";
+import { start, startFailureMessage } from "./app/runtime";
 
 const result = await runCli(process.argv.slice(2)).catch((error: unknown) => {
   // CLI helpers sanitize errors; never expose raw SDK or credential failures.
@@ -15,11 +15,7 @@ if (result?.command === "start") {
     await start(result.configPath);
   } catch (error) {
     // SDK failures can include tokens or prompts. Never echo their errors.
-    console.error(
-      error instanceof RuntimeStopped
-        ? "Stargate stopped after a runtime failure. Check the service log; the service manager may restart it."
-        : "Stargate could not start. Run stargate config check, then check backend credentials and service connectivity. Another process may own the data directory.",
-    );
+    console.error(startFailureMessage(error));
     process.exitCode = 1;
   }
 }

@@ -2,12 +2,13 @@ import { mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type Config, loadConfig } from "../../../config";
+import { assertSupportedBun } from "../../../lib/installation-paths";
 import { runCleanup } from "./cleanup/cleanup";
 import { cleanupProtection } from "./cleanup/cleanup-protection";
 import type { MaintenanceConfig } from "./config";
 import { discoverCrews } from "./crews";
 import { runDroid } from "./droid/droid";
-import { processRunner } from "./exec";
+import { type CommandRunner, processRunner } from "./exec";
 import { nightlyInstructions } from "./instructions";
 import { recoveryBudgetMs } from "./journal";
 import { packageDirectory } from "./update/ready";
@@ -140,12 +141,21 @@ function unitCommand(m: MaintenanceConfig, configPath: string) {
 async function installUnits(
   name: string,
   units: { timer: string; service: string },
+  options: {
+    bunVersion?: string;
+    unitsDirectory?: string;
+    runner?: CommandRunner;
+  } = {},
 ) {
+  assertSupportedBun(options.bunVersion);
+
   if (process.platform !== "linux") {
     throw new Error("User timers require Linux with systemd.");
   }
 
-  const directory = join(homedir(), ".config/systemd/user");
+  const directory =
+    options.unitsDirectory ?? join(homedir(), ".config/systemd/user");
+
   await mkdir(directory, { recursive: true });
 
   for (const [suffix, contents] of [
@@ -169,7 +179,7 @@ async function installUnits(
     }
   }
 
-  const reload = await processRunner.run(
+  const reload = await (options.runner ?? processRunner).run(
     ["systemctl", "--user", "daemon-reload"],
     {
       timeoutMs: 30_000,
@@ -204,6 +214,12 @@ type MaintenanceOptions = {
   now?: boolean;
   foreground?: boolean;
   retryFailed?: boolean;
+  /** Override for tests; defaults to the running Bun interpreter version. */
+  bunVersion?: string;
+  /** Override for tests; defaults to `~/.config/systemd/user`. */
+  unitsDirectory?: string;
+  /** Override for tests; defaults to running `systemctl` directly. */
+  runner?: CommandRunner;
 };
 
 function validateMaintenanceOptions(
@@ -404,7 +420,7 @@ export async function maintenanceCli(
       return 0;
     }
 
-    return installUnits(name, units);
+    return installUnits(name, units, options);
   }
 
   if (operation === "install-droid-timer") {
@@ -436,7 +452,7 @@ export async function maintenanceCli(
       return 0;
     }
 
-    return installUnits(name, units);
+    return installUnits(name, units, options);
   }
 
   if (operation === "droid") {

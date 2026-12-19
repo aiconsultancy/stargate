@@ -88,7 +88,11 @@ import {
 } from "../transports/slack/admission";
 import { isDecisionParticipant } from "../transports/slack/participants";
 import { type IrcRegistration, IrcShip, ircKey } from "../transports/irc/ship";
-import { templatesDirectory } from "../lib/installation-paths";
+import {
+  UnsupportedBunError,
+  assertSupportedBun,
+  templatesDirectory,
+} from "../lib/installation-paths";
 import { DrainRuntime } from "../automation/maintenance/maintenance-drain";
 import { discoverCrews } from "../automation/maintenance/nightly/crews";
 import { MaintenanceOutbox } from "../automation/maintenance/nightly/reports/outbox";
@@ -1954,7 +1958,18 @@ export function serve(
   );
 }
 
-export async function start(configPath: string) {
+export function startFailureMessage(error: unknown) {
+  if (error instanceof UnsupportedBunError) {
+    return error.message;
+  }
+
+  return error instanceof RuntimeStopped
+    ? "Stargate stopped after a runtime failure. Check the service log; the service manager may restart it."
+    : "Stargate could not start. Run stargate config check, then check backend credentials and service connectivity. Another process may own the data directory.";
+}
+
+export async function start(configPath: string, bunVersion = Bun.version) {
+  assertSupportedBun(bunVersion);
   process.umask(0o077);
   const baseEnvironment = { ...process.env };
   const initial = await readReloadCandidate(configPath, baseEnvironment);

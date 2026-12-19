@@ -9,7 +9,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { mainEntrypoint } from "../lib/installation-paths";
+import { assertSupportedBun, mainEntrypoint } from "../lib/installation-paths";
 
 const systemctl = async (...args: string[]) => {
   try {
@@ -83,13 +83,27 @@ export async function manageService(
   action: string,
   configPath: string,
   name = "stargate",
+  options: {
+    bunVersion?: string;
+    unitsDirectory?: string;
+    runSystemctl?: (...args: string[]) => Promise<{ stdout: string }>;
+  } = {},
 ) {
+  if (action === "install") {
+    assertSupportedBun(options.bunVersion);
+  }
+
   if (process.platform !== "linux") {
     throw new Error("User services require Linux with systemd.");
   }
 
   const unit = serviceName(name);
-  const path = join(homedir(), ".config/systemd/user", unit);
+  const runSystemctl = options.runSystemctl ?? systemctl;
+
+  const path = join(
+    options.unitsDirectory ?? join(homedir(), ".config/systemd/user"),
+    unit,
+  );
 
   if (action === "install") {
     await mkdir(dirname(path), { recursive: true });
@@ -110,7 +124,7 @@ export async function manageService(
       await file.close();
     }
 
-    await systemctl("daemon-reload");
+    await runSystemctl("daemon-reload");
     console.log(
       `Installed ${unit}. Start: systemctl --user start ${unit}\nEnable at login: systemctl --user enable ${unit}`,
     );
@@ -131,9 +145,9 @@ export async function manageService(
       throw new Error("Refusing to remove an unrelated service.");
     }
 
-    await systemctl("disable", "--now", unit);
+    await runSystemctl("disable", "--now", unit);
     await unlink(path);
-    await systemctl("daemon-reload");
+    await runSystemctl("daemon-reload");
     console.log(`Removed ${unit}.`);
 
     return;
@@ -146,13 +160,13 @@ export async function manageService(
   // `show` succeeds for an inactive service, unlike `status`.
   const result =
     action === "status"
-      ? await systemctl(
+      ? await runSystemctl(
           "show",
           unit,
           "--property=LoadState,ActiveState,SubState,UnitFileState",
           "--no-pager",
         )
-      : await systemctl(action, unit);
+      : await runSystemctl(action, unit);
 
   if (result.stdout) {
     console.log(result.stdout.trimEnd());

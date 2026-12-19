@@ -11,6 +11,7 @@ import {
   readdir,
   readFile,
   readlink,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -154,6 +155,12 @@ const api = Bun.serve({
       ...extra,
     });
 
+    const activeArchive = fixture.stargateArchive ?? archive;
+
+    const activeChecksum = fixture.stargateArchive
+      ? `${sha(activeArchive)}  stargate-v0.2.0.tar.gz\n`
+      : checksum;
+
     const stargateRelease = () => ({
       id: 1,
       tag_name: "v0.2.0",
@@ -162,8 +169,8 @@ const api = Bun.serve({
       published_at: hoursAgo(1),
       author: { login: "github-actions[bot]" },
       assets: [
-        asset(1, "stargate-v0.2.0.tar.gz", archive.length),
-        asset(2, "stargate-v0.2.0.tar.gz.sha256", checksum.length),
+        asset(1, "stargate-v0.2.0.tar.gz", activeArchive.length),
+        asset(2, "stargate-v0.2.0.tar.gz.sha256", activeChecksum.length),
       ],
     });
 
@@ -174,9 +181,9 @@ const api = Bun.serve({
       case `${stargate}/releases/tags/v0.2.0`:
         return Response.json(stargateRelease());
       case `${stargate}/releases/assets/1`:
-        return new Response(archive);
+        return new Response(activeArchive);
       case `${stargate}/releases/assets/2`:
-        return new Response(checksum);
+        return new Response(activeChecksum);
       case `${stargate}/git/ref/tags/v0.2.0`:
         return Response.json({ object: { type: "commit", sha: commit } });
       case `${stargate}/compare/${commit}...main`:
@@ -271,6 +278,7 @@ type Fixture = {
   controller: AbortController;
   abortWhen: (command: string) => boolean;
   onCommand: (command: string) => Promise<void>;
+  stargateArchive: Uint8Array<ArrayBuffer> | undefined;
 };
 
 const fixture: Fixture = {
@@ -294,6 +302,7 @@ const fixture: Fixture = {
   controller: new AbortController(),
   abortWhen: () => false,
   onCommand: async () => {},
+  stargateArchive: undefined,
 };
 
 async function writeNpm(prefix: string, name: string, version: string) {
@@ -470,7 +479,7 @@ const runner: CommandRunner = {
       return processRunner.run(command, options);
     }
 
-    if (first === "bun") {
+    if (first === "bun" || first === process.execPath) {
       return ok();
     }
 
@@ -641,6 +650,7 @@ beforeEach(() => {
     controller: new AbortController(),
     abortWhen: () => false,
     onCommand: async () => {},
+    stargateArchive: undefined,
   } satisfies Partial<Fixture>);
 });
 
@@ -2630,6 +2640,541 @@ describe("operator update", () => {
     await expect(update(config, path, "v0.2")).rejects.toThrow(UpdateRefused);
     expect(commands("systemctl")).toEqual([]);
     expect((await live()).release).toBe("releases/old");
+  });
+
+  test("an incompatible or unverifiable gateway unit Bun fails staging before stopping the gateway or switching current", async () => {
+    const { config, path } = await install();
+    fixture.time = noon;
+    fixture.stargateArchive = tarball([
+      { path: "stargate-v0.2.0/", type: "5", mode: 0o755 },
+      {
+        path: "stargate-v0.2.0/package.json",
+        data: JSON.stringify({
+          name: "stargate",
+          engines: { bun: ">=1.5.0" },
+        }),
+      },
+      { path: "stargate-v0.2.0/src/", type: "5", mode: 0o755 },
+      { path: "stargate-v0.2.0/src/main.ts", data: "export {};\n" },
+    ]);
+
+    const managerPidResult = ok(
+      `${JSON.stringify({
+        type: "u",
+        data: [4242],
+      })}\n`,
+    );
+
+    const loadUnitResult = ok(
+      `${JSON.stringify({
+        type: "o",
+        data: ["/org/freedesktop/systemd1/unit/stargate_2eservice"],
+      })}\n`,
+    );
+
+    const writeFakeProc = async (
+      name: string,
+      selfNs = "mnt:[4026531841]",
+      selfMountinfo = "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+      managerMountinfo = "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    ) => {
+      const procRoot = join(fixture.dir, name);
+      const sharedRoot = join(procRoot, "fs-root");
+      await mkdir(join(procRoot, "self", "ns"), { recursive: true });
+      await mkdir(join(procRoot, "4242", "ns"), { recursive: true });
+      await mkdir(sharedRoot, { recursive: true });
+      await symlink(selfNs, join(procRoot, "self", "ns", "mnt"));
+      await symlink("mnt:[4026531841]", join(procRoot, "4242", "ns", "mnt"));
+      await symlink(sharedRoot, join(procRoot, "self", "root"));
+      await symlink(sharedRoot, join(procRoot, "4242", "root"));
+      await writeFile(join(procRoot, "self", "mountinfo"), selfMountinfo);
+      await writeFile(join(procRoot, "4242", "mountinfo"), managerMountinfo);
+
+      return procRoot;
+    };
+
+    const procRoot = await writeFakeProc("proc-same");
+    const procDiffNs = await writeFakeProc("proc-diff-ns", "mnt:[4026539999]");
+
+    const procDiffMountId = await writeFakeProc(
+      "proc-diff-mount-id",
+      "mnt:[4026531841]",
+      "99 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    );
+
+    const procStackedRoot = await writeFakeProc(
+      "proc-stacked-root",
+      "mnt:[4026531841]",
+      "99 10 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+      "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+        "99 10 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    );
+
+    const servicePropsResult = (
+      paths: readonly string[],
+      overrides: Record<string, { type: string; data: unknown }> = {},
+    ) =>
+      ok(
+        `${JSON.stringify({
+          type: "a{sv}",
+          data: [
+            {
+              ExecStart: {
+                type: "a(sasbttttuii)",
+                data: paths.map((executable) => [
+                  executable,
+                  [executable, "/srv/stargate/current/src/main.ts", "start"],
+                  false,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                ]),
+              },
+              RootDirectory: { type: "s", data: "" },
+              RootImage: { type: "s", data: "" },
+              BindPaths: { type: "a(ssbt)", data: [] },
+              BindReadOnlyPaths: { type: "a(ssbt)", data: [] },
+              TemporaryFileSystem: { type: "a(ss)", data: [] },
+              InaccessiblePaths: { type: "as", data: [] },
+              ExecStartPre: { type: "a(sasbttttuii)", data: [] },
+              ExecStop: { type: "a(sasbttttuii)", data: [] },
+              ExecStopPost: { type: "a(sasbttttuii)", data: [] },
+              PrivateTmp: { type: "b", data: false },
+              ProtectHome: { type: "s", data: "no" },
+              ...overrides,
+            },
+          ],
+        })}\n`,
+      );
+
+    const withGatewayProbe = (
+      serviceProps: CommandResult,
+      versions: Readonly<Record<string, string>> = {},
+      loadResult: CommandResult = loadUnitResult,
+      pidResult: CommandResult = managerPidResult,
+    ): CommandRunner => ({
+      async run(command, options) {
+        if (
+          command[0] === "busctl" &&
+          command[7] === "GetConnectionUnixProcessID"
+        ) {
+          fixture.commands.push([...command]);
+
+          return pidResult;
+        }
+
+        if (command[0] === "busctl" && command[7] === "LoadUnit") {
+          fixture.commands.push([...command]);
+
+          return loadResult;
+        }
+
+        if (command[0] === "busctl" && command[7] === "GetAll") {
+          fixture.commands.push([...command]);
+
+          return serviceProps;
+        }
+
+        const executable = command[0];
+
+        if (
+          executable !== undefined &&
+          command[1] === "--version" &&
+          executable in versions
+        ) {
+          fixture.commands.push([...command]);
+
+          return ok(`${versions[executable]}\n`);
+        }
+
+        return runner.run(command, options);
+      },
+    });
+
+    const fakeBins = join(fixture.dir, "fake-bins");
+    await mkdir(fakeBins, { recursive: true });
+    const fakeBinRoot = await realpath(fakeBins);
+
+    const writeFakeBinary = async (
+      relativePath: string,
+      content: Uint8Array | string = new Uint8Array([0x7f, 0x45, 0x4c, 0x46]),
+    ) => {
+      const fullPath = join(fakeBinRoot, relativePath);
+      await mkdir(dirname(fullPath), { recursive: true });
+      await writeFile(fullPath, content);
+      await chmod(fullPath, 0o755);
+
+      return fullPath;
+    };
+
+    const bunSuffixedOld = await writeFakeBinary("bin/bun-1.4.4");
+    const bunSemicolonDecoy = await writeFakeBinary("bun");
+    const bunSemicolonOld = await writeFakeBinary("bun;old/bin/bun");
+
+    const bunShellWrapper = await writeFakeBinary(
+      "wrapper/bun",
+      "#!/bin/sh\necho 1.5.0\n",
+    );
+
+    const miseReal = await writeFakeBinary("mise/mise");
+    const miseShim = join(fakeBinRoot, "shims/bun");
+    await mkdir(dirname(miseShim), { recursive: true });
+    await symlink(miseReal, miseShim);
+    const nonBunWrapper = await writeFakeBinary("wrappers/start-stargate.sh");
+    const bunNew = await writeFakeBinary("bun-1.5.0/bin/bun");
+
+    const bunInsideCurrent = join(
+      fixture.dir,
+      "stargate",
+      "current",
+      "bin",
+      "bun",
+    );
+
+    await mkdir(dirname(bunInsideCurrent), { recursive: true });
+    await writeFile(bunInsideCurrent, new Uint8Array([0x7f, 0x45, 0x4c, 0x46]));
+    await chmod(bunInsideCurrent, 0o755);
+
+    for (const [badRunner, caseProcRoot] of [
+      [
+        withGatewayProbe(servicePropsResult([bunSuffixedOld]), {
+          [bunSuffixedOld]: "1.4.4",
+        }),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([bunSemicolonOld]), {
+          [bunSemicolonDecoy]: "1.5.0",
+          [bunSemicolonOld]: "1.4.4",
+        }),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([bunShellWrapper]), {
+          [bunShellWrapper]: "1.5.0",
+        }),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([miseShim]), {
+          [miseShim]: "1.5.0",
+          [miseReal]: "1.5.0",
+        }),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(
+          servicePropsResult([bunNew], {
+            BindPaths: {
+              type: "a(ssbt)",
+              data: [[bunSuffixedOld, bunNew, false, 0]],
+            },
+          }),
+          { [bunNew]: "1.5.0" },
+        ),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(
+          servicePropsResult([bunNew], {
+            InaccessiblePaths: { type: "as", data: [dirname(bunNew)] },
+          }),
+          { [bunNew]: "1.5.0" },
+        ),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(
+          servicePropsResult([bunNew], {
+            ExecStartPre: {
+              type: "a(sasbttttuii)",
+              data: [
+                [
+                  "/bin/sh",
+                  ["/bin/sh", "-c", "true"],
+                  false,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                ],
+              ],
+            },
+          }),
+          { [bunNew]: "1.5.0" },
+        ),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(
+          servicePropsResult([bunNew], {
+            PrivateTmp: { type: "b", data: true },
+          }),
+          { [bunNew]: "1.5.0" },
+        ),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([bunNew]), { [bunNew]: "1.5.0" }),
+        procDiffNs,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([bunInsideCurrent]), {
+          [bunInsideCurrent]: "1.5.0",
+          [await realpath(bunInsideCurrent)]: "1.5.0",
+        }),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([bunNew]), { [bunNew]: "1.5.0" }),
+        procDiffMountId,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([bunNew]), { [bunNew]: "1.5.0" }),
+        procStackedRoot,
+      ],
+      [
+        withGatewayProbe(servicePropsResult(["bun"]), { bun: "1.5.0" }),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([nonBunWrapper]), {
+          [nonBunWrapper]: "1.5.0",
+        }),
+        procRoot,
+      ],
+      [
+        withGatewayProbe(
+          { code: 1, stdout: "", stderr: "unavailable" },
+          {},
+          { code: 1, stdout: "", stderr: "unavailable" },
+          { code: 1, stdout: "", stderr: "unavailable" },
+        ),
+        procRoot,
+      ],
+    ] as const) {
+      fixture.commands = [];
+
+      const { report } = await update(
+        config,
+        path,
+        "0.2.0",
+        {},
+        { runner: badRunner, procRoot: caseProcRoot },
+      );
+
+      expect(
+        commands(
+          "busctl --user --json=short call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetConnectionUnixProcessID s org.freedesktop.systemd1",
+        ),
+      ).toHaveLength(1);
+      expect(commands("bun --version")).toEqual([]);
+      expect(commands(`${bunSemicolonDecoy} --version`)).toEqual([]);
+      expect(commands(`${bunShellWrapper} --version`)).toEqual([]);
+      expect(commands(`${miseShim} --version`)).toEqual([]);
+      expect(commands(`${miseReal} --version`)).toEqual([]);
+      expect(commands(`${bunNew} --version`)).toEqual([]);
+      expect(report.components).toMatchObject([
+        { id: "stargate", status: "failed", reason: "migration-required" },
+      ]);
+      expect(commands("systemctl --user stop")).toEqual([]);
+      expect((await live()).release).toBe("releases/old");
+      expect(
+        (await readState(config.dataDirectory)).failedReleases["0.2.0"],
+      ).toBeUndefined();
+    }
+
+    // If the gateway Bun downgrades after staging completes (for example while
+    // Install/test commands run), the pre-stop recheck still fails closed as
+    // Migration-required without stopping the gateway or marking known-bad.
+    fixture.commands = [];
+    let gatewayProbeCount = 0;
+
+    const downgradeAfterStageRunner = withGatewayProbe(
+      servicePropsResult([bunNew]),
+      { [bunNew]: "1.5.0" },
+    );
+
+    const flakyBunRunner: CommandRunner = {
+      async run(command, options) {
+        if (command[0] === bunNew && command[1] === "--version") {
+          fixture.commands.push([...command]);
+          gatewayProbeCount++;
+
+          return ok(gatewayProbeCount === 1 ? "1.5.0\n" : "1.4.4\n");
+        }
+
+        return downgradeAfterStageRunner.run(command, options);
+      },
+    };
+
+    const { report: staleBunReport } = await update(
+      config,
+      path,
+      "0.2.0",
+      {},
+      { runner: flakyBunRunner, procRoot },
+    );
+
+    expect(gatewayProbeCount).toBe(2);
+    expect(staleBunReport.components).toMatchObject([
+      { id: "stargate", status: "failed", reason: "migration-required" },
+    ]);
+    expect(commands("systemctl --user stop")).toEqual([]);
+    expect((await live()).release).toBe("releases/old");
+    expect(
+      (await readState(config.dataDirectory)).failedReleases["0.2.0"],
+    ).toBeUndefined();
+
+    fixture.commands = [];
+
+    const { report: upgraded } = await update(
+      config,
+      path,
+      "0.2.0",
+      {},
+      {
+        runner: withGatewayProbe(servicePropsResult([bunNew]), {
+          [bunNew]: "1.5.0",
+        }),
+        procRoot,
+      },
+    );
+
+    expect(statusOf(upgraded, "stargate")).toBe("updated");
+    expect((await live()).release).toBe("releases/0.2.0");
+
+    // On a scheduled run with draining off, work that arrives during the
+    // Pre-stop Bun recheck must be caught by idle-before-stop so the gateway
+    // Is never stopped.
+    {
+      const scheduled = await install(
+        {
+          components: {
+            stargate: true,
+            cliproxyapi: false,
+            agentClis: false,
+            models: false,
+          },
+        },
+        false,
+      );
+
+      fixture.commands = [];
+      let scheduledProbes = 0;
+
+      const baseScheduledRunner = withGatewayProbe(
+        servicePropsResult([bunNew]),
+        { [bunNew]: "1.5.0" },
+      );
+
+      const workDuringRecheckRunner: CommandRunner = {
+        async run(command, options) {
+          if (command[0] === bunNew && command[1] === "--version") {
+            fixture.commands.push([...command]);
+            scheduledProbes++;
+
+            if (scheduledProbes === 2) {
+              const store = openStore(
+                join(scheduled.config.dataDirectory, "stargate.sqlite"),
+              );
+
+              store.enqueue({
+                eventId: "E-bun-recheck",
+                botKey: "k",
+                conversation: '["k","C123","3.0"]',
+                channel: "C123",
+                thread: "3.0",
+                user: "U123",
+                text: "arrived during recheck",
+              });
+              store.close();
+            }
+
+            return ok("1.5.0\n");
+          }
+
+          return baseScheduledRunner.run(command, options);
+        },
+      };
+
+      const { report: deferredReport } = await run(
+        scheduled.config,
+        scheduled.path,
+        "run",
+        { runner: workDuringRecheckRunner, procRoot },
+      );
+
+      expect(scheduledProbes).toBe(2);
+      expect(deferredReport).toMatchObject({
+        outcome: "deferred",
+        reason: "busy-gateway",
+      });
+      expect(commands("systemctl --user stop")).toEqual([]);
+      expect((await live()).release).toBe("releases/old");
+    }
+
+    // In a mixed scheduled run, a failed pre-stop Bun recheck drops only the
+    // Stargate release without switching current or marking it known-bad,
+    // While the remaining component update still completes.
+    {
+      const mixed = await install(
+        {
+          components: {
+            stargate: true,
+            cliproxyapi: false,
+            agentClis: true,
+            models: false,
+          },
+        },
+        false,
+      );
+
+      fixture.commands = [];
+      let mixedProbes = 0;
+
+      const baseMixedRunner = withGatewayProbe(servicePropsResult([bunNew]), {
+        [bunNew]: "1.5.0",
+      });
+
+      const mixedRecheckRunner: CommandRunner = {
+        async run(command, options) {
+          if (command[0] === bunNew && command[1] === "--version") {
+            fixture.commands.push([...command]);
+            mixedProbes++;
+
+            return ok(mixedProbes === 1 ? "1.5.0\n" : "1.4.4\n");
+          }
+
+          return baseMixedRunner.run(command, options);
+        },
+      };
+
+      const { report: mixedReport } = await run(
+        mixed.config,
+        mixed.path,
+        "run",
+        { runner: mixedRecheckRunner, procRoot },
+      );
+
+      expect(mixedProbes).toBe(2);
+      expect(statusOf(mixedReport, "stargate")).toBe("failed");
+      expect(
+        mixedReport.components.find((c) => c.id === "stargate")?.reason,
+      ).toBe("migration-required");
+      expect(statusOf(mixedReport, "npm:@opencode/cli")).toBe("updated");
+      expect((await live()).release).toBe("releases/old");
+      expect(
+        (await readState(mixed.config.dataDirectory)).failedReleases["0.2.0"],
+      ).toBeUndefined();
+    }
   });
 
   test("a release that cannot be verified is not installed", async () => {
