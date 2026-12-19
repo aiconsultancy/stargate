@@ -1187,6 +1187,59 @@ describe("Stargate release update", () => {
         "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\nnot-a-valid-mountinfo-line\n",
     });
 
+    const procOrphanMountinfo = await writeFakeProc("proc-orphan", {
+      selfMountinfo:
+        "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+        "70 999 8:2 / /opt/orphan rw,relatime - ext4 /dev/sdb1 rw\n",
+      managerMountinfo:
+        "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+        "70 999 8:2 / /opt/orphan rw,relatime - ext4 /dev/sdb1 rw\n",
+    });
+
+    const procCyclicMountinfo = await writeFakeProc("proc-cyclic", {
+      selfMountinfo:
+        "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+        "70 71 8:2 / /opt/a rw,relatime - ext4 /dev/sdb1 rw\n" +
+        "71 70 8:2 / /opt/a/b rw,relatime - ext4 /dev/sdb1 rw\n",
+      managerMountinfo:
+        "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+        "70 71 8:2 / /opt/a rw,relatime - ext4 /dev/sdb1 rw\n" +
+        "71 70 8:2 / /opt/a/b rw,relatime - ext4 /dev/sdb1 rw\n",
+    });
+
+    const stackedParent = join(directory, "bun-stacked-srv");
+    const stackedRoot = join(stackedParent, "stargate", "managed");
+    await mkdir(stackedRoot, { recursive: true });
+    const realStackedParent = await realpath(stackedParent);
+    const hiddenAliasDir = join(fakeBinRoot, "hidden-mount-alias");
+    const bunInHiddenAlias = await writeFakeBinary("hidden-mount-alias/bun");
+
+    const hiddenMountLines =
+      "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+      `40 29 8:2 / ${escapeMount(join(realStackedParent, "stargate"))} rw,relatime - ext4 /dev/sdb1 rw\n` +
+      `41 29 8:3 / ${escapeMount(realStackedParent)} rw,relatime - ext4 /dev/sdc1 rw\n` +
+      `42 29 8:3 /stargate/managed/releases/old/bin ${escapeMount(hiddenAliasDir)} rw,relatime - ext4 /dev/sdc1 rw\n`;
+
+    const procHiddenMount = await writeFakeProc("proc-hidden-mount", {
+      selfMountinfo: hiddenMountLines,
+      managerMountinfo: hiddenMountLines,
+    });
+
+    const overmountAncestorLines =
+      "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+      `41 29 8:2 / ${escapeMount(realStackedParent)} rw,relatime - ext4 /dev/sdb1 rw\n` +
+      `40 41 8:5 / ${escapeMount(join(realStackedParent, "stargate"))} rw,relatime - ext4 /dev/sde1 rw\n` +
+      `43 41 8:3 / ${escapeMount(realStackedParent)} rw,relatime - ext4 /dev/sdc1 rw\n` +
+      `44 29 8:3 /stargate/managed/releases/old/bin ${escapeMount(hiddenAliasDir)} rw,relatime - ext4 /dev/sdc1 rw\n`;
+
+    const procOvermountAncestor = await writeFakeProc(
+      "proc-overmount-ancestor",
+      {
+        selfMountinfo: overmountAncestorLines,
+        managerMountinfo: overmountAncestorLines,
+      },
+    );
+
     const mixedSettings = {
       ...config(mixedRoot, false),
       testCommand: ["bun", "-e", ""],
@@ -1705,6 +1758,8 @@ describe("Stargate release update", () => {
       ["bun-updater-diff-root-mount-id", procDiffMountId],
       ["bun-updater-stacked-root", procStackedRoot],
       ["bun-updater-malformed-mountinfo", procMalformedMountinfo],
+      ["bun-updater-orphan-mountinfo", procOrphanMountinfo],
+      ["bun-updater-cyclic-mountinfo", procCyclicMountinfo],
       ["bun-updater-missing-proc", join(mixedRoot, "missing-proc")],
     ] as const) {
       await expect(
@@ -1773,6 +1828,55 @@ describe("Stargate release update", () => {
     });
 
     expect(unrelatedWithBindMounts.reused).toBe(true);
+
+    // A hidden mount under an overmounted ancestor must not mask the visible
+    // Ancestor filesystem's bind-mount alias of a release subdirectory, while
+    // Unrelated Bun paths still stage cleanly under the same mount table.
+    const stackedSettings = {
+      ...config(stackedRoot, false),
+      testCommand: ["bun", "-e", ""],
+    };
+
+    for (const [runID, stackedProc] of [
+      ["bun-gateway-hidden-sibling-mount", procHiddenMount],
+      ["bun-gateway-overmounted-ancestor", procOvermountAncestor],
+    ] as const) {
+      await expect(
+        stageRelease({
+          config: stackedSettings,
+          release,
+          headers,
+          runner: gatewayRunner(
+            [bunInHiddenAlias],
+            { [bunInHiddenAlias]: "1.5.0" },
+            unprobedRejects,
+          ),
+          runID,
+          remaining: () => 300_000,
+          signal: AbortSignal.timeout(10_000),
+          gatewayUnit: "stargate.service",
+          bunVersion: "1.5.0",
+          procRoot: stackedProc,
+        }),
+      ).rejects.toMatchObject({ reason: "migration-required" });
+    }
+
+    expect(unprobedRejects).toEqual([]);
+
+    const stagedUnderHiddenMount = await stageRelease({
+      config: stackedSettings,
+      release,
+      headers,
+      runner: gatewayRunner([bunNew], { [bunNew]: "1.5.0" }),
+      runID: "bun-gateway-unrelated-under-hidden-mount",
+      remaining: () => 300_000,
+      signal: AbortSignal.timeout(10_000),
+      gatewayUnit: "stargate.service",
+      bunVersion: "1.5.0",
+      procRoot: procHiddenMount,
+    });
+
+    expect(stagedUnderHiddenMount.reused).toBe(false);
 
     // Explicitly configuring ["bun", "install", "--frozen-lockfile"] or
     // ["bun", "test"] preserves those commands verbatim rather than rewriting

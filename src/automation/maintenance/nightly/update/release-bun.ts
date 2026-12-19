@@ -151,6 +151,7 @@ function parseManagerPid(stdout: string): number | undefined {
 
 type MountEntry = {
   mountId: string;
+  parentId: string;
   dev: string;
   mntRoot: string;
   mountPoint: string;
@@ -206,7 +207,7 @@ function parseMountInfo(mountinfo: string): MountEntry[] | undefined {
       return;
     }
 
-    entries.push({ mountId, dev, mntRoot, mountPoint, fsType });
+    entries.push({ mountId, parentId, dev, mntRoot, mountPoint, fsType });
   }
 
   return entries;
@@ -225,6 +226,168 @@ function rootMountIdsOf(mounts: readonly MountEntry[]): string[] {
   return ids;
 }
 
+type MountTree = {
+  baseRoot: MountEntry;
+  childrenByParent: Map<string, MountEntry[]>;
+};
+
+function indexMountTree(mounts: readonly MountEntry[]): MountTree | undefined {
+  const byId = new Map<string, MountEntry>();
+
+  for (const entry of mounts) {
+    if (byId.has(entry.mountId)) {
+      return;
+    }
+
+    byId.set(entry.mountId, entry);
+  }
+
+  const baseRoots: MountEntry[] = [];
+  const childrenByParent = new Map<string, MountEntry[]>();
+
+  for (const entry of mounts) {
+    const isSelfParent = entry.parentId === entry.mountId;
+
+    if (isSelfParent || !byId.has(entry.parentId)) {
+      if (entry.mountPoint !== "/") {
+        return;
+      }
+
+      baseRoots.push(entry);
+      continue;
+    }
+
+    const siblings = childrenByParent.get(entry.parentId);
+
+    if (siblings) {
+      siblings.push(entry);
+    } else {
+      childrenByParent.set(entry.parentId, [entry]);
+    }
+  }
+
+  const [baseRoot] = baseRoots;
+
+  if (!baseRoot || baseRoots.length !== 1) {
+    return;
+  }
+
+  const grounded = new Set<string>([baseRoot.mountId]);
+
+  for (const entry of mounts) {
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let cursor: MountEntry | undefined = entry;
+
+    while (cursor && !grounded.has(cursor.mountId)) {
+      if (seen.has(cursor.mountId)) {
+        return;
+      }
+
+      seen.add(cursor.mountId);
+      chain.push(cursor.mountId);
+      cursor = byId.get(cursor.parentId);
+    }
+
+    if (!cursor) {
+      return;
+    }
+
+    for (const id of chain) {
+      grounded.add(id);
+    }
+  }
+
+  return { baseRoot, childrenByParent };
+}
+
+/** Return the visible mounts from a parsed `mountinfo` tree, resolving overmounts and hidden descendants. */
+function collectVisibleMounts(
+  mounts: readonly MountEntry[],
+): MountEntry[] | undefined {
+  const tree = indexMountTree(mounts);
+
+  if (!tree) {
+    return;
+  }
+
+  const visible: MountEntry[] = [];
+  const visited = new Set<string>();
+  const queue: MountEntry[] = [tree.baseRoot];
+
+  while (queue.length > 0) {
+    const next = queue.shift();
+
+    if (!next) {
+      break;
+    }
+
+    let current = next;
+
+    while (true) {
+      if (visited.has(current.mountId)) {
+        return;
+      }
+
+      visited.add(current.mountId);
+
+      const children = tree.childrenByParent.get(current.mountId) ?? [];
+      const overmounts: MountEntry[] = [];
+      const submounts: MountEntry[] = [];
+
+      for (const child of children) {
+        if (child.mountPoint === current.mountPoint) {
+          overmounts.push(child);
+        } else {
+          submounts.push(child);
+        }
+      }
+
+      if (overmounts.length > 1) {
+        return;
+      }
+
+      const [overmount] = overmounts;
+
+      if (overmount) {
+        current = overmount;
+        continue;
+      }
+
+      visible.push(current);
+
+      const seenPoints = new Set<string>();
+
+      for (const child of submounts) {
+        if (
+          !isInsideDirectory(child.mountPoint, current.mountPoint) ||
+          seenPoints.has(child.mountPoint)
+        ) {
+          return;
+        }
+
+        seenPoints.add(child.mountPoint);
+      }
+
+      for (const child of submounts) {
+        const hidden = submounts.some(
+          (other) =>
+            other !== child &&
+            isInsideDirectory(child.mountPoint, other.mountPoint),
+        );
+
+        if (!hidden) {
+          queue.push(child);
+        }
+      }
+
+      break;
+    }
+  }
+
+  return visible;
+}
+
 function findCoveringMount(
   mounts: readonly MountEntry[],
   targetPath: string,
@@ -234,7 +397,7 @@ function findCoveringMount(
   for (const entry of mounts) {
     if (
       isInsideDirectory(targetPath, entry.mountPoint) &&
-      (!match || entry.mountPoint.length >= match.mountPoint.length)
+      (!match || entry.mountPoint.length > match.mountPoint.length)
     ) {
       match = entry;
     }
@@ -602,6 +765,8 @@ async function verifySameMountContext(
     throw new StepError("migration-required");
   }
 
+  const selfVisibleMounts = collectVisibleMounts(selfMounts);
+  const managerVisibleMounts = collectVisibleMounts(managerMounts);
   const selfRootMountIds = rootMountIdsOf(selfMounts);
   const managerRootMountIds = rootMountIdsOf(managerMounts);
 
@@ -619,12 +784,14 @@ async function verifySameMountContext(
     !managerRoot ||
     selfRoot.dev !== managerRoot.dev ||
     selfRoot.ino !== managerRoot.ino ||
-    !sameRootMounts
+    !sameRootMounts ||
+    !selfVisibleMounts ||
+    !managerVisibleMounts
   ) {
     throw new StepError("migration-required");
   }
 
-  return selfMounts;
+  return selfVisibleMounts;
 }
 
 async function checkGatewayUnitBun(
