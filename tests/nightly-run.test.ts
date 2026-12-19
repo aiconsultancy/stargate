@@ -2675,7 +2675,8 @@ describe("operator update", () => {
     const writeFakeProc = async (
       name: string,
       selfNs = "mnt:[4026531841]",
-      selfRootMountId = "29",
+      selfMountinfo = "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+      managerMountinfo = "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
     ) => {
       const procRoot = join(fixture.dir, name);
       const sharedRoot = join(procRoot, "fs-root");
@@ -2686,14 +2687,8 @@ describe("operator update", () => {
       await symlink("mnt:[4026531841]", join(procRoot, "4242", "ns", "mnt"));
       await symlink(sharedRoot, join(procRoot, "self", "root"));
       await symlink(sharedRoot, join(procRoot, "4242", "root"));
-      await writeFile(
-        join(procRoot, "self", "mountinfo"),
-        `${selfRootMountId} 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n`,
-      );
-      await writeFile(
-        join(procRoot, "4242", "mountinfo"),
-        "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
-      );
+      await writeFile(join(procRoot, "self", "mountinfo"), selfMountinfo);
+      await writeFile(join(procRoot, "4242", "mountinfo"), managerMountinfo);
 
       return procRoot;
     };
@@ -2704,7 +2699,15 @@ describe("operator update", () => {
     const procDiffMountId = await writeFakeProc(
       "proc-diff-mount-id",
       "mnt:[4026531841]",
-      "99",
+      "99 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    );
+
+    const procStackedRoot = await writeFakeProc(
+      "proc-stacked-root",
+      "mnt:[4026531841]",
+      "99 10 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+      "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+        "99 10 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
     );
 
     const servicePropsResult = (
@@ -2820,6 +2823,18 @@ describe("operator update", () => {
     const nonBunWrapper = await writeFakeBinary("wrappers/start-stargate.sh");
     const bunNew = await writeFakeBinary("bun-1.5.0/bin/bun");
 
+    const bunInsideCurrent = join(
+      fixture.dir,
+      "stargate",
+      "current",
+      "bin",
+      "bun",
+    );
+
+    await mkdir(dirname(bunInsideCurrent), { recursive: true });
+    await writeFile(bunInsideCurrent, new Uint8Array([0x7f, 0x45, 0x4c, 0x46]));
+    await chmod(bunInsideCurrent, 0o755);
+
     for (const [badRunner, caseProcRoot] of [
       [
         withGatewayProbe(servicePropsResult([bunSuffixedOld]), {
@@ -2873,8 +2888,19 @@ describe("operator update", () => {
         procDiffNs,
       ],
       [
+        withGatewayProbe(servicePropsResult([bunInsideCurrent]), {
+          [bunInsideCurrent]: "1.5.0",
+          [await realpath(bunInsideCurrent)]: "1.5.0",
+        }),
+        procRoot,
+      ],
+      [
         withGatewayProbe(servicePropsResult([bunNew]), { [bunNew]: "1.5.0" }),
         procDiffMountId,
+      ],
+      [
+        withGatewayProbe(servicePropsResult([bunNew]), { [bunNew]: "1.5.0" }),
+        procStackedRoot,
       ],
       [
         withGatewayProbe(servicePropsResult(["bun"]), { bun: "1.5.0" }),

@@ -970,38 +970,52 @@ describe("Stargate release update", () => {
         selfNs?: string;
         managerNs?: string;
         differentRoot?: boolean;
-        selfRootMountId?: string;
-        managerRootMountId?: string;
+        selfMountinfo?: string;
+        managerMountinfo?: string;
+        extraPids?: readonly string[];
       } = {},
     ) => {
-      const procRoot = join(mixedRoot, name);
+      const procRoot = join(directory, `bun-proc-${name}`);
       const sharedRoot = join(procRoot, "fs-root-a");
       const otherRoot = join(procRoot, "fs-root-b");
-      await mkdir(join(procRoot, "self", "ns"), { recursive: true });
-      await mkdir(join(procRoot, "4242", "ns"), { recursive: true });
       await mkdir(sharedRoot, { recursive: true });
       await mkdir(otherRoot, { recursive: true });
-      await symlink(
+
+      const defaultMountinfo = "29 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n";
+
+      const writePidEntry = async (
+        pidDir: string,
+        ns: string,
+        rootTarget: string,
+        mountinfo: string,
+      ) => {
+        await mkdir(join(procRoot, pidDir, "ns"), { recursive: true });
+        await symlink(ns, join(procRoot, pidDir, "ns", "mnt"));
+        await symlink(rootTarget, join(procRoot, pidDir, "root"));
+        await writeFile(join(procRoot, pidDir, "mountinfo"), mountinfo);
+      };
+
+      await writePidEntry(
+        "self",
         options.selfNs ?? "mnt:[4026531841]",
-        join(procRoot, "self", "ns", "mnt"),
+        sharedRoot,
+        options.selfMountinfo ?? defaultMountinfo,
       );
-      await symlink(
+      await writePidEntry(
+        "4242",
         options.managerNs ?? "mnt:[4026531841]",
-        join(procRoot, "4242", "ns", "mnt"),
-      );
-      await symlink(sharedRoot, join(procRoot, "self", "root"));
-      await symlink(
         options.differentRoot ? otherRoot : sharedRoot,
-        join(procRoot, "4242", "root"),
+        options.managerMountinfo ?? defaultMountinfo,
       );
-      await writeFile(
-        join(procRoot, "self", "mountinfo"),
-        `${options.selfRootMountId ?? "29"} 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n`,
-      );
-      await writeFile(
-        join(procRoot, "4242", "mountinfo"),
-        `${options.managerRootMountId ?? "29"} 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n`,
-      );
+
+      for (const extraPid of options.extraPids ?? []) {
+        await writePidEntry(
+          extraPid,
+          options.managerNs ?? "mnt:[4026531841]",
+          sharedRoot,
+          options.managerMountinfo ?? defaultMountinfo,
+        );
+      }
 
       return procRoot;
     };
@@ -1054,7 +1068,10 @@ describe("Stargate release update", () => {
     });
 
     const mixedRoot = await newRoot("bun-mixed-gateway");
-    const procRoot = await writeFakeProc("proc-same");
+
+    const procRoot = await writeFakeProc("proc-same", {
+      extraPids: ["0", "1.5"],
+    });
 
     const procDiffNs = await writeFakeProc("proc-diff-ns", {
       selfNs: "mnt:[4026539999]",
@@ -1065,10 +1082,19 @@ describe("Stargate release update", () => {
     });
 
     const procDiffMountId = await writeFakeProc("proc-diff-mount-id", {
-      selfRootMountId: "99",
+      selfMountinfo: "99 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
     });
 
-    const fakeBins = join(mixedRoot, "fake-bins");
+    // Stacked mounts on `/`: manager rooted at lower mount (10) sees both 10
+    // And 99, while updater rooted at upper mount (99) sees only 99.
+    const procStackedRoot = await writeFakeProc("proc-stacked-root", {
+      selfMountinfo: "99 10 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+      managerMountinfo:
+        "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n" +
+        "99 10 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+    });
+
+    const fakeBins = join(directory, "bun-gateway-fake-bins");
     await mkdir(fakeBins, { recursive: true });
     const fakeBinRoot = await realpath(fakeBins);
 
@@ -1107,6 +1133,17 @@ describe("Stargate release update", () => {
     await symlink(bunNew, bunSymlinkNew);
     const nonBunWrapper = await writeFakeBinary("wrappers/start-stargate.sh");
     const bunPrefixedWrapper = await writeFakeBinary("wrappers/bun-wrapper.sh");
+
+    const bunInsideCurrent = join(mixedRoot, "current", "bin", "bun");
+    await mkdir(dirname(bunInsideCurrent), { recursive: true });
+    await writeFile(bunInsideCurrent, new Uint8Array([0x7f, 0x45, 0x4c, 0x46]));
+    await chmod(bunInsideCurrent, 0o755);
+
+    const bunCurrentBridge = join(mixedRoot, "current", "bin", "bun-link");
+    await symlink(bunNew, bunCurrentBridge);
+    const bunViaCurrent = join(fakeBinRoot, "via-current", "bun");
+    await mkdir(dirname(bunViaCurrent), { recursive: true });
+    await symlink(bunCurrentBridge, bunViaCurrent);
 
     const mixedSettings = {
       ...config(mixedRoot, false),
@@ -1363,6 +1400,28 @@ describe("Stargate release update", () => {
         }),
       ],
       [
+        "bun-gateway-inside-current",
+        gatewayRunner(
+          [bunInsideCurrent],
+          {
+            [bunInsideCurrent]: "1.5.0",
+            [await realpath(bunInsideCurrent)]: "1.5.0",
+          },
+          unprobedRejects,
+        ),
+      ],
+      [
+        "bun-gateway-via-current-symlink",
+        gatewayRunner(
+          [bunViaCurrent],
+          {
+            [bunViaCurrent]: "1.5.0",
+            [bunNew]: "1.5.0",
+          },
+          unprobedRejects,
+        ),
+      ],
+      [
         "bun-gateway-private-tmp",
         gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
           PrivateTmp: { type: "b", data: true },
@@ -1381,6 +1440,61 @@ describe("Stargate release update", () => {
                 stdout: '{"type":"u","data":[0]}\n',
                 stderr: "",
               };
+            }
+
+            if (command[0] === "busctl" && command[7] === "LoadUnit") {
+              return { code: 0, stdout: loadUnitJson, stderr: "" };
+            }
+
+            if (command[0] === "busctl" && command[7] === "GetAll") {
+              return {
+                code: 0,
+                stdout: servicePropsJson([bunNew]),
+                stderr: "",
+              };
+            }
+
+            if (command[0] === bunNew && command[1] === "--version") {
+              unprobedRejects.push(bunNew);
+
+              return { code: 0, stdout: "1.5.0\n", stderr: "" };
+            }
+
+            return runner.run(command, options);
+          },
+        } satisfies CommandRunner,
+      ],
+      [
+        "bun-gateway-nonint-manager-pid",
+        {
+          async run(command, options) {
+            if (
+              command[0] === "busctl" &&
+              command[7] === "GetConnectionUnixProcessID"
+            ) {
+              return {
+                code: 0,
+                stdout: '{"type":"u","data":[1.5]}\n',
+                stderr: "",
+              };
+            }
+
+            if (command[0] === "busctl" && command[7] === "LoadUnit") {
+              return { code: 0, stdout: loadUnitJson, stderr: "" };
+            }
+
+            if (command[0] === "busctl" && command[7] === "GetAll") {
+              return {
+                code: 0,
+                stdout: servicePropsJson([bunNew]),
+                stderr: "",
+              };
+            }
+
+            if (command[0] === bunNew && command[1] === "--version") {
+              unprobedRejects.push(bunNew);
+
+              return { code: 0, stdout: "1.5.0\n", stderr: "" };
             }
 
             return runner.run(command, options);
@@ -1518,11 +1632,13 @@ describe("Stargate release update", () => {
     }
 
     // Updater mount namespace, root directory, or root mount ID mismatches
-    // Against systemd --user also fail closed without probing.
+    // (including stacked mounts on `/`) against systemd --user also fail
+    // Closed without probing.
     for (const [runID, badProcRoot] of [
       ["bun-updater-diff-mount-ns", procDiffNs],
       ["bun-updater-diff-root", procDiffRoot],
       ["bun-updater-diff-root-mount-id", procDiffMountId],
+      ["bun-updater-stacked-root", procStackedRoot],
       ["bun-updater-missing-proc", join(mixedRoot, "missing-proc")],
     ] as const) {
       await expect(

@@ -602,7 +602,7 @@ export async function stageRelease(input: StageInput) {
     existing?.version === release.version &&
     existing.verification === "verified"
   ) {
-    await requireCandidateBun(target, input);
+    await requireCandidateBun(target, { ...input, releaseRoot: config.root });
 
     return { directory: target, metadata: existing, reused: true };
   }
@@ -690,7 +690,7 @@ export async function stageRelease(input: StageInput) {
       treeResult = "equal";
     }
 
-    await requireCandidateBun(source, input);
+    await requireCandidateBun(source, { ...input, releaseRoot: config.root });
 
     if (await lstat(target).catch(() => null)) {
       await rename(

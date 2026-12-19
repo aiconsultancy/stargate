@@ -6,7 +6,7 @@ import {
   realpath,
   stat,
 } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Result, Schema } from "effect";
 import { type CommandRunner, StepError } from "../exec";
 
@@ -15,6 +15,8 @@ export type CandidateBunInput = {
   signal: AbortSignal;
   gatewayUnit?: string;
   bunVersion?: string;
+  /** Managed Stargate install root whose `current` switch must not affect the gateway Bun path. */
+  releaseRoot?: string;
   /** Fake `/proc` root for tests; production uses Linux `/proc`. */
   procRoot?: string;
 };
@@ -147,18 +149,95 @@ function parseManagerPid(stdout: string): number | undefined {
   return pid;
 }
 
-function parseRootMountId(mountinfo: string): string | undefined {
-  let rootMountId: string | undefined;
+/** All `/` mount IDs in preorder; entry 0 is the process's exact `fs->root.mnt` ID. */
+function parseRootMountIds(mountinfo: string): string[] {
+  const rootMountIds: string[] = [];
 
   for (const line of mountinfo.split("\n")) {
     const fields = line.split(" ");
 
-    if (fields[4] === "/" && /^\d+$/.test(fields[0] ?? "")) {
-      rootMountId = fields[0];
+    if (
+      fields.length >= 6 &&
+      fields[4] === "/" &&
+      /^\d+$/.test(fields[0] ?? "")
+    ) {
+      rootMountIds.push(fields[0] ?? "");
     }
   }
 
-  return rootMountId;
+  return rootMountIds;
+}
+
+function isInsideDirectory(path: string, directory: string): boolean {
+  const normalized = directory === "/" ? "/" : directory.replace(/\/+$/, "");
+
+  return (
+    path === normalized ||
+    (normalized === "/"
+      ? path.startsWith("/")
+      : path.startsWith(`${normalized}/`))
+  );
+}
+
+async function resolveOutsideReleaseRoot(
+  executable: string,
+  releaseRoots: readonly string[],
+): Promise<string | undefined> {
+  if (executable.endsWith("/")) {
+    return;
+  }
+
+  const forbidden = (path: string) =>
+    releaseRoots.some((root) => isInsideDirectory(path, root));
+
+  let current = "/";
+  const pending = executable.split("/").filter((part) => part.length > 0);
+  let symlinks = 0;
+
+  while (pending.length > 0) {
+    const part = pending.shift();
+
+    if (!part || part === ".") {
+      continue;
+    }
+
+    if (part === "..") {
+      current = dirname(current);
+      continue;
+    }
+
+    current = current === "/" ? `/${part}` : `${current}/${part}`;
+
+    if (forbidden(current)) {
+      return;
+    }
+
+    const info = await lstat(current).catch(() => null);
+
+    if (!info) {
+      return;
+    }
+
+    if (info.isSymbolicLink()) {
+      symlinks++;
+
+      if (symlinks > 40) {
+        return;
+      }
+
+      const target = await readlink(current).catch(() => null);
+
+      if (!target) {
+        return;
+      }
+
+      const targetParts = target.split("/").filter((seg) => seg.length > 0);
+      current = target.startsWith("/") ? "/" : dirname(current);
+      pending.unshift(...targetParts);
+    }
+  }
+
+  return forbidden(current) ? undefined : current;
 }
 
 /** Extract the single absolute executable from `org.freedesktop.systemd1.Service` when no mount remapping is active. */
@@ -213,12 +292,25 @@ function parseGatewayService(stdout: string): string | undefined {
 
 async function resolveVerifiedBunBinary(
   executable: string,
+  releaseRoot?: string,
 ): Promise<string | undefined> {
   if (!bunBinaryPattern.test(basename(executable))) {
     return;
   }
 
-  const resolved = await realpath(executable).catch(() => null);
+  const forbiddenRoots: string[] = [];
+
+  if (releaseRoot) {
+    const rawRoot = resolve(releaseRoot);
+    forbiddenRoots.push(rawRoot);
+    const realRoot = await realpath(rawRoot).catch(() => null);
+
+    if (realRoot && realRoot !== rawRoot) {
+      forbiddenRoots.push(realRoot);
+    }
+  }
+
+  const resolved = await resolveOutsideReleaseRoot(executable, forbiddenRoots);
 
   if (!resolved || !bunBinaryPattern.test(basename(resolved))) {
     return;
@@ -302,11 +394,16 @@ async function verifySameMountContext(input: CandidateBunInput): Promise<void> {
     ),
   ]);
 
-  const selfRootMountId =
-    selfMountinfo !== null ? parseRootMountId(selfMountinfo) : undefined;
+  const selfRootMountIds =
+    selfMountinfo !== null ? parseRootMountIds(selfMountinfo) : [];
 
-  const managerRootMountId =
-    managerMountinfo !== null ? parseRootMountId(managerMountinfo) : undefined;
+  const managerRootMountIds =
+    managerMountinfo !== null ? parseRootMountIds(managerMountinfo) : [];
+
+  const sameRootMounts =
+    selfRootMountIds.length > 0 &&
+    selfRootMountIds.length === managerRootMountIds.length &&
+    selfRootMountIds.every((id, index) => id === managerRootMountIds[index]);
 
   if (
     !selfMountNs ||
@@ -317,8 +414,7 @@ async function verifySameMountContext(input: CandidateBunInput): Promise<void> {
     !managerRoot ||
     selfRoot.dev !== managerRoot.dev ||
     selfRoot.ino !== managerRoot.ino ||
-    !selfRootMountId ||
-    selfRootMountId !== managerRootMountId
+    !sameRootMounts
   ) {
     throw new StepError("migration-required");
   }
@@ -383,7 +479,10 @@ async function checkGatewayUnitBun(
     throw new StepError("migration-required");
   }
 
-  const resolved = await resolveVerifiedBunBinary(executable);
+  const resolved = await resolveVerifiedBunBinary(
+    executable,
+    input.releaseRoot,
+  );
 
   if (!resolved) {
     throw new StepError("migration-required");
