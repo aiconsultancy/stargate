@@ -167,12 +167,12 @@ type MountEntry = {
   fsType: string;
 };
 
-const processRelativeRoots = [
+const forbiddenSystemRoots = [
   "/proc",
-  "/dev/fd",
-  "/dev/stdin",
-  "/dev/stdout",
-  "/dev/stderr",
+  "/dev",
+  "/sys",
+  "/lib/modules",
+  "/usr/lib/modules",
 ] as const;
 
 function unescapeMountPath(raw: string): string {
@@ -429,7 +429,7 @@ function collectMountForbiddenRoots(
   mounts: readonly MountEntry[],
   releaseRoot?: string,
 ): string[] {
-  const forbidden = new Set<string>(processRelativeRoots);
+  const forbidden = new Set<string>(forbiddenSystemRoots);
 
   for (const entry of mounts) {
     if (entry.fsType === "proc" || entry.fsType === "fdescfs") {
@@ -611,12 +611,6 @@ function parseGatewayService(stdout: string): string | undefined {
   const privateTmpProp = props["PrivateTmp"];
 
   if (privateTmpProp?.data !== false) {
-    return;
-  }
-
-  const privateVarTmpProp = props["PrivateVarTmp"];
-
-  if (privateVarTmpProp !== undefined && privateVarTmpProp.data !== false) {
     return;
   }
 

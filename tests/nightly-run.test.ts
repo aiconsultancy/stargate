@@ -2963,6 +2963,48 @@ describe("operator update", () => {
       ).toBeUndefined();
     }
 
+    // If the gateway Bun downgrades after staging completes (for example while
+    // Install/test commands run), the pre-stop recheck still fails closed as
+    // Migration-required without stopping the gateway or marking known-bad.
+    fixture.commands = [];
+    let gatewayProbeCount = 0;
+
+    const downgradeAfterStageRunner = withGatewayProbe(
+      servicePropsResult([bunNew]),
+      { [bunNew]: "1.5.0" },
+    );
+
+    const flakyBunRunner: CommandRunner = {
+      async run(command, options) {
+        if (command[0] === bunNew && command[1] === "--version") {
+          fixture.commands.push([...command]);
+          gatewayProbeCount++;
+
+          return ok(gatewayProbeCount === 1 ? "1.5.0\n" : "1.4.4\n");
+        }
+
+        return downgradeAfterStageRunner.run(command, options);
+      },
+    };
+
+    const { report: staleBunReport } = await update(
+      config,
+      path,
+      "0.2.0",
+      {},
+      { runner: flakyBunRunner, procRoot },
+    );
+
+    expect(gatewayProbeCount).toBe(2);
+    expect(staleBunReport.components).toMatchObject([
+      { id: "stargate", status: "failed", reason: "migration-required" },
+    ]);
+    expect(commands("systemctl --user stop")).toEqual([]);
+    expect((await live()).release).toBe("releases/old");
+    expect(
+      (await readState(config.dataDirectory)).failedReleases["0.2.0"],
+    ).toBeUndefined();
+
     fixture.commands = [];
 
     const { report: upgraded } = await update(

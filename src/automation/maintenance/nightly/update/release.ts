@@ -32,7 +32,7 @@ import {
 } from "../exec";
 import { replaceLink } from "../files";
 import { writePluginDigest } from "./plugin-digest";
-import { requireCandidateBun } from "./release-bun";
+import { type CandidateBunInput, requireCandidateBun } from "./release-bun";
 import {
   type ReleaseMetadata,
   metadataFile,
@@ -921,4 +921,16 @@ export async function pruneReleases(
   }
 
   return removed;
+}
+
+/** Re-verify Bun compatibility for an already staged release before stopping the gateway. */
+export async function verifyStagedReleaseBun(
+  root: string,
+  version: string,
+  input: Omit<CandidateBunInput, "releaseRoot">,
+): Promise<void> {
+  await requireCandidateBun(join(layout(root).releases, version), {
+    ...input,
+    releaseRoot: root,
+  });
 }

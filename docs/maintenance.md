@@ -569,12 +569,12 @@ namespace, root mount, and root directory without filesystem-remapping mount
 directives (no `BindPaths`, `BindReadOnlyPaths`, `RootDirectory`, `RootImage`,
 `RootMStack`, `TemporaryFileSystem`, `InaccessiblePaths`, `NoExecPaths`,
 `ExecPaths`, `MountImages`, `ExtensionImages`, `ExtensionDirectories`,
-`ProtectHome=yes|tmpfs`, `PrivateTmp=yes`, `PrivateTmpEx`, or
-`PrivateVarTmp=yes`), and
+`ProtectHome=yes|tmpfs`, `PrivateTmp=yes`, or `PrivateTmpEx`), and
 `stargate.service`'s `ExecStart` must invoke a single absolute native `bun`
 binary outside the managed install root `<root>` (with no symlink step,
-bind-mount alias of `<root>` or any release subdirectory, or process-relative
-`/proc` or `/dev/fd` link along the path, and not a bare `bun` name, a `mise`
+bind-mount alias of `<root>` or any release subdirectory, or traversal through
+`/proc`, `/dev`, `/sys`, or kernel module directories along the path, and not a
+bare `bun` name, a `mise`
 shim, a wrapper script even if named `bun`, or a compiled native shim that
 dispatches by environment). OpenCode
 loads a plugin once per process, so a release switch restarts the shared
@@ -1341,7 +1341,8 @@ how to resume from the journal. For existing profiles, use
    OpenCode plugin and skill paths; ensure `stargate.service`'s `ExecStart`
    invokes a single absolute native `bun` executable path directly outside
    `<root>` (with no symlink step, bind-mount alias of `<root>` or any release
-   subdirectory, or process-relative `/proc` or `/dev/fd` link along the path)
+   subdirectory, or traversal through `/proc`, `/dev`, `/sys`, or kernel module
+   directories along the path)
    so managed release staging can verify `engines.bun`. Keep an installation's
    custom plugin
    wrapper outside the release directory. If opting into proxy updates,
@@ -1394,13 +1395,15 @@ a private mount namespace), if the gateway unit configures filesystem-remapping
 mount directives (`BindPaths`, `BindReadOnlyPaths`, `RootDirectory`,
 `RootImage`, `RootMStack`, `TemporaryFileSystem`, `InaccessiblePaths`,
 `NoExecPaths`, `ExecPaths`, `MountImages`, `ExtensionImages`,
-`ExtensionDirectories`, `ProtectHome=yes|tmpfs`, `PrivateTmp=yes`,
-`PrivateTmpEx`, or `PrivateVarTmp=yes`), or if `ExecStart` does not resolve to a single absolute
+`ExtensionDirectories`, `ProtectHome=yes|tmpfs`, `PrivateTmp=yes`, or
+`PrivateTmpEx`), or if `ExecStart` does not resolve to a single absolute
 native `bun` binary outside the managed install root `<root>` (rejecting paths,
 intermediate symlinks, or bind-mount aliases of `<root>` or any release
-subdirectory, process-relative `/proc` or `/dev/fd` links, bare `bun` commands,
+subdirectory, paths traversing `/proc`, `/dev`, `/sys`, or kernel module
+directories, bare `bun` commands,
 multiple `ExecStart` entries, `mise` shims, or shell/wrapper scripts even when
-named `bun`). Do not point `stargate.service` at
+named `bun`). Staging checks this before installing/testing and rechecks it
+immediately before stopping the gateway. Do not point `stargate.service` at
 a compiled native shim named `bun` (such as a proto-style shim), because a
 copied native shim may not be distinguishable from `bun` before probing. An operator-only `maintenance update`
 exits without stopping the gateway; a scheduled nightly run still skips the
@@ -1465,8 +1468,9 @@ host at an idle boundary:
    preserving the entrypoint, arguments, and environment (managed release
    staging requires `stargate.service`'s `ExecStart` to invoke a single absolute
    native `bun` binary directly outside `<root>`, with no symlink step,
-   bind-mount alias of `<root>` or any release subdirectory, or process-relative
-   `/proc` or `/dev/fd` link along the path, rather than a bare `bun` command
+   bind-mount alias of `<root>` or any release subdirectory, or traversal
+   through `/proc`, `/dev`, `/sys`, or kernel module directories along the
+   path, rather than a bare `bun` command
    or an opaque wrapper):
    - `stargate.service`: update the Bun binary path in `ExecStart`. Works for
      both managed release installs (`<root>/current/src/main.ts`) and

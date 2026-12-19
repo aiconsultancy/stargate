@@ -1154,6 +1154,10 @@ describe("Stargate release update", () => {
     await mkdir(dirname(bunProcSelfLink), { recursive: true });
     await symlink("/proc/self/exe", bunProcSelfLink);
 
+    const bunDevLink = join(fakeBinRoot, "dev-link", "bun");
+    await mkdir(dirname(bunDevLink), { recursive: true });
+    await symlink("/dev/runtime/bin/bun", bunDevLink);
+
     const customProcDir = join(fakeBinRoot, "custom-proc");
     const customProcExe = join(customProcDir, "self", "exe");
     await mkdir(dirname(customProcExe), { recursive: true });
@@ -1287,8 +1291,8 @@ describe("Stargate release update", () => {
       ["bun", "-e", ""],
     ]);
 
-    // A symlink to a verified native bun binary (even under ProtectHome=read-only)
-    // Resolves before probing.
+    // A symlink to a verified native bun binary (even under
+    // ProtectHome=read-only and PrivateDevices=yes) resolves before probing.
     const symlinkNewProbes: string[] = [];
 
     const symlinkNewReused = await stageRelease({
@@ -1299,7 +1303,10 @@ describe("Stargate release update", () => {
         [bunSymlinkNew],
         { [bunNew]: "1.5.0" },
         symlinkNewProbes,
-        { ProtectHome: { type: "s", data: "read-only" } },
+        {
+          ProtectHome: { type: "s", data: "read-only" },
+          PrivateDevices: { type: "b", data: true },
+        },
       ),
       runID: "bun-gateway-symlink-new",
       remaining: () => 300_000,
@@ -1491,10 +1498,22 @@ describe("Stargate release update", () => {
         }),
       ],
       [
-        "bun-gateway-private-var-tmp",
-        gatewayRunner([bunNew], { [bunNew]: "1.5.0" }, unprobedRejects, {
-          PrivateVarTmp: { type: "b", data: true },
-        }),
+        "bun-gateway-dev-path",
+        gatewayRunner(
+          ["/dev/runtime/bin/bun"],
+          { "/dev/runtime/bin/bun": "1.5.0" },
+          unprobedRejects,
+          { PrivateDevices: { type: "b", data: true } },
+        ),
+      ],
+      [
+        "bun-gateway-dev-symlink",
+        gatewayRunner(
+          [bunDevLink],
+          { [bunDevLink]: "1.5.0", "/dev/runtime/bin/bun": "1.5.0" },
+          unprobedRejects,
+          { PrivateDevices: { type: "b", data: true } },
+        ),
       ],
       [
         "bun-gateway-missing-private-tmp",
