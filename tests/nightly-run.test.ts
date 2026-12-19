@@ -11,6 +11,7 @@ import {
   readdir,
   readFile,
   readlink,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -2717,17 +2718,56 @@ describe("operator update", () => {
       },
     });
 
+    const fakeBins = join(fixture.dir, "fake-bins");
+    await mkdir(fakeBins, { recursive: true });
+    const fakeBinRoot = await realpath(fakeBins);
+
+    const writeFakeBinary = async (
+      relativePath: string,
+      content: Uint8Array | string = new Uint8Array([0x7f, 0x45, 0x4c, 0x46]),
+    ) => {
+      const fullPath = join(fakeBinRoot, relativePath);
+      await mkdir(dirname(fullPath), { recursive: true });
+      await writeFile(fullPath, content);
+      await chmod(fullPath, 0o755);
+
+      return fullPath;
+    };
+
+    const bunSuffixedOld = await writeFakeBinary("bin/bun-1.4.4");
+    const bunSemicolonDecoy = await writeFakeBinary("bun");
+    const bunSemicolonOld = await writeFakeBinary("bun;old/bin/bun");
+
+    const bunShellWrapper = await writeFakeBinary(
+      "wrapper/bun",
+      "#!/bin/sh\necho 1.5.0\n",
+    );
+
+    const miseReal = await writeFakeBinary("mise/mise");
+    const miseShim = join(fakeBinRoot, "shims/bun");
+    await mkdir(dirname(miseShim), { recursive: true });
+    await symlink(miseReal, miseShim);
+    const nonBunWrapper = await writeFakeBinary("wrappers/start-stargate.sh");
+    const bunNew = await writeFakeBinary("bun-1.5.0/bin/bun");
+
     for (const badRunner of [
-      withGatewayProbe(execStartResult(["/opt/bun/bin/bun-1.4.4"]), {
-        "/opt/bun/bin/bun-1.4.4": "1.4.4",
+      withGatewayProbe(execStartResult([bunSuffixedOld]), {
+        [bunSuffixedOld]: "1.4.4",
       }),
-      withGatewayProbe(execStartResult(["/opt/bun;old/bin/bun"]), {
-        "/opt/bun": "1.5.0",
-        "/opt/bun;old/bin/bun": "1.4.4",
+      withGatewayProbe(execStartResult([bunSemicolonOld]), {
+        [bunSemicolonDecoy]: "1.5.0",
+        [bunSemicolonOld]: "1.4.4",
+      }),
+      withGatewayProbe(execStartResult([bunShellWrapper]), {
+        [bunShellWrapper]: "1.5.0",
+      }),
+      withGatewayProbe(execStartResult([miseShim]), {
+        [miseShim]: "1.5.0",
+        [miseReal]: "1.5.0",
       }),
       withGatewayProbe(execStartResult(["bun"]), { bun: "1.5.0" }),
-      withGatewayProbe(execStartResult(["/usr/local/bin/start-stargate.sh"]), {
-        "/usr/local/bin/start-stargate.sh": "1.5.0",
+      withGatewayProbe(execStartResult([nonBunWrapper]), {
+        [nonBunWrapper]: "1.5.0",
       }),
       withGatewayProbe(
         { code: 1, stdout: "", stderr: "unavailable" },
@@ -2751,7 +2791,10 @@ describe("operator update", () => {
         ),
       ).toHaveLength(1);
       expect(commands("bun --version")).toEqual([]);
-      expect(commands("/opt/bun --version")).toEqual([]);
+      expect(commands(`${bunSemicolonDecoy} --version`)).toEqual([]);
+      expect(commands(`${bunShellWrapper} --version`)).toEqual([]);
+      expect(commands(`${miseShim} --version`)).toEqual([]);
+      expect(commands(`${miseReal} --version`)).toEqual([]);
       expect(report.components).toMatchObject([
         { id: "stargate", status: "failed", reason: "migration-required" },
       ]);
@@ -2770,8 +2813,8 @@ describe("operator update", () => {
       "0.2.0",
       {},
       {
-        runner: withGatewayProbe(execStartResult(["/opt/bun-1.5.0/bin/bun"]), {
-          "/opt/bun-1.5.0/bin/bun": "1.5.0",
+        runner: withGatewayProbe(execStartResult([bunNew]), {
+          [bunNew]: "1.5.0",
         }),
       },
     );

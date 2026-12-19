@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import {
   lstat,
   mkdir,
+  open,
   readFile,
   readdir,
   readlink,
+  realpath,
   rename,
   rm,
   symlink,
@@ -533,6 +535,11 @@ const candidateEnginesSchema = Schema.Struct({
 
 const bunBinaryPattern = /^bun(?:-\d+(?:\.\d+)*(?:-[0-9a-z.-]+)?)?(?:\.exe)?$/i;
 
+/** ELF and Mach-O (32/64-bit, big/little-endian) executable magic headers. */
+const nativeBinaryMagics = new Set([
+  0x7f_45_4c_46, 0xfe_ed_fa_ce, 0xce_fa_ed_fe, 0xfe_ed_fa_cf, 0xcf_fa_ed_fe,
+]);
+
 const systemdUnitPathPattern =
   /^\/org\/freedesktop\/systemd1\/unit\/[A-Za-z0-9_]+$/;
 
@@ -593,6 +600,51 @@ function parseGatewayUnitExecutable(stdout: string): string | undefined {
   }
 
   return executable;
+}
+
+async function resolveVerifiedBunBinary(
+  executable: string,
+): Promise<string | undefined> {
+  if (!bunBinaryPattern.test(basename(executable))) {
+    return;
+  }
+
+  const resolved = await realpath(executable).catch(() => null);
+
+  if (!resolved || !bunBinaryPattern.test(basename(resolved))) {
+    return;
+  }
+
+  const info = await lstat(resolved).catch(() => null);
+
+  if (!info?.isFile() || (info.mode & 0o111) === 0) {
+    return;
+  }
+
+  const file = await open(resolved, "r").catch(() => null);
+
+  if (!file) {
+    return;
+  }
+
+  try {
+    const header = new Uint8Array(4);
+    const { bytesRead } = await file.read(header, 0, 4, 0);
+
+    if (bytesRead < 4) {
+      return;
+    }
+
+    const magic = new DataView(header.buffer).getUint32(0, false);
+
+    if (!nativeBinaryMagics.has(magic)) {
+      return;
+    }
+  } finally {
+    await file.close();
+  }
+
+  return resolved;
 }
 
 function resolveStagingCommand(
@@ -658,17 +710,27 @@ async function checkGatewayUnitBun(
   const executable =
     shown.code === 0 ? parseGatewayUnitExecutable(shown.stdout) : undefined;
 
-  if (!executable || !bunBinaryPattern.test(basename(executable))) {
+  if (!executable) {
     throw new StepError("migration-required");
   }
 
-  if (executable === process.execPath && input.bunVersion === undefined) {
+  const resolved = await resolveVerifiedBunBinary(executable);
+
+  if (!resolved) {
+    throw new StepError("migration-required");
+  }
+
+  const currentExecutable = await realpath(process.execPath).catch(
+    () => process.execPath,
+  );
+
+  if (resolved === currentExecutable && input.bunVersion === undefined) {
     return;
   }
 
   input.signal.throwIfAborted();
 
-  const probed = await input.runner.run([executable, "--version"], {
+  const probed = await input.runner.run([resolved, "--version"], {
     timeoutMs: 5000,
     inheritEnv: false,
   });

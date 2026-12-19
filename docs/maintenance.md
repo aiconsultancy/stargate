@@ -562,9 +562,10 @@ downgrades.
 
 Launchers, the gateway unit and every captain/crew `opencode.json` plugin
 `package` reference `current` (directly or through the wrapper). For managed
-Stargate updates to verify `engines.bun` before switching releases,
-`stargate.service`'s `ExecStart` must invoke a single absolute `bun` executable
-path directly (not a bare `bun` name or an opaque wrapper script). OpenCode
+Stargate updates to verify `engines.bun` before switching releases, a per-user
+D-Bus session (`busctl --user status`) must be available and `stargate.service`'s
+`ExecStart` must invoke a single absolute native `bun` executable directly (not
+a bare `bun` name, a `mise` shim, or a wrapper script, even if named `bun`). OpenCode
 loads a plugin once per process, so a release switch restarts the shared
 OpenCode server, unless the crew plugin is unchanged (see
 [gateway-only update](#gateway-only-update)). `.staging-*` and `.failed-*` directories are this tool's own
@@ -1369,10 +1370,11 @@ directly against both the updater's Bun and the configured gateway unit's Bun
 executable (on both fresh staging and reuse of a previously verified release).
 Staging fails closed with `migration-required` — without switching `current` or
 marking the release known-bad — if either binary is older than `engines.bun`,
-if `busctl --user` cannot inspect the gateway unit's `ExecStart` property, or
-if the gateway unit's `ExecStart` does not declare a single absolute,
-verifiable `bun` executable path (for example, a bare `bun` command, multiple
-`ExecStart` entries, or an opaque wrapper script). An operator-only `maintenance update`
+if a per-user D-Bus session (`busctl --user status`) cannot inspect the gateway
+unit's `ExecStart` property, or if the gateway unit's `ExecStart` does not
+resolve to a single absolute native `bun` binary (for example, a bare `bun`
+command, multiple `ExecStart` entries, a `mise` shim, or a shell/wrapper script
+even when named `bun`). An operator-only `maintenance update`
 exits without stopping the gateway; a scheduled nightly run still skips the
 Stargate release without switching `current` or marking it known-bad, though
 other enabled maintenance components may still proceed and restart the gateway.
