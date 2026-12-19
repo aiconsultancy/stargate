@@ -209,7 +209,7 @@ Add a top-level `maintenance` section to `stargate.json`. The schema is strict;
 | `stargate.requireTreeCheck`                       | `true`                                                              | `false` accepts releases without the tree comparison. Not recommended: see [Stargate releases](#stargate-releases). |
 | `stargate.coolOffHours`                           | `0`                                                                 | Release age before install. Stargate releases are this project's own CI output.                                     |
 | `stargate.keep`                                   | `3`                                                                 | Managed releases kept, always including `current` and `previous`.                                                   |
-| `stargate.installCommand`, `stargate.testCommand` | `bun install --frozen-lockfile`, `bun test`                         | Run in the new release directory before the switch.                                                                 |
+| `stargate.installCommand`, `stargate.testCommand` | `bun install --frozen-lockfile`, `bun test`                         | Run in the new release directory before the switch (the defaults execute the updater's own Bun binary).             |
 | `cliproxyapi.link`                                | required                                                            | Stable symlink that the proxy unit's `ExecStart` runs.                                                              |
 | `cliproxyapi.binary`                              | required                                                            | Installed binary path with `{version}`.                                                                             |
 | `cliproxyapi.asset`                               | `CLIProxyAPI_{version}_linux_amd64.tar.gz`                          | Release asset to download; its GitHub SHA-256 digest is pinned.                                                     |
@@ -1369,10 +1369,10 @@ directly against both the updater's Bun and the configured gateway unit's Bun
 executable (on both fresh staging and reuse of a previously verified release).
 Staging fails closed with `migration-required` — without switching `current` or
 marking the release known-bad — if either binary is older than `engines.bun`,
-if `systemctl --user show` cannot inspect the gateway unit, or if the gateway
-unit's `ExecStart` does not declare a single absolute, verifiable `bun`
-executable path (for example, a bare `bun` command, multiple `ExecStart`
-entries, or an opaque wrapper script). An operator-only `maintenance update`
+if `busctl --user` cannot inspect the gateway unit's `ExecStart` property, or
+if the gateway unit's `ExecStart` does not declare a single absolute,
+verifiable `bun` executable path (for example, a bare `bun` command, multiple
+`ExecStart` entries, or an opaque wrapper script). An operator-only `maintenance update`
 exits without stopping the gateway; a scheduled nightly run still skips the
 Stargate release without switching `current` or marking it known-bad, though
 other enabled maintenance components may still proceed and restart the gateway.
@@ -1466,9 +1466,12 @@ host at an idle boundary:
    "$NEW_BUN" "$root/current/src/main.ts" maintenance plan --config "$config"
    ```
 
-   For checkout-based installs without `maintenance`, run
-   `"$NEW_BUN" src/main.ts config check --config "$config"` instead of
-   `maintenance plan`. Confirm:
+   For checkout-based installs with `maintenance` configured (no
+   `maintenance.stargate`), run
+   `"$NEW_BUN" /path/to/checkout/src/main.ts maintenance plan --config "$config"`
+   before re-enabling the timers. For checkout-based installs without
+   `maintenance`, run `"$NEW_BUN" /path/to/checkout/src/main.ts config check --config "$config"`
+   instead. Confirm:
    - every `ExecStart`, `ExecStopPost`, and `PATH` entry uses `$NEW_BUN`;
    - on managed release installs, every `ExecStart` and `ExecStopPost`
      entrypoint still points at `<root>/current/src/main.ts` (never

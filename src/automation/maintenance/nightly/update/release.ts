@@ -533,31 +533,77 @@ const candidateEnginesSchema = Schema.Struct({
 
 const bunBinaryPattern = /^bun(?:-\d+(?:\.\d+)*(?:-[0-9a-z.-]+)?)?(?:\.exe)?$/i;
 
-/** Extract the single absolute `path=...` executable from `systemctl show -p ExecStart --value`. */
-function gatewayUnitExecutable(execStart: string): string | undefined {
-  const lines = execStart
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+const systemdUnitPathPattern =
+  /^\/org\/freedesktop\/systemd1\/unit\/[A-Za-z0-9_]+$/;
 
-  if (lines.length !== 1) {
+const busctlLoadUnitSchema = Schema.Struct({
+  type: Schema.Literal("o"),
+  data: Schema.Tuple([Schema.String]),
+});
+
+const busctlExecStartSchema = Schema.Struct({
+  type: Schema.Literal("a(sasbttttuii)"),
+  data: Schema.Array(Schema.Array(Schema.Unknown)),
+});
+
+const defaultInstallCommand = ["bun", "install", "--frozen-lockfile"] as const;
+const defaultTestCommand = ["bun", "test"] as const;
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function parseUnitObjectPath(stdout: string): string | undefined {
+  const decoded = Schema.decodeUnknownResult(busctlLoadUnitSchema)(
+    parseJson(stdout),
+  );
+
+  if (Result.isFailure(decoded)) {
     return;
   }
 
-  const [entry] = lines;
+  const [unitPath] = decoded.success.data;
 
-  if (!entry || [...entry.matchAll(/\{\s*path=/g)].length !== 1) {
+  if (!systemdUnitPathPattern.test(unitPath)) {
     return;
   }
 
-  const match = /^\{\s*path=([^;\n]+?)\s*;/.exec(entry);
-  const candidate = match?.[1]?.trim();
+  return unitPath;
+}
 
-  if (!candidate?.startsWith("/")) {
+/** Extract the single absolute executable path from systemd's structured `ExecStart` property. */
+function parseGatewayUnitExecutable(stdout: string): string | undefined {
+  const decoded = Schema.decodeUnknownResult(busctlExecStartSchema)(
+    parseJson(stdout),
+  );
+
+  if (Result.isFailure(decoded) || decoded.success.data.length !== 1) {
     return;
   }
 
-  return candidate;
+  const [entry] = decoded.success.data;
+  const executable = entry?.[0];
+
+  if (typeof executable !== "string" || !executable.startsWith("/")) {
+    return;
+  }
+
+  return executable;
+}
+
+function resolveStagingCommand(
+  command: readonly string[],
+  defaultCommand: readonly string[],
+): string[] {
+  const isDefault =
+    command.length === defaultCommand.length &&
+    command.every((arg, index) => arg === defaultCommand[index]);
+
+  return isDefault ? [process.execPath, ...command.slice(1)] : [...command];
 }
 
 async function checkGatewayUnitBun(
@@ -570,23 +616,47 @@ async function checkGatewayUnitBun(
 
   input.signal.throwIfAborted();
 
-  const shown = await input.runner.run(
+  const loaded = await input.runner.run(
     [
-      "systemctl",
+      "busctl",
       "--user",
-      "show",
-      "--property=ExecStart",
-      "--value",
+      "--json=short",
+      "call",
+      "org.freedesktop.systemd1",
+      "/org/freedesktop/systemd1",
+      "org.freedesktop.systemd1.Manager",
+      "LoadUnit",
+      "s",
       input.gatewayUnit,
     ],
     { timeoutMs: 5000 },
   );
 
-  if (shown.code !== 0) {
+  const unitPath =
+    loaded.code === 0 ? parseUnitObjectPath(loaded.stdout) : undefined;
+
+  if (!unitPath) {
     throw new StepError("migration-required");
   }
 
-  const executable = gatewayUnitExecutable(shown.stdout);
+  input.signal.throwIfAborted();
+
+  const shown = await input.runner.run(
+    [
+      "busctl",
+      "--user",
+      "--json=short",
+      "get-property",
+      "org.freedesktop.systemd1",
+      unitPath,
+      "org.freedesktop.systemd1.Service",
+      "ExecStart",
+    ],
+    { timeoutMs: 5000 },
+  );
+
+  const executable =
+    shown.code === 0 ? parseGatewayUnitExecutable(shown.stdout) : undefined;
 
   if (!executable || !bunBinaryPattern.test(basename(executable))) {
     throw new StepError("migration-required");
@@ -816,7 +886,7 @@ export async function stageRelease(input: StageInput) {
     const env = await isolatedEnvironment(staging);
     await must(
       runner,
-      config.installCommand,
+      resolveStagingCommand(config.installCommand, defaultInstallCommand),
       {
         cwd: target,
         timeoutMs: budget(input, minutes(15)),
@@ -827,7 +897,7 @@ export async function stageRelease(input: StageInput) {
     );
     await must(
       runner,
-      config.testCommand,
+      resolveStagingCommand(config.testCommand, defaultTestCommand),
       {
         cwd: target,
         timeoutMs: budget(input, minutes(30)),

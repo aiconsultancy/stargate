@@ -192,7 +192,10 @@ let testsPass = true;
 
 const runner: CommandRunner = {
   async run(command, options) {
-    if (command[0] === "bun") {
+    if (
+      command[0] === "bun" ||
+      (command[0] === process.execPath && command[1] !== "--version")
+    ) {
       bunCalls.push([...command]);
       bunOptions.push(options);
 
@@ -431,8 +434,8 @@ describe("Stargate release update", () => {
       tree: "equal",
     });
     expect(bunCalls).toEqual([
-      ["bun", "install", "--frozen-lockfile"],
-      ["bun", "test"],
+      [process.execPath, "install", "--frozen-lockfile"],
+      [process.execPath, "test"],
     ]);
     // The token reached the API only, never the storage redirect.
     expect(state.storageAuthorization).toEqual([null]);
@@ -907,27 +910,58 @@ describe("Stargate release update", () => {
       }),
     ).rejects.toMatchObject({ reason: "migration-required" });
 
+    const execStartJson = (paths: readonly string[]) =>
+      `${JSON.stringify({
+        type: "a(sasbttttuii)",
+        data: paths.map((executable) => [
+          executable,
+          [executable, "/srv/stargate/current/src/main.ts", "start"],
+          false,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+        ]),
+      })}\n`;
+
+    const loadUnitJson = `${JSON.stringify({
+      type: "o",
+      data: ["/org/freedesktop/systemd1/unit/stargate_2eservice"],
+    })}\n`;
+
     // Even with a 1.5.0 updater, a gateway unit still pinned to Bun 1.4.4 fails
     // Staging as migration-required on both fresh and reused releases.
     const gatewayRunner = (
-      gatewayBunPath: string,
-      gatewayBunVersion: string,
+      gatewayBunPaths: readonly string[],
+      versions: Readonly<Record<string, string>>,
+      probed?: string[],
     ): CommandRunner => ({
       async run(command, options) {
-        if (
-          command[0] === "systemctl" &&
-          command[1] === "--user" &&
-          command[2] === "show"
-        ) {
+        if (command[0] === "busctl" && command[3] === "call") {
+          return { code: 0, stdout: loadUnitJson, stderr: "" };
+        }
+
+        if (command[0] === "busctl" && command[3] === "get-property") {
           return {
             code: 0,
-            stdout: `{ path=${gatewayBunPath} ; argv[]=${gatewayBunPath} /srv/stargate/current/src/main.ts start ; ignore_errors=no ; }\n`,
+            stdout: execStartJson(gatewayBunPaths),
             stderr: "",
           };
         }
 
-        if (command[0] === gatewayBunPath && command[1] === "--version") {
-          return { code: 0, stdout: `${gatewayBunVersion}\n`, stderr: "" };
+        const executable = command[0];
+
+        if (
+          executable !== undefined &&
+          command[1] === "--version" &&
+          executable in versions
+        ) {
+          probed?.push(executable);
+
+          return { code: 0, stdout: `${versions[executable]}\n`, stderr: "" };
         }
 
         return runner.run(command, options);
@@ -946,7 +980,9 @@ describe("Stargate release update", () => {
         config: mixedSettings,
         release,
         headers,
-        runner: gatewayRunner("/opt/bun-1.4.4/bin/bun", "1.4.4"),
+        runner: gatewayRunner(["/opt/bun-1.4.4/bin/bun"], {
+          "/opt/bun-1.4.4/bin/bun": "1.4.4",
+        }),
         runID: "bun-gateway-old-fresh",
         remaining: () => 300_000,
         signal: AbortSignal.timeout(10_000),
@@ -959,12 +995,15 @@ describe("Stargate release update", () => {
       await lstat(join(mixedRoot, "releases", "0.2.0")).catch(() => null),
     ).toBeNull();
 
-    // Repointing the gateway unit to Bun 1.5.0 allows fresh staging...
+    // Repointing the gateway unit to Bun 1.5.0 allows fresh staging; default
+    // InstallCommand uses process.execPath while explicit testCommand stays verbatim.
     const mixedStaged = await stageRelease({
       config: mixedSettings,
       release,
       headers,
-      runner: gatewayRunner("/opt/bun-1.5.0/bin/bun", "1.5.0"),
+      runner: gatewayRunner(["/opt/bun-1.5.0/bin/bun"], {
+        "/opt/bun-1.5.0/bin/bun": "1.5.0",
+      }),
       runID: "bun-gateway-new-fresh",
       remaining: () => 300_000,
       signal: AbortSignal.timeout(10_000),
@@ -973,52 +1012,89 @@ describe("Stargate release update", () => {
     });
 
     expect(mixedStaged.reused).toBe(false);
+    expect(bunCalls).toEqual([
+      [process.execPath, "install", "--frozen-lockfile"],
+      ["bun", "-e", ""],
+    ]);
+
+    // A path containing a semicolon probes the real executable rather than a
+    // Truncated prefix such as /opt/bun.
+    const semicolonProbes: string[] = [];
+
+    await expect(
+      stageRelease({
+        config: mixedSettings,
+        release,
+        headers,
+        runner: gatewayRunner(
+          ["/opt/bun;old/bin/bun"],
+          {
+            "/opt/bun": "1.5.0",
+            "/opt/bun;old/bin/bun": "1.4.4",
+          },
+          semicolonProbes,
+        ),
+        runID: "bun-gateway-semicolon-old",
+        remaining: () => 300_000,
+        signal: AbortSignal.timeout(10_000),
+        gatewayUnit: "stargate.service",
+        bunVersion: "1.5.0",
+      }),
+    ).rejects.toMatchObject({ reason: "migration-required" });
+    expect(semicolonProbes).toEqual(["/opt/bun;old/bin/bun"]);
 
     // ...and reuse still rejects if the gateway unit points back to 1.4.4,
     // Uses a version-suffixed binary like bun-1.4.4, uses an unverifiable
-    // Wrapper launcher, or cannot be inspected via systemctl show.
+    // Wrapper launcher, has multiple ExecStart entries, or cannot be inspected
+    // Via busctl.
+    const multiProbes: string[] = [];
+
     for (const [runID, customRunner] of [
       [
         "bun-gateway-old-reused",
-        gatewayRunner("/opt/bun-1.4.4/bin/bun", "1.4.4"),
+        gatewayRunner(["/opt/bun-1.4.4/bin/bun"], {
+          "/opt/bun-1.4.4/bin/bun": "1.4.4",
+        }),
       ],
       [
         "bun-gateway-suffixed-old",
-        gatewayRunner("/opt/bun/bin/bun-1.4.4", "1.4.4"),
+        gatewayRunner(["/opt/bun/bin/bun-1.4.4"], {
+          "/opt/bun/bin/bun-1.4.4": "1.4.4",
+        }),
       ],
       [
         "bun-gateway-wrapper",
-        gatewayRunner("/usr/local/bin/start-stargate.sh", "1.5.0"),
+        gatewayRunner(["/usr/local/bin/start-stargate.sh"], {
+          "/usr/local/bin/start-stargate.sh": "1.5.0",
+        }),
       ],
       [
         "bun-gateway-bun-prefixed-wrapper",
-        gatewayRunner("/usr/local/bin/bun-wrapper.sh", "1.5.0"),
+        gatewayRunner(["/usr/local/bin/bun-wrapper.sh"], {
+          "/usr/local/bin/bun-wrapper.sh": "1.5.0",
+        }),
       ],
-      ["bun-gateway-bare-bun", gatewayRunner("bun", "1.5.0")],
-      ["bun-gateway-relative-bun", gatewayRunner("./bin/bun", "1.5.0")],
+      ["bun-gateway-bare-bun", gatewayRunner(["bun"], { bun: "1.5.0" })],
+      [
+        "bun-gateway-relative-bun",
+        gatewayRunner(["./bin/bun"], { "./bin/bun": "1.5.0" }),
+      ],
       [
         "bun-gateway-multi-execstart",
-        {
-          async run(command, options) {
-            if (command[0] === "systemctl") {
-              return {
-                code: 0,
-                stdout:
-                  "{ path=/opt/bun-1.4.4/bin/bun ; argv[]=/opt/bun-1.4.4/bin/bun --version ; }\n" +
-                  "{ path=/opt/bun-1.5.0/bin/bun ; argv[]=/opt/bun-1.5.0/bin/bun /srv/stargate/current/src/main.ts start ; }\n",
-                stderr: "",
-              };
-            }
-
-            return runner.run(command, options);
+        gatewayRunner(
+          ["/opt/bun-1.4.4/bin/bun", "/opt/bun-1.5.0/bin/bun"],
+          {
+            "/opt/bun-1.4.4/bin/bun": "1.4.4",
+            "/opt/bun-1.5.0/bin/bun": "1.5.0",
           },
-        } satisfies CommandRunner,
+          multiProbes,
+        ),
       ],
       [
-        "bun-gateway-show-failed",
+        "bun-gateway-busctl-failed",
         {
           async run(command, options) {
-            if (command[0] === "systemctl") {
+            if (command[0] === "busctl") {
               return { code: 1, stdout: "", stderr: "no user bus" };
             }
 
@@ -1026,18 +1102,7 @@ describe("Stargate release update", () => {
           },
         } satisfies CommandRunner,
       ],
-      [
-        "bun-gateway-empty-execstart",
-        {
-          async run(command, options) {
-            if (command[0] === "systemctl") {
-              return { code: 0, stdout: "\n", stderr: "" };
-            }
-
-            return runner.run(command, options);
-          },
-        } satisfies CommandRunner,
-      ],
+      ["bun-gateway-empty-execstart", gatewayRunner([], {})],
     ] as const) {
       await expect(
         stageRelease({
@@ -1054,31 +1119,21 @@ describe("Stargate release update", () => {
       ).rejects.toMatchObject({ reason: "migration-required" });
     }
 
+    expect(multiProbes).toEqual([]);
+
     // When the gateway unit executes process.execPath directly, reuse skips a
     // Redundant `--version` probe and succeeds.
-    let probedVersion = false;
+    const sameBinaryProbes: string[] = [];
 
     const sameBinaryReused = await stageRelease({
       config: mixedSettings,
       release,
       headers,
-      runner: {
-        async run(command, options) {
-          if (command[0] === "systemctl") {
-            return {
-              code: 0,
-              stdout: `{ path=${process.execPath} ; argv[]=${process.execPath} /srv/stargate/current/src/main.ts start ; }\n`,
-              stderr: "",
-            };
-          }
-
-          if (command[0] === process.execPath && command[1] === "--version") {
-            probedVersion = true;
-          }
-
-          return runner.run(command, options);
-        },
-      },
+      runner: gatewayRunner(
+        [process.execPath],
+        { [process.execPath]: Bun.version },
+        sameBinaryProbes,
+      ),
       runID: "bun-gateway-same-binary",
       remaining: () => 300_000,
       signal: AbortSignal.timeout(10_000),
@@ -1086,6 +1141,6 @@ describe("Stargate release update", () => {
     });
 
     expect(sameBinaryReused.reused).toBe(true);
-    expect(probedVersion).toBe(false);
+    expect(sameBinaryProbes).toEqual([]);
   });
 });

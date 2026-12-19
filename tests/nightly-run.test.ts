@@ -478,7 +478,7 @@ const runner: CommandRunner = {
       return processRunner.run(command, options);
     }
 
-    if (first === "bun") {
+    if (first === "bun" || first === process.execPath) {
       return ok();
     }
 
@@ -2657,26 +2657,60 @@ describe("operator update", () => {
       { path: "stargate-v0.2.0/src/main.ts", data: "export {};\n" },
     ]);
 
+    const loadUnitResult = ok(
+      `${JSON.stringify({
+        type: "o",
+        data: ["/org/freedesktop/systemd1/unit/stargate_2eservice"],
+      })}\n`,
+    );
+
+    const execStartResult = (paths: readonly string[]) =>
+      ok(
+        `${JSON.stringify({
+          type: "a(sasbttttuii)",
+          data: paths.map((executable) => [
+            executable,
+            [executable, "/srv/stargate/current/src/main.ts", "start"],
+            false,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+          ]),
+        })}\n`,
+      );
+
     const withGatewayProbe = (
-      show: CommandResult,
-      bunPath?: string,
-      bunVersion?: string,
+      execStart: CommandResult,
+      versions: Readonly<Record<string, string>> = {},
+      loadResult: CommandResult = loadUnitResult,
     ): CommandRunner => ({
       async run(command, options) {
+        if (command[0] === "busctl" && command[3] === "call") {
+          fixture.commands.push([...command]);
+
+          return loadResult;
+        }
+
+        if (command[0] === "busctl" && command[3] === "get-property") {
+          fixture.commands.push([...command]);
+
+          return execStart;
+        }
+
+        const executable = command[0];
+
         if (
-          command[0] === "systemctl" &&
-          command[1] === "--user" &&
-          command[2] === "show"
+          executable !== undefined &&
+          command[1] === "--version" &&
+          executable in versions
         ) {
           fixture.commands.push([...command]);
 
-          return show;
-        }
-
-        if (bunPath && command[0] === bunPath && command[1] === "--version") {
-          fixture.commands.push([...command]);
-
-          return ok(`${bunVersion}\n`);
+          return ok(`${versions[executable]}\n`);
         }
 
         return runner.run(command, options);
@@ -2684,26 +2718,22 @@ describe("operator update", () => {
     });
 
     for (const badRunner of [
+      withGatewayProbe(execStartResult(["/opt/bun/bin/bun-1.4.4"]), {
+        "/opt/bun/bin/bun-1.4.4": "1.4.4",
+      }),
+      withGatewayProbe(execStartResult(["/opt/bun;old/bin/bun"]), {
+        "/opt/bun": "1.5.0",
+        "/opt/bun;old/bin/bun": "1.4.4",
+      }),
+      withGatewayProbe(execStartResult(["bun"]), { bun: "1.5.0" }),
+      withGatewayProbe(execStartResult(["/usr/local/bin/start-stargate.sh"]), {
+        "/usr/local/bin/start-stargate.sh": "1.5.0",
+      }),
       withGatewayProbe(
-        ok(
-          "{ path=/opt/bun/bin/bun-1.4.4 ; argv[]=/opt/bun/bin/bun-1.4.4 /srv/stargate/current/src/main.ts start ; }\n",
-        ),
-        "/opt/bun/bin/bun-1.4.4",
-        "1.4.4",
+        { code: 1, stdout: "", stderr: "unavailable" },
+        {},
+        { code: 1, stdout: "", stderr: "unavailable" },
       ),
-      withGatewayProbe(
-        ok(
-          "{ path=bun ; argv[]=bun /srv/stargate/current/src/main.ts start ; }\n",
-        ),
-        "bun",
-        "1.5.0",
-      ),
-      withGatewayProbe(
-        ok(
-          "{ path=/usr/local/bin/start-stargate.sh ; argv[]=/usr/local/bin/start-stargate.sh ; }\n",
-        ),
-      ),
-      withGatewayProbe({ code: 1, stdout: "", stderr: "unavailable" }),
     ]) {
       fixture.commands = [];
 
@@ -2717,10 +2747,11 @@ describe("operator update", () => {
 
       expect(
         commands(
-          "systemctl --user show --property=ExecStart --value stargate.service",
+          "busctl --user --json=short call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager LoadUnit s stargate.service",
         ),
       ).toHaveLength(1);
       expect(commands("bun --version")).toEqual([]);
+      expect(commands("/opt/bun --version")).toEqual([]);
       expect(report.components).toMatchObject([
         { id: "stargate", status: "failed", reason: "migration-required" },
       ]);
@@ -2739,13 +2770,9 @@ describe("operator update", () => {
       "0.2.0",
       {},
       {
-        runner: withGatewayProbe(
-          ok(
-            "{ path=/opt/bun-1.5.0/bin/bun ; argv[]=/opt/bun-1.5.0/bin/bun /srv/stargate/current/src/main.ts start ; }\n",
-          ),
-          "/opt/bun-1.5.0/bin/bun",
-          "1.5.0",
-        ),
+        runner: withGatewayProbe(execStartResult(["/opt/bun-1.5.0/bin/bun"]), {
+          "/opt/bun-1.5.0/bin/bun": "1.5.0",
+        }),
       },
     );
 
