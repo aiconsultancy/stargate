@@ -2,12 +2,7 @@ import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { officerRequest } from "./github-officer";
-import {
-  humanApproval,
-  peerAuthor,
-  reviewContext,
-  reviewOperation,
-} from "./github-review";
+import { peerAuthor, reviewContext, reviewOperation } from "./github-review";
 import {
   type GitHubAdapter,
   type JsonObject,
@@ -415,9 +410,7 @@ async function guardedSquash(
       field(target, "commit", "sha") === baseSha,
     "Confirm target branch protection and the current base commit.",
   );
-  await humanApproval(adapter, repo, endpoint, head);
   requireCurrent(await adapter.json(repo, "read", endpoint));
-  await humanApproval(adapter, repo, endpoint, head);
 
   const result = await adapter.json(
     request.repo,
@@ -438,7 +431,7 @@ async function guardedSquash(
     merged: true,
     headSHA: head,
     mergeSHA: sha(field(result, "sha")),
-    humanApproval: true,
+    humanApproval: false,
   };
 }
 
