@@ -299,14 +299,6 @@ export function agentDispatchTarget(
     return "Agent dispatch runs only on a rear admiral's IRC registration (fleetPolicy.role rear_admiral)";
   }
 
-  if (
-    dispatch.enabled &&
-    dispatch.assignmentRequests?.commentReplyWake &&
-    !registration.audit
-  ) {
-    return "Agent dispatch comment replies require the rear admiral's IRC audit channel";
-  }
-
   const channel =
     dispatch.messaging.channel ?? registration.fleetChannels?.command;
 
