@@ -142,6 +142,20 @@ export function reviewAuthor(adapter: GitHubAdapter, pull: JsonObject) {
   return author[0];
 }
 
+export function peerAuthor(adapter: GitHubAdapter, pull: JsonObject) {
+  const author = reviewAuthor(adapter, pull);
+  const { caller, app, captains } = adapter.policy;
+
+  check(
+    author !== caller &&
+      captains[caller]?.app === app &&
+      captains[author]?.app.toLowerCase() !== app.toLowerCase(),
+    "Ask a different registered captain to merge this PR.",
+  );
+
+  return author;
+}
+
 type Context = ReturnType<typeof verifyDiff> & {
   headSHA: string;
   baseSHA: string;
@@ -385,9 +399,9 @@ async function mergeProofs(
 
   ready(pull, repository, number);
   check(
-    adapter.policy.caller === reviewAuthor(adapter, pull) &&
+    author === peerAuthor(adapter, pull) &&
       field(pull, "base", "ref") === "main",
-    "Standing merges require the author captain and main.",
+    "Standing merges require the same PR author and main.",
   );
   check(
     field(pull, "head", "sha") === context.headSHA &&
@@ -772,10 +786,7 @@ export async function reviewOperation(
       expectedHead === null || head === sha(expectedHead),
       "PR head differs from the requested merge SHA.",
     );
-    check(
-      author === adapter.policy.caller,
-      "Only the author captain may merge.",
-    );
+    peerAuthor(adapter, pull);
 
     if (
       !adapter.policy.mergeRepositories.includes(repo) ||

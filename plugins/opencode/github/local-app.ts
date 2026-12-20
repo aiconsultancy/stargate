@@ -244,13 +244,14 @@ async function installedOfficer() {
   const { uid, username } = userInfo();
   check(uid > 0, "Run as an installed officer.");
 
-  const current = (
-    await protectedRegistry(text(process.env["STARGATE_GITHUB_APP_CONFIG"]))
-  )[username];
+  const officers = await protectedRegistry(
+    text(process.env["STARGATE_GITHUB_APP_CONFIG"]),
+  );
+  const current = officers[username];
 
   check(current, "Use an installed officer with a configured GitHub App.");
 
-  return { current, uid };
+  return { current, uid, officers, username };
 }
 
 export async function createAdapter(
@@ -291,7 +292,12 @@ export async function createCrewAdapter(
 }
 
 function adapter(
-  { current, uid }: Awaited<ReturnType<typeof installedOfficer>>,
+  {
+    current,
+    uid,
+    officers,
+    username,
+  }: Awaited<ReturnType<typeof installedOfficer>>,
   repository: string,
   crew?: { signal: AbortSignal; beforeWrite: () => void },
 ): GitHubAdapter {
@@ -435,7 +441,7 @@ function adapter(
   const policy: GitHubAdapter["policy"] = {
     organization: repo.owner,
     repositoryNames: { [repository]: repo.name },
-    caller: String(uid),
+    caller: username,
     app: current.login.replace(/\[bot\]$/, ""),
     rank: current.role,
     home: current.home,
@@ -443,7 +449,19 @@ function adapter(
     writeRepositories: writable ? [repository] : [],
     mergeRepositories: mergeCheckout ? [repository] : [],
     reviewMarker: "stargate-review-v1:",
-    captains: {},
+    captains: Object.fromEntries(
+      Object.entries(officers)
+        .filter(
+          ([, officer]) =>
+            officer.role === "captain" &&
+            officer.repos[repository]?.owner === repo.owner &&
+            officer.repos[repository]?.name === repo.name,
+        )
+        .map(([name, officer]) => [
+          name,
+          { app: officer.login.replace(/\[bot\]$/, ""), models: {} },
+        ]),
+    ),
     reviewModels: {},
     protectedBranches: current.protectedBranches ?? [
       "main",

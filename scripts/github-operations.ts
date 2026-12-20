@@ -2,7 +2,12 @@ import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { officerRequest } from "./github-officer";
-import { humanApproval, reviewContext, reviewOperation } from "./github-review";
+import {
+  humanApproval,
+  peerAuthor,
+  reviewContext,
+  reviewOperation,
+} from "./github-review";
 import {
   type GitHubAdapter,
   type JsonObject,
@@ -368,9 +373,11 @@ async function guardedSquash(
   const baseSha = sha(field(pull, "base", "sha"));
 
   function requireCurrent(value: unknown) {
-    ownPull(value, adapter);
+    peerAuthor(adapter, object(value));
     check(
-      field(value, "head", "sha") === head &&
+      field(value, "state") === "open" &&
+        field(value, "user", "login") === field(pull, "user", "login") &&
+        field(value, "head", "sha") === head &&
         field(value, "draft") === false &&
         field(value, "merged") === false &&
         field(value, "mergeable") === true &&
