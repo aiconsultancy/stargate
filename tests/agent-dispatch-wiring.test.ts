@@ -1216,6 +1216,33 @@ test("a ship assignment opens one turn and posts a link to Fleet Audit", async (
     5000,
     "the comment receipt names the captain's turn",
   );
+
+  const standalone = new IrcDispatchMessenger(
+    admiral.client,
+    command,
+    () => true,
+    silent,
+  );
+
+  const queued = store.queueCounts(captain.key).queued;
+
+  expect(
+    await standalone.commentReply(
+      target,
+      "EX-5",
+      "00000000-0000-4000-8000-000000000002",
+      home,
+      reserve,
+      signal,
+    ),
+  ).toBe(true);
+  await until(
+    () => store.queueCounts(captain.key).queued === queued + 1,
+    5000,
+    "a reply opens a turn without an audit callback",
+  );
+  expect(reservations).toBe(2);
+  expect(auditLines()).toHaveLength(2);
 }, 15_000);
 
 test("rear admiral intake: an answer reaches the dispatcher only past the registration's account and channel rules", async () => {

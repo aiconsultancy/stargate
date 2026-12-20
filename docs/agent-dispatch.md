@@ -121,8 +121,8 @@ capacity-aware assignment request, reply in that request's thread with
 ## Wake captains on issue replies
 
 Enable `agentDispatch.assignmentRequests.commentReplyWake` on the rear admiral.
-Use a Subspace API version that
-records `issueCommentAdded` events in its audit feed. New human replies queue
+Use a Subspace API version that records `issueCommentAdded` events in its
+audit feed. New human replies queue
 a request for the issue's currently assigned captain in that
 captain's configured ship channel. Root comments, imported comments and
 agent replies are excluded. People can reply without mentioning the captain.
