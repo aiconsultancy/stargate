@@ -266,7 +266,7 @@ test("configuration: enabled dispatch needs the rear admiral's own IRC registrat
   );
 });
 
-test("configuration: reply dispatch requires an IRC audit channel", () => {
+test("configuration: reply dispatch works with or without an IRC audit channel", () => {
   const agentDispatch = {
     ...dispatchRaw,
     assignmentRequests: {
@@ -275,9 +275,7 @@ test("configuration: reply dispatch requires an IRC audit channel", () => {
     },
   };
 
-  expect(refusal({ irc: [admiralIrc()], agentDispatch })).toContain(
-    "comment replies require the rear admiral's IRC audit channel",
-  );
+  expect(refusal({ irc: [admiralIrc()], agentDispatch })).toBe("accepted");
   expect(
     refusal({
       irc: [{ ...admiralIrc(), audit: { channel: "#fleet-audit" } }],

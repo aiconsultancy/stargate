@@ -12,5 +12,6 @@
   "teamsDesignApprovalCards": 1,
   "morningSummaryDestination": 1,
   "decisionOutcomeDms": 1,
-  "commentReplyDispatch": 1
+  "commentReplyDispatch": 1,
+  "commentReplyDispatchWithoutAudit": 1
 }

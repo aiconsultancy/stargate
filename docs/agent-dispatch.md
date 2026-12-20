@@ -120,8 +120,8 @@ capacity-aware assignment request, reply in that request's thread with
 
 ## Wake captains on issue replies
 
-Enable `agentDispatch.assignmentRequests.commentReplyWake` on a rear admiral
-whose IRC registration has an audit channel. Use a Subspace API version that
+Enable `agentDispatch.assignmentRequests.commentReplyWake` on the rear admiral.
+Use a Subspace API version that
 records `issueCommentAdded` events in its audit feed. New human replies queue
 a request for the issue's currently assigned captain in that
 captain's configured ship channel. Root comments, imported comments and
@@ -131,9 +131,9 @@ person. It leaves the assignment ladder and Ready offers alone.
 
 The request carries the issue key and reply ID. The captain reads the reply
 in Subspace and answers on the issue if the reply asks a question or changes
-the work. After the IRC server confirms the request, Stargate queues an
-audit entry with the captain and a link to the request. The receipt confirms
-IRC acceptance. The captain's response follows separately.
+the work. Stargate records delivery in its private ledger. If Fleet Audit is
+configured, it also posts the captain and a link to the confirmed request
+there. IRC acceptance and the captain's response are separate events.
 
 The first poll starts a checkpoint without replaying older comments. A
 private SQLite ledger records pending replies and suppresses duplicates
@@ -385,7 +385,7 @@ that commission the gateway's decision outcome delivery capability.
 | `assignmentRequests`                  | Omitted                                     | Capacity-aware ship requests when configured. Omission uses one-time command-channel notices. `null` disables assigned requests and notices. Both modes respect API waits.                                        |
 | `assignmentRequests.shipChannels`     | Required with `assignmentRequests`          | Captain IRC account → joined ship channel for requests and `Blocked` replies.                                                                                                                                     |
 | `assignmentRequests.reminderSeconds`  | `86400`                                     | Minimum seconds between attempts and the final handoff, 3600–604800. Three attempts per issue and captain before a durable pause.                                                                                 |
-| `assignmentRequests.commentReplyWake` | `false`                                     | Deliver new human issue replies to the assigned captain when Fleet Audit is configured.                                                                                                                           |
+| `assignmentRequests.commentReplyWake` | `false`                                     | Deliver new human issue replies to the assigned captain.                                                                                                                                                          |
 | `readyOffers`                         | `true`                                      | Offers unassigned Ready issues while they are actionable.                                                                                                                                                         |
 | `pollIntervalSeconds`                 | `120`                                       | Seconds between polls, 30–3600.                                                                                                                                                                                   |
 | `answerTimeoutSeconds`                | `300`                                       | Seconds each captain has to answer an offer, 60–3600.                                                                                                                                                             |

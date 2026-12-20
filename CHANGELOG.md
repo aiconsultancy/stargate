@@ -24,6 +24,8 @@
 
 ### Changes
 
+- Tracker replies can wake assigned captains without enabling Fleet Audit or mirroring direct messages. Reply notifications remain off by default.
+
 - Update the pinned Bun runtime and `@types/bun` to 1.5.0, and enforce `engines.bun` on gateway startup, unit installation, and release staging. Existing Linux systemd installs must install Bun 1.5.0 (`mise install bun@1.5.0`) and repoint their gateway and maintenance units before upgrading; see [Upgrading Bun](docs/maintenance.md#upgrading-bun).
 - Officers now maintain signed channel briefings in existing work turns. Unconfirmed status stays visible and interrupted submissions retry without extra reporting turns.
 
