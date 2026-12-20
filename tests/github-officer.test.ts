@@ -575,13 +575,12 @@ test("authors cannot merge their own PR or enqueue it", async () => {
   expect(writes).toEqual([]);
 });
 
-test("local squash requires a peer captain’s ready PR, a protected default branch, and exact-head human approval", async () => {
+test("local squash requires a peer captain’s ready PR and a protected branch without extra human approval", async () => {
   const { adapter, pull } = peerFixture();
   const checkout = realpathSync(mkdtempSync(join(tmpdir(), "github-squash-")));
   const request = { ...mergeRequest, directory: checkout, expected_head: head };
   adapter.policy.squashCheckout = checkout;
-  let permission = "write";
-  let approvedHead = "e".repeat(40);
+  let protectedBranch = false;
   let moved = false;
   let checks = 0;
   let writes = 0;
@@ -601,23 +600,7 @@ test("local squash requires a peer captain’s ready PR, a protected default bra
     }
 
     if (path === `/repos/example/project/branches/${pull.base.ref}`) {
-      return { protected: true, commit: { sha: base } };
-    }
-
-    if (path.startsWith(pullPath + "/reviews?")) {
-      return [
-        {
-          id: 1,
-          state: "APPROVED",
-          commit_id: approvedHead,
-          submitted_at: "2026-01-02T12:00:00Z",
-          user: { type: "User", id: 2, login: "human-reviewer" },
-        },
-      ];
-    }
-
-    if (path.endsWith("/collaborators/human-reviewer/permission")) {
-      return { user: { type: "User", id: 2 }, permission };
+      return { protected: protectedBranch, commit: { sha: base } };
     }
 
     expect(scope).toBe("merge");
@@ -629,9 +612,9 @@ test("local squash requires a peer captain’s ready PR, a protected default bra
 
   try {
     await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
-      "current-head human approval",
+      "target branch protection",
     );
-    approvedHead = head;
+    protectedBranch = true;
     pull.user.login = "fixture-peer[bot]";
     await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
       "different registered captain",
@@ -641,11 +624,6 @@ test("local squash requires a peer captain’s ready PR, a protected default bra
       "configured captain App",
     );
     pull.user.login = "fixture-owner[bot]";
-    permission = "read";
-    await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
-      "repository writer",
-    );
-    permission = "write";
     pull.base.ref = "release";
     await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
       "default branch",
@@ -659,7 +637,7 @@ test("local squash requires a peer captain’s ready PR, a protected default bra
     moved = false;
     expect(await runGitHubOperation(adapter, request)).toMatchObject({
       merged: true,
-      humanApproval: true,
+      humanApproval: false,
     });
     expect(writes).toBe(1);
 
@@ -671,7 +649,7 @@ test("local squash requires a peer captain’s ready PR, a protected default bra
     pull.base.ref = "integration";
     await expect(runGitHubOperation(adapter, request)).resolves.toMatchObject({
       merged: true,
-      humanApproval: true,
+      humanApproval: false,
     });
     expect(writes).toBe(2);
   } finally {

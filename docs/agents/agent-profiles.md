@@ -233,8 +233,9 @@ Each row contains `home`, `login`, `role`, `contents`, `directPublication`,
 repository’s default branch. Use `mergeTarget` with `checkout` and `base` to
 allow a checkout to merge into one named branch. Omit `mergeCheckout` when
 using `mergeTarget` so an older adapter cannot offer default-branch merges.
-Both settings require branch protection and human approval of the current
-pull request head. Ask another captain assigned to the repository to merge.
+Both settings require a protected branch and a clean, mergeable PR. GitHub
+enforces the repository’s required approvals and checks. Stargate adds no
+separate human approval requirement. Ask another captain assigned to the repository to merge.
 Send the PR number, target, full reviewed head SHA, review results and checks
 in fleet command. The receiving captain verifies the repository requirements
 and runs the merge from their own checkout. The author cannot merge their
