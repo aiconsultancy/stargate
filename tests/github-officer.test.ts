@@ -554,8 +554,29 @@ test("the local App can use non-prefixed branches but respects operator protecti
   }
 });
 
-test("local squash requires an App-owned ready PR, a protected default branch, and exact-head human approval", async () => {
-  const { adapter, pull } = fixture();
+function peerFixture(approvedHead = head) {
+  const result = fixture(approvedHead);
+  result.adapter.policy.caller = "peer";
+  result.adapter.policy.app = "fixture-peer";
+
+  return result;
+}
+
+test("authors cannot merge their own PR or enqueue it", async () => {
+  const { adapter, writes } = fixture();
+
+  await expect(runGitHubOperation(adapter, mergeRequest)).rejects.toThrow(
+    "different registered captain",
+  );
+  adapter.policy.mergeRepositories = [];
+  await expect(runGitHubOperation(adapter, mergeRequest)).rejects.toThrow(
+    "different registered captain",
+  );
+  expect(writes).toEqual([]);
+});
+
+test("local squash requires a peer captain’s ready PR, a protected default branch, and exact-head human approval", async () => {
+  const { adapter, pull } = peerFixture();
   const checkout = realpathSync(mkdtempSync(join(tmpdir(), "github-squash-")));
   const request = { ...mergeRequest, directory: checkout, expected_head: head };
   adapter.policy.squashCheckout = checkout;
@@ -611,16 +632,20 @@ test("local squash requires an App-owned ready PR, a protected default branch, a
       "current-head human approval",
     );
     approvedHead = head;
+    pull.user.login = "fixture-peer[bot]";
+    await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
+      "different registered captain",
+    );
+    pull.user.login = "unknown[bot]";
+    await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
+      "configured captain App",
+    );
+    pull.user.login = "fixture-owner[bot]";
     permission = "read";
     await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
       "repository writer",
     );
     permission = "write";
-    pull.user.login = "other-app[bot]";
-    await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
-      "own open App PR",
-    );
-    pull.user.login = "fixture-owner[bot]";
     pull.base.ref = "release";
     await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
       "default branch",
@@ -655,7 +680,7 @@ test("local squash requires an App-owned ready PR, a protected default branch, a
 });
 
 test("merge rechecks both native review families, the exact diff, and sends only the reviewed head", async () => {
-  const { adapter, writes, errors } = fixture();
+  const { adapter, writes, errors } = peerFixture();
 
   expect(await runGitHubOperation(adapter, mergeRequest)).toMatchObject({
     merged: true,
@@ -672,7 +697,7 @@ test("merge rechecks both native review families, the exact diff, and sends only
 
 test("merge refuses a stale requested head even when the replacement has valid approvals", async () => {
   const replacement = "e".repeat(40);
-  const { adapter, writes } = fixture(replacement);
+  const { adapter, writes } = peerFixture(replacement);
   const request = { ...mergeRequest, expected_head: head };
 
   await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
@@ -689,7 +714,7 @@ test("merge refuses a stale requested head even when the replacement has valid a
 
 test("merge refuses a head change between the proof check and the write", async () => {
   const nextHead = "e".repeat(40);
-  const { adapter, pull, writes } = fixture();
+  const { adapter, pull, writes } = peerFixture();
   const json = adapter.json;
   let reads = 0;
   adapter.json = async (repo, scope, path, options) => {
@@ -734,7 +759,7 @@ test("merge refuses stale or unverifiable evidence before a write", async () => 
   ];
 
   for (const modify of scenarios) {
-    const testFixture = fixture();
+    const testFixture = peerFixture();
 
     modify(testFixture);
     await expect(
@@ -804,7 +829,7 @@ test("signed publication keeps repository, feature ref, mutation and expected he
 
 test("repositories outside standing merge authority can only enter a protected queue after exact-head human approval", async () => {
   const replacement = "e".repeat(40);
-  const { adapter, pull } = fixture(replacement);
+  const { adapter, pull } = peerFixture(replacement);
 
   const approved = {
     id: 9,

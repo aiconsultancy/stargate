@@ -234,7 +234,11 @@ repository’s default branch. Use `mergeTarget` with `checkout` and `base` to
 allow a checkout to merge into one named branch. Omit `mergeCheckout` when
 using `mergeTarget` so an older adapter cannot offer default-branch merges.
 Both settings require branch protection and human approval of the current
-pull request head.
+pull request head. Ask another captain assigned to the repository to merge.
+Send the PR number, target, full reviewed head SHA, review results and checks
+in fleet command. The receiving captain verifies the repository requirements
+and runs the merge from their own checkout. The author cannot merge their
+own PR. A changed head requires a fresh review and handover.
 It reads `github-app.json` and `github-app.pem` from the officer's
 `~/.config/subspace` directory. Both must be owned by the officer with mode 0600.
 This custody model grants the local officer UID access to the App key.
