@@ -12,8 +12,18 @@ import type {
   V1Task,
 } from "./types";
 
-/** The HTTP layer adds host and gateway fields before emitting fleet events. */
-export type V1EventSnapshot = V1Snapshot & { fleet: V1Fleet };
+/** The enriched fleet and ship details compared before emitting events. */
+export type V1EventSnapshot = Omit<V1Snapshot, "fleet"> & { fleet: V1Fleet };
+
+function engineerSummary(engineer: V1Fleet["engineer"]) {
+  if (engineer && "at" in engineer) {
+    const { at: _at, ...status } = engineer;
+
+    return status;
+  }
+
+  return engineer;
+}
 
 function fleetSummary({
   apiVersion,
@@ -23,6 +33,7 @@ function fleetSummary({
   ships,
   longestIdle,
   gateway,
+  engineer,
 }: V1Fleet) {
   return {
     apiVersion,
@@ -32,6 +43,7 @@ function fleetSummary({
     ships,
     longestIdle,
     gateway,
+    engineer: engineerSummary(engineer),
   };
 }
 

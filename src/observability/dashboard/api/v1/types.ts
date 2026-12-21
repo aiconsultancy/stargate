@@ -26,6 +26,7 @@
 import type { JobStatus } from "../../../../gateway/job-status";
 import type { TurnStage } from "../../../../shared/turn-progress";
 import type { RequestFailure } from "../../../../shared/request-failure";
+import type { V1Engineer } from "./engineer";
 
 export const API_V1_VERSION = 1 as const;
 
@@ -373,6 +374,8 @@ export type V1Fleet = {
   name: string;
   host: V1Host;
   gateway: V1Gateway;
+  /** Operator fixtures only. Engineer timestamps are epoch seconds, not milliseconds. */
+  engineer?: V1Engineer | null;
   /** Null when no registration has the rear admiral role. */
   admiral: V1Captain | null;
   /** Captain ships, excluding the rear admiral's registration. */
@@ -639,12 +642,12 @@ export type V1ShipRead = (
 /** What the projection provides to the HTTP layer. */
 export interface ApiV1Source {
   stop?(): Promise<void>;
-  /** Fleet without host/gateway. The poller can reuse its captured crew reads. */
+  /** Fleet before HTTP-layer enrichment. The poller can reuse captured crew reads. */
   fleet(
     signal: AbortSignal,
     captureShipRead?: (id: string, read: V1ShipRead) => void,
     crewDeadline?: AbortSignal,
-  ): Promise<Omit<V1Fleet, "host" | "gateway">>;
+  ): Promise<V1Snapshot["fleet"]>;
   /** Internal identity of the current top-level captains, independent of read availability. */
   shipIdentities?(): ReadonlyMap<string, string>;
   ship(id: string, signal: AbortSignal): Promise<V1ShipDetail | undefined>;
@@ -662,8 +665,8 @@ export interface ApiV1Source {
   officer: Pick<ApiV1Source, "fleet" | "ship" | "crew">;
 }
 
-/** One poll's view, compared with the previous one to emit events. */
+/** Raw fleet projection, before the HTTP layer adds display fields. */
 export type V1Snapshot = {
-  fleet: Omit<V1Fleet, "host" | "gateway">;
+  fleet: Omit<V1Fleet, "host" | "gateway" | "engineer">;
   ships: Record<string, V1ShipDetail>;
 };
