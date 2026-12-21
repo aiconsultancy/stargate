@@ -6,7 +6,7 @@ const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 // Match the display projection's narrow vocabulary, not the journal's data.
 const hostLike =
-  /^(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9]+|localhost)$/i;
+  /^(?:(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9]+|localhost)$/i;
 
 const address = /^[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){2,7}$/i;
 

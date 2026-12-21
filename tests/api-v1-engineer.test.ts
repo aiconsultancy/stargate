@@ -115,6 +115,25 @@ test("Engineer omits raw data on reader failures, bad values and unsupported ver
   }
 });
 
+test("Engineer rejects dotted punycode hostnames without rejecting display names", () => {
+  for (const fleet of [
+    "fixture.xn--bcher-kva",
+    "fixture.Xn--Bcher-Kva",
+    "fixture.xn--bcher-kva:8443",
+    "shared:fixture.xn--bcher-kva",
+  ]) {
+    expect(readEngineerFixture(() => bytes({ ...snapshot, fleet }))).toEqual(
+      invalid,
+    );
+  }
+
+  for (const fleet of ["shared:irc", "xn--bcher-kva"]) {
+    const display = { ...snapshot, fleet };
+
+    expect(readEngineerFixture(() => bytes(display))).toEqual(display);
+  }
+});
+
 test("Engineer bounds compact UTF-8 bytes before decoding, not characters or projected size", () => {
   const withoutPadding = bytes({ ...snapshot, extra: "" }).byteLength;
   const room = 16 * 1024 - withoutPadding;
