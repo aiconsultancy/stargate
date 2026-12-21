@@ -581,6 +581,9 @@ test("local squash requires a peer captain’s ready PR and a protected branch w
   const request = { ...mergeRequest, directory: checkout, expected_head: head };
   adapter.policy.squashCheckout = checkout;
   let protectedBranch = false;
+  let tip = base;
+  let common = mergeBase;
+  let ancestor = base;
   let moved = false;
   let checks = 0;
   let writes = 0;
@@ -600,7 +603,19 @@ test("local squash requires a peer captain’s ready PR and a protected branch w
     }
 
     if (path === `/repos/example/project/branches/${pull.base.ref}`) {
-      return { protected: protectedBranch, commit: { sha: base } };
+      return { protected: protectedBranch, commit: { sha: tip } };
+    }
+
+    if (path.includes("/compare/")) {
+      expect(scope).toBe("read");
+
+      const from = path.includes(`/compare/${base}...`) ? base : tip;
+      const previous = path.includes(`...${tip}?`) ? ancestor : mergeBase;
+
+      return {
+        base_commit: { sha: from },
+        merge_base_commit: { sha: from === tip ? common : previous },
+      };
     }
 
     expect(scope).toBe("merge");
@@ -652,6 +667,24 @@ test("local squash requires a peer captain’s ready PR and a protected branch w
       humanApproval: false,
     });
     expect(writes).toBe(2);
+
+    tip = "f".repeat(40);
+    ancestor = mergeBase;
+    await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
+      "Target history",
+    );
+    ancestor = base;
+    common = base;
+    await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
+      "merge base changed",
+    );
+    expect(writes).toBe(2);
+    common = mergeBase;
+    await expect(runGitHubOperation(adapter, request)).resolves.toMatchObject({
+      merged: true,
+      humanApproval: false,
+    });
+    expect(writes).toBe(3);
   } finally {
     rmSync(checkout, { recursive: true, force: true });
   }

@@ -399,17 +399,49 @@ async function guardedSquash(
       : "Squash merging is limited to the configured target branch.",
   );
 
-  const target = await adapter.json(
-    repo,
-    "read",
-    `${root}/branches/${encodeURIComponent(base)}`,
-  );
+  async function protectedTip() {
+    const target = await adapter.json(
+      repo,
+      "read",
+      `${root}/branches/${encodeURIComponent(base)}`,
+    );
 
-  check(
-    field(target, "protected") === true &&
-      field(target, "commit", "sha") === baseSha,
-    "Confirm target branch protection and the current base commit.",
-  );
+    check(
+      field(target, "protected") === true,
+      "Confirm target branch protection.",
+    );
+
+    return sha(field(target, "commit", "sha"));
+  }
+
+  async function commonAncestor(from: string, to: string) {
+    const comparison = await adapter.json(
+      repo,
+      "read",
+      `${root}/compare/${from}...${to}?per_page=1`,
+    );
+
+    check(
+      field(comparison, "base_commit", "sha") === from,
+      "Unconfirmed comparison base.",
+    );
+
+    return sha(field(comparison, "merge_base_commit", "sha"));
+  }
+
+  const tip = await protectedTip();
+
+  if (tip !== baseSha) {
+    // GitHub can retain an earlier base SHA on a clean PR after a sibling merge.
+    check(
+      (await commonAncestor(baseSha, tip)) === baseSha &&
+        (await commonAncestor(baseSha, head)) ===
+          (await commonAncestor(tip, head)) &&
+        (await protectedTip()) === tip,
+      "Target history or reviewed merge base changed. Refresh the review.",
+    );
+  }
+
   requireCurrent(await adapter.json(repo, "read", endpoint));
 
   const result = await adapter.json(

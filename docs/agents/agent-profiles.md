@@ -240,6 +240,9 @@ Send the PR number, target, full reviewed head SHA, review results and checks
 in fleet command. The receiving captain verifies the repository requirements
 and runs the merge from their own checkout. The author cannot merge their
 own PR. A changed head requires a fresh review and handover.
+If the protected branch has advanced since GitHub recorded the PR base,
+Stargate checks that the original base is an ancestor of the new tip and
+that the merge base with the reviewed head is unchanged.
 It reads `github-app.json` and `github-app.pem` from the officer's
 `~/.config/subspace` directory. Both must be owned by the officer with mode 0600.
 This custody model grants the local officer UID access to the App key.
