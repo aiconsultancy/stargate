@@ -9,7 +9,10 @@ import {
 } from "../src/observability/dashboard/api/v1/engineer";
 import { startApiV1Server } from "../src/observability/dashboard/api/v1/server";
 import { apiToken } from "../src/observability/dashboard/api/v1/token";
-import type { ApiV1Source } from "../src/observability/dashboard/api/v1/types";
+import type {
+  ApiV1Source,
+  V1Fleet,
+} from "../src/observability/dashboard/api/v1/types";
 
 const at = 1_700_000_000;
 const commit = "1".repeat(40);
@@ -80,6 +83,15 @@ test("Engineer validates a display snapshot and drops extra fields at every leve
   } satisfies V1Engineer;
 
   expect(readEngineerFixture(() => bytes(unknown))).toEqual(unknown);
+
+  const producerInvalid = {
+    ...unknown,
+    error: "snapshot-invalid",
+  } satisfies V1Engineer;
+
+  expect(readEngineerFixture(() => bytes(producerInvalid))).toEqual(
+    producerInvalid,
+  );
 });
 
 test("Engineer omits raw data on reader failures, bad values and unsupported versions", () => {
@@ -115,19 +127,21 @@ test("Engineer omits raw data on reader failures, bad values and unsupported ver
   }
 });
 
-test("Engineer rejects dotted punycode hostnames without rejecting display names", () => {
+test("Engineer rejects ambiguous dotted names without rejecting colon aliases", () => {
   for (const fleet of [
     "fixture.xn--bcher-kva",
     "fixture.Xn--Bcher-Kva",
     "fixture.xn--bcher-kva:8443",
     "shared:fixture.xn--bcher-kva",
+    "fixture.lab1",
+    "site:fixture.lab1",
   ]) {
     expect(readEngineerFixture(() => bytes({ ...snapshot, fleet }))).toEqual(
       invalid,
     );
   }
 
-  for (const fleet of ["shared:irc", "xn--bcher-kva"]) {
+  for (const fleet of ["shared:irc", "site:docs", "xn--bcher-kva"]) {
     const display = { ...snapshot, fleet };
 
     expect(readEngineerFixture(() => bytes(display))).toEqual(display);
@@ -150,10 +164,21 @@ test("Engineer bounds compact UTF-8 bytes before decoding, not characters or pro
   expect(readEngineerFixture(() => oversized)).toEqual(invalid);
 });
 
+const overview = {
+  apiVersion: 1,
+  generatedAt: at * 1000,
+  name: "Example",
+  admiral: null,
+  ships: [],
+  longestIdle: null,
+} satisfies Awaited<ReturnType<ApiV1Source["fleet"]>>;
+
 async function fixture(
   engineerFixture?: Parameters<typeof startApiV1Server>[0]["engineerFixture"],
+  fleet: ApiV1Source["fleet"] = async () => overview,
 ) {
   const dataDirectory = await mkdtemp(join(tmpdir(), "stargate-engineer-"));
+  const socketPath = join(dataDirectory, "officer.sock");
 
   const reserve = Bun.serve({
     hostname: "127.0.0.1",
@@ -165,14 +190,7 @@ async function fixture(
   await reserve.stop(true);
 
   const view: ApiV1Source["officer"] = {
-    fleet: async () => ({
-      apiVersion: 1,
-      generatedAt: at * 1000,
-      name: "Example",
-      admiral: null,
-      ships: [],
-      longestIdle: null,
-    }),
+    fleet,
     ship: async () => undefined,
     crew: async () => undefined,
   };
@@ -180,6 +198,7 @@ async function fixture(
   try {
     const server = await startApiV1Server({
       config: { listen },
+      officers: [{ officer: "example", socketPath }],
       dataDirectory,
       source: { ...view, officer: view, gatewayFeatures: () => [] },
       diff: diffEvents,
@@ -200,6 +219,11 @@ async function fixture(
         fetch(new URL(`/api/v1/${path}`, server.url), {
           method,
           headers: authorised ? { Authorization: `Bearer ${token}` } : {},
+          signal: AbortSignal.timeout(2000),
+        }),
+      requestOfficer: (path: "fleet" | "events") =>
+        fetch(`http://officer.invalid/api/v1/${path}`, {
+          unix: socketPath,
           signal: AbortSignal.timeout(2000),
         }),
       async close() {
@@ -238,7 +262,7 @@ async function fleetEvent(
 test("Engineer uses the admitted fleet read and emits an existing fleet event when only Engineer changes", async () => {
   let current: Uint8Array | null = bytes(snapshot);
   const read = mock(() => current);
-  const server = await fixture({ enabled: true, read });
+  const server = await fixture(read);
 
   try {
     expect((await server.request("fleet", "GET", false)).status).toBe(401);
@@ -249,7 +273,18 @@ test("Engineer uses the admitted fleet read and emits an existing fleet event wh
 
     const fleet = await server.request("fleet");
     expect(fleet.status).toBe(200);
-    expect(await fleet.json()).toMatchObject({ engineer: snapshot });
+    const enriched = (await fleet.json()) as V1Fleet;
+
+    expect(enriched).toMatchObject({ engineer: snapshot });
+
+    const previous = { fleet: enriched, ships: {} };
+
+    const repacked = {
+      fleet: { ...enriched, engineer: { ...snapshot, at: at + 1 } },
+      ships: {},
+    };
+
+    expect(diffEvents(previous, repacked, at * 1000)).toEqual([]);
 
     const stream = await server.request("events");
     const reader = stream.body?.getReader();
@@ -270,36 +305,80 @@ test("Engineer uses the admitted fleet read and emits an existing fleet event wh
     current = null;
     expect(await fleetEvent(reader)).toMatchObject({ engineer: null });
     current = bytes({ version: 2, privateText: "synthetic ignored text" });
-    expect(await fleetEvent(reader)).toMatchObject({ engineer: invalid });
+    const invalidFrame = await fleetEvent(reader);
+
+    expect(invalidFrame).toMatchObject({ engineer: invalid });
+    expect(invalidFrame).not.toHaveProperty("engineer.at");
     await reader.cancel();
   } finally {
     await server.close();
   }
 });
 
-test("Engineer is absent on fleet reads and events without both opt-in and a reader", async () => {
+test("a stale fleet overview can emit a fresh Engineer health observation", async () => {
+  let unavailable = false;
+  let current = bytes(snapshot);
+
+  const server = await fixture(
+    () => current,
+    async () => {
+      if (unavailable) {
+        throw new Error("Synthetic overview unavailable");
+      }
+
+      return overview;
+    },
+  );
+
+  try {
+    const stream = await server.request("events");
+    const reader = stream.body?.getReader();
+
+    if (!reader) {
+      throw new Error("Missing stream");
+    }
+
+    expect(await fleetEvent(reader)).toMatchObject({ engineer: snapshot });
+    unavailable = true;
+
+    const stale = { overviewStale: true, generatedAt: overview.generatedAt };
+
+    expect(await fleetEvent(reader)).toMatchObject({
+      ...stale,
+      engineer: snapshot,
+    });
+
+    const updated = { ...snapshot, health: { ...snapshot.health, at: at + 1 } };
+
+    current = bytes(updated);
+    expect(await fleetEvent(reader)).toMatchObject({
+      ...stale,
+      engineer: updated,
+    });
+    await reader.cancel();
+  } finally {
+    await server.close();
+  }
+});
+
+test("Engineer is absent without injection and on officer sockets even with injection", async () => {
   const read = mock(() => bytes(snapshot));
 
-  for (const options of [
-    undefined,
-    { read },
-    { enabled: false, read },
-    { enabled: true },
-  ]) {
-    const server = await fixture(options);
+  for (const [injection, officer] of [
+    [undefined, false],
+    [read, true],
+  ] as const) {
+    const server = await fixture(injection);
 
     try {
-      const fleet = await server.request("fleet");
-      expect(fleet.status).toBe(200);
-      const overview = await fleet.json();
-      expect(overview).toMatchObject({
-        apiVersion: 1,
-        admiral: null,
-        ships: [],
-      });
-      expect(overview).not.toHaveProperty("engineer");
+      const request = officer ? server.requestOfficer : server.request;
+      const fleet = await request("fleet");
 
-      const stream = await server.request("events");
+      expect(fleet.status).toBe(200);
+      expect(await fleet.json()).not.toHaveProperty("engineer");
+
+      const stream = await request("events");
+      expect(stream.status).toBe(200);
       const reader = stream.body?.getReader();
 
       if (!reader) {

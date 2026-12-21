@@ -50,8 +50,8 @@ type Options = {
   officers?: readonly OfficerSocket[];
   dataDirectory: string;
   source: ApiV1Source;
-  /** In-process fixtures only. Not a gateway configuration or filesystem reader. */
-  engineerFixture?: { enabled?: boolean; read?: EngineerFixtureReader };
+  /** Operator-view fixtures only. Not a gateway configuration or filesystem reader. */
+  engineerFixture?: EngineerFixtureReader;
   diff: ApiV1Diff;
   gateway: Pick<V1Gateway, "version" | "startedAt"> & {
     opencodeVersion: OpenCodeVersionLookup;
@@ -233,9 +233,7 @@ type FleetCore = Pick<ApiV1Source, "crew" | "ship" | "shipIdentities"> & {
   activity?: Options["activity"];
   crewDiff?: Options["crewDiff"];
   sessionFlow?: Options["sessionFlow"] | undefined;
-  readFleet: (
-    ...args: Parameters<ApiV1Source["fleet"]>
-  ) => Promise<V1Snapshot["fleet"]>;
+  readFleet: ApiV1Source["fleet"];
   completeFleet: (
     fleet: V1Snapshot["fleet"],
     signal: AbortSignal,
@@ -577,6 +575,7 @@ export async function startApiV1Server(options: Options) {
   const fleetWithMetrics = (
     fleet: V1Snapshot["fleet"],
     metrics: V1Fleet["host"],
+    engineerFixture?: EngineerFixtureReader,
   ): V1Fleet => ({
     ...fleet,
     host: metrics,
@@ -587,43 +586,12 @@ export async function startApiV1Server(options: Options) {
       opencodeVersion: lastOpenCodeVersion,
       features: source.gatewayFeatures(),
     },
+    ...(engineerFixture && { engineer: readEngineerFixture(engineerFixture) }),
   });
 
-  const shipIdentities = source.shipIdentities?.bind(source);
-
-  const engineerReader =
-    options.engineerFixture?.enabled === true
-      ? options.engineerFixture.read
-      : undefined;
-
-  function fleetReader(
-    view: Pick<ApiV1Source, "fleet">,
-  ): FleetCore["readFleet"] {
-    return async (signal, captureShipRead, crewDeadline) => {
-      const { engineer: _engineer, ...fleet }: V1Snapshot["fleet"] =
-        await view.fleet(signal, captureShipRead, crewDeadline);
-
-      signal.throwIfAborted();
-
-      return {
-        ...fleet,
-        name: fleetName,
-        ...(engineerReader && {
-          engineer: readEngineerFixture(engineerReader),
-        }),
-      };
-    };
-  }
-
-  const core: FleetCore = {
-    crew: (id, member, signal) => source.crew(id, member, signal),
-    ship: (id, signal) => source.ship(id, signal),
-    ...(shipIdentities && { shipIdentities }),
-    diff: options.diff,
-    ...(options.activity && { activity: options.activity }),
-    ...(options.crewDiff && { crewDiff: options.crewDiff }),
-    sessionFlow: options.sessionFlow,
-    readFleet: fleetReader(source),
+  const fleetEnrichment = (
+    engineerFixture?: EngineerFixtureReader,
+  ): Pick<FleetCore, "completeFleet" | "fallbackFleet"> => ({
     completeFleet: async (fleet, signal) => {
       signal.throwIfAborted();
 
@@ -636,9 +604,27 @@ export async function startApiV1Server(options: Options) {
 
       signal.throwIfAborted();
 
-      return fleetWithMetrics(fleet, metrics);
+      return fleetWithMetrics(fleet, metrics, engineerFixture);
     },
-    fallbackFleet: (fleet) => fleetWithMetrics(fleet, host.snapshot()),
+    fallbackFleet: (fleet) =>
+      fleetWithMetrics(fleet, host.snapshot(), engineerFixture),
+  });
+
+  const shipIdentities = source.shipIdentities?.bind(source);
+
+  const core: FleetCore = {
+    crew: (id, member, signal) => source.crew(id, member, signal),
+    ship: (id, signal) => source.ship(id, signal),
+    ...(shipIdentities && { shipIdentities }),
+    diff: options.diff,
+    ...(options.activity && { activity: options.activity }),
+    ...(options.crewDiff && { crewDiff: options.crewDiff }),
+    sessionFlow: options.sessionFlow,
+    readFleet: async (signal, captureShipRead, crewDeadline) => ({
+      ...(await source.fleet(signal, captureShipRead, crewDeadline)),
+      name: fleetName,
+    }),
+    ...fleetEnrichment(options.engineerFixture),
     host,
     lifetime: lifetime.signal,
     httpReadMs,
@@ -649,14 +635,18 @@ export async function startApiV1Server(options: Options) {
   };
 
   // Officers read the crew plugin's ordinary task text through their own
-  // Shared sample and slots, and never turn activity.
+  // Shared sample and slots, and never turn activity or Engineer fixtures.
   const officerCore: FleetCore = {
     ...core,
+    ...fleetEnrichment(),
     activity: undefined,
     sessionFlow: undefined,
     crew: (id, member, signal) => source.officer.crew(id, member, signal),
     ship: (id, signal) => source.officer.ship(id, signal),
-    readFleet: fleetReader(source.officer),
+    readFleet: async (signal, captureShipRead, crewDeadline) => ({
+      ...(await source.officer.fleet(signal, captureShipRead, crewDeadline)),
+      name: fleetName,
+    }),
   };
 
   const operatorReaders = fleetReaders(core, streams);

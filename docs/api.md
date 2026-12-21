@@ -196,12 +196,20 @@ and `Last-Event-ID` without a token.
 | `/api/v1/ships/{id}/crew/{member}/activity`  | A crew member's recent worker turns, or one page of one item                          |
 | `/api/v1/events`                             | Server-sent events                                                                    |
 
-The optional `engineer` field is reserved for in-process, opt-in fixtures on
-the fleet overview and `fleet` events. Installed gateways omit it. A fixture
-reader can return no snapshot (`null`) or a version-1 display snapshot with
-epoch-second timestamps and the producer's health as supplied. Invalid UTF-8,
-invalid or unsupported snapshots, reader failures, and inputs over 16 KiB
-return `{"version":1,"error":"snapshot-invalid"}` without diagnostic data.
+The operator listener's fleet overview and `fleet` events include `engineer`
+only when an in-process fixture reader is injected. Installed gateways and
+officers' sockets omit it. A fixture reader can return no snapshot (`null`) or
+a version-1 display snapshot with the producer's health as supplied.
+All Engineer timestamps are epoch seconds; the surrounding Fleet API uses
+epoch milliseconds. Invalid UTF-8, invalid or unsupported snapshots, reader
+failures, and inputs over 16 KiB return the short envelope
+`{"version":1,"error":"snapshot-invalid"}` without diagnostics. A full
+display snapshot always has `at`, even with a producer error; the short
+envelope never does. Clients distinguish them by the presence of `at`.
+
+Fixture names allow short ASCII aliases, including colon-delimited names such
+as `shared:irc` and `site:docs`. Dotted names are rejected at this boundary:
+they can be hostnames, and no dotted alias has been vetted for fixtures.
 Unrecognised fields are not forwarded. This adds no configuration setting,
 data source, or access rule.
 

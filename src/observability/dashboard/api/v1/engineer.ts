@@ -4,15 +4,14 @@ const snapshotBytes = 16 * 1024;
 const collectionLimit = 64;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
-// Match the display projection's narrow vocabulary, not the journal's data.
-const hostLike =
-  /^(?:(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9]+|localhost)$/i;
-
+const hostLike = /^(?:[0-9]+|localhost)$/i;
 const address = /^[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){2,7}$/i;
 
+// Fixture aliases may use colon-delimited segments.
+// Dots can denote hostnames, and no dotted alias has been vetted for fixtures.
 const name = Schema.String.check(
   Schema.isMaxLength(64),
-  Schema.isPattern(/^[a-z0-9][a-z0-9_-]*(?:[.:][a-z0-9_-]+)*$/i),
+  Schema.isPattern(/^[a-z0-9][a-z0-9_-]*(?::[a-z0-9_-]+)*$/i),
   Schema.makeFilter(
     (value) =>
       !address.test(value) &&
@@ -157,6 +156,7 @@ const display = Schema.Struct({
 const invalid = { version: 1, error: "snapshot-invalid" } as const;
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(display));
 
+/** Only the full display snapshot has `at` (epoch seconds), even on error. */
 export type V1Engineer = typeof display.Type | typeof invalid;
 
 export type EngineerFixtureReader = () => Uint8Array | null;

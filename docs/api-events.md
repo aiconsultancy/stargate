@@ -25,6 +25,13 @@ snapshot. Once a stream has received a `fleet` frame, a change to the ship
 roster or to a ship's backend identity also closes it, and the client
 reconnects for a fresh snapshot. Host and
 heartbeat events continue while the poller waits for a stalled overview.
+
+On the operator listener, an injected [Engineer fixture](api.md#routes) can
+still refresh while the fleet overview is stale. A change to `engineer.at`
+alone does not emit a `fleet` event; the timestamp is still sent with any
+published snapshot. Changes to observation or transition times, including
+`engineer.health.at`, can emit an event.
+
 At three times a read's deadline, another attempt can start. Each overview,
 enrichment, host metrics, crew sample, ship detail and OpenCode `fleetStatus`
 probe slot allows one outstanding abandoned read alongside the current
