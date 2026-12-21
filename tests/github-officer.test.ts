@@ -265,7 +265,7 @@ function fixture(approvedHead = head) {
     mergeable_state: "clean",
     head: { sha: approvedHead, repo: { full_name: repository } },
     base: { sha: base, ref: "main", repo: { full_name: repository } },
-    user: { login: "fixture-owner[bot]", type: "Bot" },
+    user: { login: "fixture-owner[bot]", type: "Bot", id: 1001 },
     changed_files: 1,
     additions: 1,
     deletions: 1,
@@ -687,6 +687,193 @@ test("local squash requires a peer captain’s ready PR and a protected branch w
     expect(writes).toBe(3);
   } finally {
     rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
+const remoteApp = { app: "fixture-remote", botUserId: 4242 };
+
+function remoteSquashFixture() {
+  const result = fixture();
+  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "github-remote-")));
+  const merges: JsonObject[] = [];
+  result.adapter.policy.squashCheckout = checkout;
+  result.adapter.policy.trustedRemoteAuthors = { project: [remoteApp] };
+  result.pull.user.login = "fixture-remote[bot]";
+  result.pull.user.id = remoteApp.botUserId;
+  result.adapter.json = async (_repo, scope, path, options) => {
+    if (path === pullPath) {
+      return structuredClone(result.pull);
+    }
+
+    if (path === "/repos/example/project") {
+      return { full_name: repository, default_branch: "main" };
+    }
+
+    if (path === "/repos/example/project/branches/main") {
+      return { protected: true, commit: { sha: base } };
+    }
+
+    expect([scope, path]).toEqual(["merge", pullPath + "/merge"]);
+    merges.push(options?.body ?? {});
+
+    return { merged: true, sha: merged };
+  };
+
+  return {
+    ...result,
+    merges,
+    checkout,
+    request: { ...mergeRequest, directory: checkout, expected_head: head },
+  };
+}
+
+test("a local captain squash-merges a trusted remote captain App's PR with the existing gates", async () => {
+  const { adapter, pull, request, merges, checkout } = remoteSquashFixture();
+
+  try {
+    pull.mergeable_state = "blocked";
+    await expect(runGitHubOperation(adapter, request)).rejects.toThrow(
+      "exact current head",
+    );
+    pull.mergeable_state = "clean";
+    await expect(
+      runGitHubOperation(adapter, { ...request, expected_head: base }),
+    ).rejects.toThrow("exact current head");
+    expect(merges).toEqual([]);
+    expect(await runGitHubOperation(adapter, request)).toMatchObject({
+      merged: true,
+      headSHA: head,
+      humanApproval: false,
+    });
+    expect(merges).toEqual([{ sha: head, merge_method: "squash" }]);
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
+test("remote PR authors must match a trusted App login, bot ID and repository", async () => {
+  const scenarios: [
+    string,
+    (value: ReturnType<typeof remoteSquashFixture>) => void,
+  ][] = [
+    [
+      "untrusted remote App",
+      ({ pull }) => {
+        pull.user.login = "other-remote[bot]";
+      },
+    ],
+    [
+      "trusted login with another user ID",
+      ({ pull }) => {
+        pull.user.id = 4243;
+      },
+    ],
+    [
+      "trusted login and ID on a user account",
+      ({ pull }) => {
+        pull.user.type = "User";
+      },
+    ],
+    [
+      "entry for a different repository",
+      ({ adapter }) => {
+        adapter.policy.trustedRemoteAuthors = { other: [remoteApp] };
+      },
+    ],
+    [
+      "no configured remote authors",
+      ({ adapter }) => {
+        delete adapter.policy.trustedRemoteAuthors;
+      },
+    ],
+  ];
+
+  for (const [name, modify] of scenarios) {
+    const testFixture = remoteSquashFixture();
+
+    try {
+      modify(testFixture);
+      await expect(
+        runGitHubOperation(testFixture.adapter, testFixture.request),
+        name,
+      ).rejects.toThrow("configured captain App");
+      expect(testFixture.merges).toEqual([]);
+    } finally {
+      rmSync(testFixture.checkout, { recursive: true, force: true });
+    }
+  }
+});
+
+test("trusted remote authors cannot enable self-merge or merges by unregistered callers", async () => {
+  const scenarios: ((value: ReturnType<typeof remoteSquashFixture>) => void)[] =
+    [
+      ({ pull }) => {
+        pull.user.login = "fixture-owner[bot]";
+        pull.user.id = 1001;
+      },
+      ({ adapter, pull }) => {
+        adapter.policy.trustedRemoteAuthors = {
+          project: [{ app: "fixture-owner", botUserId: 1001 }],
+        };
+        pull.user.login = "fixture-owner[bot]";
+        pull.user.id = 1001;
+      },
+      ({ adapter }) => {
+        adapter.policy.app = "fixture-remote";
+      },
+      ({ adapter }) => {
+        adapter.policy.caller = "stranger";
+      },
+    ];
+
+  for (const modify of scenarios) {
+    const testFixture = remoteSquashFixture();
+
+    try {
+      modify(testFixture);
+      await expect(
+        runGitHubOperation(testFixture.adapter, testFixture.request),
+      ).rejects.toThrow("different registered captain");
+      expect(testFixture.merges).toEqual([]);
+    } finally {
+      rmSync(testFixture.checkout, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a trusted remote author never reviews, coordinates or passes native review merges", async () => {
+  const reviewer = peerFixture();
+  reviewer.adapter.policy.trustedRemoteAuthors = { project: [remoteApp] };
+  Object.assign(reviewer.first, {
+    reviewerShip: "fixture-remote",
+    coordinatorShip: "fixture-remote",
+  });
+  reviewer.reviews[0] = {
+    ...receipt(reviewer.first, 1),
+    user: { login: "fixture-remote[bot]", type: "Bot" },
+  };
+  await expect(
+    runGitHubOperation(reviewer.adapter, mergeRequest),
+  ).rejects.toThrow("cross-ship native identity");
+
+  const coordinator = peerFixture();
+  coordinator.adapter.policy.trustedRemoteAuthors = { project: [remoteApp] };
+  coordinator.first.coordinatorShip = "fixture-remote";
+  coordinator.reviews[0] = receipt(coordinator.first, 1);
+  await expect(
+    runGitHubOperation(coordinator.adapter, mergeRequest),
+  ).rejects.toThrow("cross-ship native identity");
+
+  const authored = peerFixture();
+  authored.adapter.policy.trustedRemoteAuthors = { project: [remoteApp] };
+  authored.pull.user.login = "fixture-remote[bot]";
+  authored.pull.user.id = remoteApp.botUserId;
+  await expect(
+    runGitHubOperation(authored.adapter, mergeRequest),
+  ).rejects.toThrow("configured captain App");
+
+  for (const { writes } of [reviewer, coordinator, authored]) {
+    expect(writes).toEqual([]);
   }
 });
 

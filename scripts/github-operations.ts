@@ -368,10 +368,11 @@ async function guardedSquash(
   const baseSha = sha(field(pull, "base", "sha"));
 
   function requireCurrent(value: unknown) {
-    peerAuthor(adapter, object(value));
+    peerAuthor(adapter, repo, object(value));
     check(
       field(value, "state") === "open" &&
         field(value, "user", "login") === field(pull, "user", "login") &&
+        field(value, "user", "id") === field(pull, "user", "id") &&
         field(value, "head", "sha") === head &&
         field(value, "draft") === false &&
         field(value, "merged") === false &&

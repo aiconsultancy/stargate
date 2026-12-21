@@ -240,6 +240,49 @@ Send the PR number, target, full reviewed head SHA, review results and checks
 in fleet command. The receiving captain verifies the repository requirements
 and runs the merge from their own checkout. The author cannot merge their
 own PR. A changed head requires a fresh review and handover.
+
+To let local captains squash-merge PRs opened by another fleet's captain App,
+add `trustedRemoteAuthors` to the merging officer's repository entry. It lists
+each remote App by its slug (the bot login without `[bot]`) and the bot
+account's numeric GitHub user ID, which a PR carries as `user.id`:
+
+```json
+{
+  "example-captain": {
+    "home": "/home/example-captain",
+    "login": "example-captain-app[bot]",
+    "role": "captain",
+    "contents": "write",
+    "directPublication": false,
+    "repos": {
+      "project": {
+        "owner": "example",
+        "name": "project",
+        "mergeCheckout": "/home/example-captain/project",
+        "trustedRemoteAuthors": [
+          { "app": "remote-captain-app", "botUserId": 123456789 }
+        ]
+      }
+    }
+  }
+}
+```
+
+An entry applies only to the repository entry that contains it, so an
+installer writes the list into each local officer's entry for that `owner`
+and `name`. Omitting the key changes nothing. The adapter refuses the
+officer's repository unless the value is an array of at most 20 objects with
+exactly these two keys. Each `app` must be a lowercase App slug, each
+`botUserId` a positive integer, and both must be unique within the list. An
+`app` may not match the login of any officer in the registry. A PR is accepted
+from a remote author only when its `user.login` is `<app>[bot]`, its
+`user.id` equals `botUserId` and its `user.type` is `Bot`. The caller must
+still be a registered local captain and every merge gate still applies.
+Remote authors never count as captains: they cannot review, coordinate or
+merge, and their PRs cannot use the native review proof or queue paths. The
+configuration adds no credentials and no requests to the other fleet. Find
+an App's bot user ID with `gh api /users/<app>%5Bbot%5D --jq .id`.
+
 If the protected branch has advanced since GitHub recorded the PR base,
 Stargate checks that the original base is an ancestor of the new tip and
 that the merge base with the reviewed head is unchanged.

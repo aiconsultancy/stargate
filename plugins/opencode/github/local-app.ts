@@ -7,6 +7,8 @@ import { Schema } from "effect";
 import {
   type GitHubAdapter,
   type GitHubScope,
+  type TrustedRemoteAuthor,
+  GitHubRefused,
   check,
   field,
   text,
@@ -32,11 +34,58 @@ const custody = Schema.Struct({
       mergeTarget: Schema.optionalKey(
         Schema.Struct({ checkout: Schema.String, base: Schema.NonEmptyString }),
       ),
+      // Decoded strictly by trustedRemoteAuthors() for the selected repository.
+      trustedRemoteAuthors: Schema.optionalKey(Schema.Unknown),
     }),
   ),
 });
 
 const registry = Schema.fromJsonString(Schema.Record(Schema.String, custody));
+
+const remoteAuthors = Schema.Array(
+  Schema.Struct({
+    app: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,99}$/)),
+    botUserId: Schema.Int.check(
+      Schema.isGreaterThan(0),
+      Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
+    ),
+  }),
+).check(Schema.isMaxLength(20));
+
+const decodeRemoteAuthors = Schema.decodeUnknownSync(remoteAuthors, {
+  onExcessProperty: "error",
+});
+
+/**
+ * Validates one repository's trusted remote captain Apps. Each App slug and
+ * bot user ID appears once, and none may name an officer in this registry.
+ */
+export function trustedRemoteAuthors(
+  value: unknown,
+  localLogins: readonly string[],
+): TrustedRemoteAuthor[] {
+  let entries: readonly TrustedRemoteAuthor[];
+
+  try {
+    entries = decodeRemoteAuthors(value);
+  } catch {
+    throw new GitHubRefused("Invalid trusted remote author configuration.");
+  }
+
+  const local = new Set(
+    localLogins.map((login) => login.replace(/\[bot\]$/, "").toLowerCase()),
+  );
+
+  check(
+    new Set(entries.map((entry) => entry.app)).size === entries.length &&
+      new Set(entries.map((entry) => entry.botUserId)).size ===
+        entries.length &&
+      entries.every((entry) => !local.has(entry.app)),
+    "Invalid trusted remote author configuration.",
+  );
+
+  return entries.map(({ app, botUserId }) => ({ app, botUserId }));
+}
 
 const metadata = Schema.fromJsonString(
   Schema.Struct({
@@ -247,6 +296,7 @@ async function installedOfficer() {
   const officers = await protectedRegistry(
     text(process.env["STARGATE_GITHUB_APP_CONFIG"]),
   );
+
   const current = officers[username];
 
   check(current, "Use an installed officer with a configured GitHub App.");
@@ -469,6 +519,15 @@ function adapter(
       "release/*",
     ],
   };
+
+  if (Object.hasOwn(repo, "trustedRemoteAuthors")) {
+    policy.trustedRemoteAuthors = {
+      [repository]: trustedRemoteAuthors(
+        repo.trustedRemoteAuthors,
+        Object.values(officers).map((officer) => officer.login),
+      ),
+    };
+  }
 
   if (mergeCheckout) {
     policy.squashCheckout = mergeCheckout;
