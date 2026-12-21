@@ -23,6 +23,7 @@ function fleetSummary({
   ships,
   longestIdle,
   gateway,
+  engineer,
 }: V1Fleet) {
   return {
     apiVersion,
@@ -32,6 +33,7 @@ function fleetSummary({
     ships,
     longestIdle,
     gateway,
+    engineer,
   };
 }
 

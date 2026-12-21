@@ -7,6 +7,7 @@ import type { ActivityApi } from "./activity";
 import { type CrewDiffApi, crewDiffRoute } from "./crew-diff";
 import { apiRequestMs, maxFleetReads, startApiServer } from "../server";
 import type { ApiV1Config } from "./config";
+import { type EngineerFixtureReader, readEngineerFixture } from "./engineer";
 import {
   type ApiV1Diff,
   createEventStreams,
@@ -49,6 +50,8 @@ type Options = {
   officers?: readonly OfficerSocket[];
   dataDirectory: string;
   source: ApiV1Source;
+  /** In-process fixtures only. Not a gateway configuration or filesystem reader. */
+  engineerFixture?: { enabled?: boolean; read?: EngineerFixtureReader };
   diff: ApiV1Diff;
   gateway: Pick<V1Gateway, "version" | "startedAt"> & {
     opencodeVersion: OpenCodeVersionLookup;
@@ -230,7 +233,9 @@ type FleetCore = Pick<ApiV1Source, "crew" | "ship" | "shipIdentities"> & {
   activity?: Options["activity"];
   crewDiff?: Options["crewDiff"];
   sessionFlow?: Options["sessionFlow"] | undefined;
-  readFleet: ApiV1Source["fleet"];
+  readFleet: (
+    ...args: Parameters<ApiV1Source["fleet"]>
+  ) => Promise<V1Snapshot["fleet"]>;
   completeFleet: (
     fleet: V1Snapshot["fleet"],
     signal: AbortSignal,
@@ -586,6 +591,30 @@ export async function startApiV1Server(options: Options) {
 
   const shipIdentities = source.shipIdentities?.bind(source);
 
+  const engineerReader =
+    options.engineerFixture?.enabled === true
+      ? options.engineerFixture.read
+      : undefined;
+
+  function fleetReader(
+    view: Pick<ApiV1Source, "fleet">,
+  ): FleetCore["readFleet"] {
+    return async (signal, captureShipRead, crewDeadline) => {
+      const { engineer: _engineer, ...fleet }: V1Snapshot["fleet"] =
+        await view.fleet(signal, captureShipRead, crewDeadline);
+
+      signal.throwIfAborted();
+
+      return {
+        ...fleet,
+        name: fleetName,
+        ...(engineerReader && {
+          engineer: readEngineerFixture(engineerReader),
+        }),
+      };
+    };
+  }
+
   const core: FleetCore = {
     crew: (id, member, signal) => source.crew(id, member, signal),
     ship: (id, signal) => source.ship(id, signal),
@@ -594,10 +623,7 @@ export async function startApiV1Server(options: Options) {
     ...(options.activity && { activity: options.activity }),
     ...(options.crewDiff && { crewDiff: options.crewDiff }),
     sessionFlow: options.sessionFlow,
-    readFleet: async (signal, captureShipRead, crewDeadline) => ({
-      ...(await source.fleet(signal, captureShipRead, crewDeadline)),
-      name: fleetName,
-    }),
+    readFleet: fleetReader(source),
     completeFleet: async (fleet, signal) => {
       signal.throwIfAborted();
 
@@ -630,10 +656,7 @@ export async function startApiV1Server(options: Options) {
     sessionFlow: undefined,
     crew: (id, member, signal) => source.officer.crew(id, member, signal),
     ship: (id, signal) => source.officer.ship(id, signal),
-    readFleet: async (signal, captureShipRead, crewDeadline) => ({
-      ...(await source.officer.fleet(signal, captureShipRead, crewDeadline)),
-      name: fleetName,
-    }),
+    readFleet: fleetReader(source.officer),
   };
 
   const operatorReaders = fleetReaders(core, streams);

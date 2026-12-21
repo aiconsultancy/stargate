@@ -196,6 +196,15 @@ and `Last-Event-ID` without a token.
 | `/api/v1/ships/{id}/crew/{member}/activity`  | A crew member's recent worker turns, or one page of one item                          |
 | `/api/v1/events`                             | Server-sent events                                                                    |
 
+The optional `engineer` field is reserved for in-process, opt-in fixtures on
+the fleet overview and `fleet` events. Installed gateways omit it. A fixture
+reader can return no snapshot (`null`) or a version-1 display snapshot with
+epoch-second timestamps and the producer's health as supplied. Invalid UTF-8,
+invalid or unsupported snapshots, reader failures, and inputs over 16 KiB
+return `{"version":1,"error":"snapshot-invalid"}` without diagnostic data.
+Unrecognised fields are not forwarded. This adds no configuration setting,
+data source, or access rule.
+
 `{member}` is a crew member's configured ID. Each of a ship's `crewMembers`
 has that `id`, its configured `name` (which may differ from the ID; the ID
 when no name is set), `role` and `model`.

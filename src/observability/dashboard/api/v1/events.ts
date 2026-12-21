@@ -24,7 +24,10 @@ export type ApiV1Diff = (
   now: number,
 ) => V1Event[];
 
-type Options = Pick<ApiV1Source, "fleet" | "ship" | "shipIdentities"> & {
+type Options = Pick<ApiV1Source, "ship" | "shipIdentities"> & {
+  fleet(
+    ...args: Parameters<ApiV1Source["fleet"]>
+  ): Promise<V1Snapshot["fleet"]>;
   diff: ApiV1Diff;
   completeFleet(
     fleet: V1Snapshot["fleet"],

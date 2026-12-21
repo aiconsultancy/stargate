@@ -1733,6 +1733,7 @@
         "src/api/v1/command.ts",
         "src/api/v1/config.ts",
         "src/api/v1/diff.ts",
+        "src/observability/dashboard/api/v1/engineer.ts",
         "src/api/v1/events.ts",
         "src/api/v1/features.ts",
         "src/api/v1/gateway.ts",
