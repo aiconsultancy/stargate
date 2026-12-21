@@ -173,6 +173,8 @@ const overview = {
   longestIdle: null,
 } satisfies Awaited<ReturnType<ApiV1Source["fleet"]>>;
 
+const overviewWithSourceEngineer = { ...overview, engineer: { marker: true } };
+
 async function fixture(
   engineerFixture?: Parameters<typeof startApiV1Server>[0]["engineerFixture"],
   fleet: ApiV1Source["fleet"] = async () => overview,
@@ -262,7 +264,8 @@ async function fleetEvent(
 test("Engineer uses the admitted fleet read and emits an existing fleet event when only Engineer changes", async () => {
   let current: Uint8Array | null = bytes(snapshot);
   const read = mock(() => current);
-  const server = await fixture(read);
+
+  const server = await fixture(read, async () => overviewWithSourceEngineer);
 
   try {
     expect((await server.request("fleet", "GET", false)).status).toBe(401);
@@ -275,7 +278,7 @@ test("Engineer uses the admitted fleet read and emits an existing fleet event wh
     expect(fleet.status).toBe(200);
     const enriched = (await fleet.json()) as V1Fleet;
 
-    expect(enriched).toMatchObject({ engineer: snapshot });
+    expect(enriched.engineer).toEqual(snapshot);
 
     const previous = { fleet: enriched, ships: {} };
 
@@ -293,7 +296,10 @@ test("Engineer uses the admitted fleet read and emits an existing fleet event wh
       throw new Error("Missing stream");
     }
 
-    expect(await fleetEvent(reader)).toMatchObject({ engineer: snapshot });
+    const first = await fleetEvent(reader);
+
+    expect(first).toMatchObject({ engineer: snapshot });
+    expect(first).not.toHaveProperty("engineer.marker");
 
     const changed = {
       ...snapshot,
@@ -361,14 +367,17 @@ test("a stale fleet overview can emit a fresh Engineer health observation", asyn
   }
 });
 
-test("Engineer is absent without injection and on officer sockets even with injection", async () => {
+test("Engineer from the raw overview is omitted without injection and on officer sockets", async () => {
   const read = mock(() => bytes(snapshot));
 
   for (const [injection, officer] of [
     [undefined, false],
     [read, true],
   ] as const) {
-    const server = await fixture(injection);
+    const server = await fixture(
+      injection,
+      async () => overviewWithSourceEngineer,
+    );
 
     try {
       const request = officer ? server.requestOfficer : server.request;

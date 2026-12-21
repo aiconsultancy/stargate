@@ -572,8 +572,14 @@ export async function startApiV1Server(options: Options) {
   const fleetName = config?.fleetName ?? hostname();
   let lastOpenCodeVersion: string | null = null;
 
+  // Only the validated operator fixture may contribute an Engineer field.
   const fleetWithMetrics = (
-    fleet: V1Snapshot["fleet"],
+    {
+      engineer: _sourceEngineer,
+      ...fleet
+    }: V1Snapshot["fleet"] & {
+      engineer?: unknown;
+    },
     metrics: V1Fleet["host"],
     engineerFixture?: EngineerFixtureReader,
   ): V1Fleet => ({
