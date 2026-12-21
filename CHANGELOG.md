@@ -4,7 +4,7 @@
 
 ### Feature flags
 
-- New flags: `subspaceAgents.channelStatus`, `irc[].checkInRear` and the fleet plugin option `ircTimers` (all off by default), `usageGuard.snapshotFile`, `usageCollector.enabled` and `fleetControl.history.enabled`, each off by default, and `agentDispatch.readyOfferParentId` and the GitHub App registry settings `mergeTarget` and `crewCheckout` (all unset by default).
+- New flags: `subspaceAgents.channelStatus`, `irc[].checkInRear` and the fleet plugin option `ircTimers` (all off by default), `usageGuard.snapshotFile`, `usageCollector.enabled` and `fleetControl.history.enabled`, each off by default, and `agentDispatch.readyOfferParentId` and the GitHub App registry settings `mergeTarget`, `crewCheckout` and `trustedRemoteAuthors` (all unset by default).
   - `subspaceAgents.channelStatus` enables [signed ship and Starbase updates](docs/subspace-agents.md#channel-status) without chat reports or additional model calls. Starbase checks for changed outcomes every four hours by default.
   - `agentDispatch.readyOfferParentId` optionally limits Ready issue offers to
     the direct children of one tracker.
@@ -18,6 +18,7 @@
     registration's pinned OpenCode engine.
   - GitHub App registry entries can select an exact protected squash-merge target. Existing `mergeCheckout` entries still use their repository’s default branch.
   - `crewCheckout` opts a repository into signed crew publication via a separately installed OpenCode plugin.
+  - `trustedRemoteAuthors` lets local captains squash-merge PRs from another fleet's captain Apps in one repository, matched on App login and bot user ID. See [agent profiles](docs/agents/agent-profiles.md).
   - `team.crew[].scheduling` defaults to `shared`. Choose `human` to reserve a worker for explicit requests. `agentDispatch.humanDirectedCaptains` defaults to no exclusions and keeps listed captains out of automatic Ready offers.
 - Default changes: none.
 - Enabled by default: none.

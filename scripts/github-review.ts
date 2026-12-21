@@ -142,9 +142,55 @@ export function reviewAuthor(adapter: GitHubAdapter, pull: JsonObject) {
   return author[0];
 }
 
-export function peerAuthor(adapter: GitHubAdapter, pull: JsonObject) {
-  const author = reviewAuthor(adapter, pull);
+function remoteAuthor(adapter: GitHubAdapter, repo: string, pull: JsonObject) {
+  const login = field(pull, "user", "login");
+  const id = field(pull, "user", "id");
+
+  if (
+    field(pull, "user", "type") !== "Bot" ||
+    typeof login !== "string" ||
+    typeof id !== "number" ||
+    !Number.isSafeInteger(id) ||
+    Object.values(adapter.policy.captains).some(
+      (captain) => login === `${captain.app}[bot]`,
+    )
+  ) {
+    return;
+  }
+
+  return adapter.policy.trustedRemoteAuthors?.[repo]?.find(
+    (entry) => login === `${entry.app}[bot]` && id === entry.botUserId,
+  );
+}
+
+/**
+ * Returns the local captain or trusted remote App that authored a PR the
+ * caller may merge. Remote authors are matched on login and numeric bot ID.
+ */
+export function peerAuthor(
+  adapter: GitHubAdapter,
+  repo: string,
+  pull: JsonObject,
+) {
   const { caller, app, captains } = adapter.policy;
+  const remote = remoteAuthor(adapter, repo, pull);
+
+  if (remote) {
+    const slug = remote.app.toLowerCase();
+
+    check(
+      captains[caller]?.app === app &&
+        slug !== app.toLowerCase() &&
+        Object.values(captains).every(
+          (captain) => captain.app.toLowerCase() !== slug,
+        ),
+      "Ask a different registered captain to merge this PR.",
+    );
+
+    return `${remote.app}[bot]`;
+  }
+
+  const author = reviewAuthor(adapter, pull);
 
   check(
     author !== caller &&
@@ -399,7 +445,7 @@ async function mergeProofs(
 
   ready(pull, repository, number);
   check(
-    author === peerAuthor(adapter, pull) &&
+    author === peerAuthor(adapter, repo, pull) &&
       field(pull, "base", "ref") === "main",
     "Standing merges require the same PR author and main.",
   );
@@ -786,7 +832,7 @@ export async function reviewOperation(
       expectedHead === null || head === sha(expectedHead),
       "PR head differs from the requested merge SHA.",
     );
-    peerAuthor(adapter, pull);
+    peerAuthor(adapter, repo, pull);
 
     if (
       !adapter.policy.mergeRepositories.includes(repo) ||

@@ -10,8 +10,50 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { trustedRemoteAuthors } from "../scripts/github-local-app";
 
 const fixtureUser = process.env["STARGATE_TEST_APP_USER"];
+
+test("trusted remote authors decode strictly and never name a local officer", () => {
+  const local = ["fixture-app[bot]", "fixture-peer[bot]"];
+
+  const valid = [
+    { app: "remote-captain", botUserId: 4242 },
+    { app: "other-remote", botUserId: 7 },
+  ];
+
+  expect(trustedRemoteAuthors(valid, local)).toEqual(valid);
+  expect(trustedRemoteAuthors([], local)).toEqual([]);
+
+  const invalid: unknown[] = [
+    null,
+    { app: "remote-captain", botUserId: 4242 },
+    [{ app: "remote-captain" }],
+    [{ botUserId: 4242 }],
+    [{ app: "remote-captain", botUserId: "4242" }],
+    [{ app: "remote-captain", botUserId: 0 }],
+    [{ app: "remote-captain", botUserId: -1 }],
+    [{ app: "remote-captain", botUserId: 1.5 }],
+    [{ app: "remote-captain", botUserId: Number.MAX_SAFE_INTEGER + 2 }],
+    [{ app: "remote-captain[bot]", botUserId: 4242 }],
+    [{ app: "Remote-Captain", botUserId: 4242 }],
+    [{ app: "", botUserId: 4242 }],
+    [{ app: "remote-captain", botUserId: 4242, repository: "example/other" }],
+    [valid[0], { app: "remote-captain", botUserId: 5 }],
+    [valid[0], { app: "third-remote", botUserId: 4242 }],
+    [{ app: "fixture-peer", botUserId: 4242 }],
+    Array.from({ length: 21 }, (_, index) => ({
+      app: `remote-${index}`,
+      botUserId: index + 1,
+    })),
+  ];
+
+  for (const value of invalid) {
+    expect(() => trustedRemoteAuthors(value, local)).toThrow(
+      "Invalid trusted remote author configuration.",
+    );
+  }
+});
 
 test.skipIf(
   process.platform !== "linux" || process.getuid?.() !== 0 || !fixtureUser,
@@ -68,6 +110,9 @@ test.skipIf(
                 checkout: join(home, "workspace"),
                 base: "integration",
               },
+              trustedRemoteAuthors: [
+                { app: "remote-captain", botUserId: 4242 },
+              ],
             },
           },
         },
@@ -102,6 +147,8 @@ globalThis.fetch = async (target, config) => {
 };
 const adapter = await createAdapter("project");
 assert.equal(adapter.policy.squashBase, "integration");
+assert.deepEqual(adapter.policy.trustedRemoteAuthors, { project: [{ app: "remote-captain", botUserId: 4242 }] });
+assert.equal(Object.hasOwn(adapter.policy.captains, "remote-captain"), false);
 assert.equal(adapter.policy.squashCheckout, ${JSON.stringify(join(home, "workspace"))});
 await assert.rejects(adapter.json("project", "merge", "/repos/example/project/pulls/1/merge"), /restricted by the installed policy/);
 await assert.rejects(adapter.json("project", "publish", "/graphql"), /delegated to crew/);

@@ -11,6 +11,9 @@ export type GitHubScope =
   | "merge"
   | "enqueue";
 
+/** Another fleet's captain App, bound to its immutable bot account ID. */
+export type TrustedRemoteAuthor = { app: string; botUserId: number };
+
 export type GithubPolicy = {
   organization: string;
   repositoryNames?: Readonly<Record<string, string>>;
@@ -29,6 +32,13 @@ export type GithubPolicy = {
     Record<string, { app: string; models: Readonly<Record<string, string>> }>
   >;
   reviewModels: Readonly<Record<string, readonly string[]>>;
+  /**
+   * PR authors from other fleets, by repository key, that a local captain
+   * may squash-merge. They never review, coordinate or count as captains.
+   */
+  trustedRemoteAuthors?: Readonly<
+    Record<string, readonly TrustedRemoteAuthor[]>
+  >;
 };
 
 export type GitHubAdapter = {
