@@ -1,0 +1,91 @@
+{
+  "description": "Shared wire fixture for the Chief Engineer's private officer round trip (SUB-175 item 7). Copied byte for byte by the installer.",
+  "tag": "+stargate/engineer-probe",
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "request": {
+    "value": "ask,0123456789abcdef0123456789abcdef",
+    "line": "@+stargate/engineer-probe=ask,0123456789abcdef0123456789abcdef TAGMSG example-officer"
+  },
+  "reasons": [
+    "ok",
+    "quota",
+    "auth",
+    "timeout",
+    "provider",
+    "network",
+    "busy",
+    "unsupported",
+    "unreached",
+    "model",
+    "nonce"
+  ],
+  "replies": [
+    {
+      "value": "ok,0123456789abcdef0123456789abcdef,ok",
+      "result": true
+    },
+    {
+      "value": "unknown,0123456789abcdef0123456789abcdef,quota",
+      "result": null
+    },
+    {
+      "value": "unknown,0123456789abcdef0123456789abcdef,auth",
+      "result": null
+    },
+    {
+      "value": "unknown,0123456789abcdef0123456789abcdef,timeout",
+      "result": null
+    },
+    {
+      "value": "unknown,0123456789abcdef0123456789abcdef,provider",
+      "result": null
+    },
+    {
+      "value": "unknown,0123456789abcdef0123456789abcdef,network",
+      "result": null
+    },
+    {
+      "value": "unknown,0123456789abcdef0123456789abcdef,busy",
+      "result": null
+    },
+    {
+      "value": "unknown,0123456789abcdef0123456789abcdef,unsupported",
+      "result": null
+    },
+    {
+      "value": "unknown,0123456789abcdef0123456789abcdef,nonce",
+      "result": null
+    },
+    {
+      "value": "failed,0123456789abcdef0123456789abcdef,unreached",
+      "result": false
+    },
+    {
+      "value": "failed,0123456789abcdef0123456789abcdef,model",
+      "result": false
+    }
+  ],
+  "invalidRequests": [
+    "",
+    "ask,0123456789ABCDEF0123456789ABCDEF",
+    "ask,0123456789abcdef0123456789abcde",
+    "ask,0123456789abcdef0123456789abcdef0",
+    "ask,0123456789abcdef0123456789abcdef,extra",
+    "ASK,0123456789abcdef0123456789abcdef",
+    "ok,0123456789abcdef0123456789abcdef",
+    "ask 0123456789abcdef0123456789abcdef",
+    "0123456789abcdef0123456789abcdef"
+  ],
+  "invalidReplies": [
+    "",
+    "ok,0123456789abcdef0123456789abcdef",
+    "ok,0123456789abcdef0123456789abcdef,ok,extra",
+    "OK,0123456789abcdef0123456789abcdef,ok",
+    "yes,0123456789abcdef0123456789abcdef,ok",
+    "unknown,0123456789abcdef0123456789abcdef,teapot",
+    "unknown,0123456789ABCDEF0123456789ABCDEF,busy",
+    "failed,0123456789abcdef0123456789abcde,model",
+    "ask,0123456789abcdef0123456789abcdef",
+    "unknown,0123456789abcdef0123456789abcdef,"
+  ]
+}
