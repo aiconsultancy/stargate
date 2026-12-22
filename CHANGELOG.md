@@ -4,7 +4,8 @@
 
 ### Feature flags
 
-- New flags: `subspaceAgents.channelStatus`, `irc[].checkInRear` and the fleet plugin option `ircTimers` (all off by default), `usageGuard.snapshotFile`, `usageCollector.enabled` and `fleetControl.history.enabled`, each off by default, and `agentDispatch.readyOfferParentId` and the GitHub App registry settings `mergeTarget`, `crewCheckout` and `trustedRemoteAuthors` (all unset by default).
+- New flags: `subspaceAgents.channelStatus`, `irc[].checkInRear` and the fleet plugin option `ircTimers` (all off by default), `usageGuard.snapshotFile`, `usageCollector.enabled` and `fleetControl.history.enabled`, each off by default, and `agentDispatch.readyOfferParentId` and the GitHub App registry settings `mergeTarget`, `crewCheckout` and `trustedRemoteAuthors` (all unset by default), and `irc[].engineerProbe` (off when absent).
+  - `irc[].engineerProbe` answers the Chief Engineer's private round-trip probe; see [IRC](docs/irc.md#chief-engineer-probe).
   - `subspaceAgents.channelStatus` enables [signed ship and Starbase updates](docs/subspace-agents.md#channel-status) without chat reports or additional model calls. Starbase checks for changed outcomes every four hours by default.
   - `agentDispatch.readyOfferParentId` optionally limits Ready issue offers to
     the direct children of one tracker.

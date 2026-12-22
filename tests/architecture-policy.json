@@ -2042,6 +2042,7 @@
         "src/irc/crew-question-gateway.ts",
         "src/irc/delivery.ts",
         "src/transports/irc/dm-copies.ts",
+        "src/transports/irc/engineer-probe.ts",
         "src/irc/filehost.ts",
         "src/irc/protocol.ts",
         "src/irc/routing.ts",

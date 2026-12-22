@@ -410,6 +410,19 @@ export function createIrcConfig<
     }).pipe(settingsDefault({ sessions: false, ircCopies: false })),
     backend: backendSchema,
     officerModel: Schema.optional(officerModelSchema),
+    /**
+     * Chief Engineer round-trip probe (off when absent): answer a private
+     * `+stargate/engineer-probe` TAGMSG from this account only.
+     */
+    engineerProbe: Schema.optional(
+      settingsStruct({
+        account: ircAccount,
+        minIntervalSeconds: Schema.Finite.check(Schema.isInt())
+          .check(Schema.isGreaterThanOrEqualTo(10))
+          .check(Schema.isLessThanOrEqualTo(3600))
+          .pipe(settingsDefault(60)),
+      }),
+    ),
     fleetPolicy: Schema.optional(fleetPolicySchema),
     fleetControl: Schema.optional(fleetControlSchema),
     concurrency: Schema.Finite.check(Schema.isInt())

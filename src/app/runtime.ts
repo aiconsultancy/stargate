@@ -598,6 +598,10 @@ function wireIrcGateway(
     registration.assignmentCapacity = backend.assignmentCapacity.bind(backend);
   }
 
+  if (backend.projectChatGenerate) {
+    registration.probeGenerate = backend.projectChatGenerate.bind(backend);
+  }
+
   registration.stopTurn = (conversation, thread) =>
     gateway.stopTurn(conversation, thread);
   registration.operatorQuestion = gateway.operatorQuestion.bind(gateway);

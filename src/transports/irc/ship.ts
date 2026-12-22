@@ -57,6 +57,13 @@ import { type CrewLink, crewLink } from "./crew-link";
 import { CrewQuestionGateway } from "./crew-question-gateway";
 import { IrcDelivery, type IrcFiles } from "./delivery";
 import { copyTag, copyText, isOwnDmCopy } from "./dm-copies";
+import {
+  EngineerProbeGate,
+  engineerProbe,
+  engineerProbeTag,
+  probeNonce,
+  probeReply,
+} from "./engineer-probe";
 import { Filehost, filehostURL } from "./filehost";
 import {
   type IrcMessage,
@@ -89,6 +96,8 @@ export type IrcRegistration = IrcMember & {
   /** Set by the runtime: stop the active turn of one request. */
   stopTurn?: (conversation: string, thread: string) => boolean;
   assignmentCapacity?: (signal: AbortSignal) => Promise<boolean>;
+  /** Set by the runtime: tools-off, session-free generation for the probe. */
+  probeGenerate?: (prompt: string, signal: AbortSignal) => Promise<string>;
   operatorQuestion?: (
     actor: string,
     text: string,
@@ -753,6 +762,7 @@ export class IrcShip {
     // A removed connection's late events never count.
     const detached = () => lifetime.controller.signal.aborted;
     const lastStatus = new Map<string, number>();
+    const probeGate = new EngineerProbeGate();
     const ca = this.ca;
 
     const client: IrcClient = new IrcClient(
@@ -974,6 +984,22 @@ export class IrcShip {
                 identity,
                 client,
                 message,
+              );
+            }
+
+            return;
+          }
+
+          if (
+            message.command === "TAGMSG" &&
+            message.tags.has(engineerProbeTag)
+          ) {
+            if (!replay) {
+              this.receiveEngineerProbe(
+                registration,
+                client,
+                message,
+                probeGate,
               );
             }
 
@@ -1263,6 +1289,65 @@ export class IrcShip {
         this.log.warn("Assignment capacity reply was not delivered");
       });
     }
+  }
+
+  /** Private Chief Engineer probe: never a turn, mirror or activity. */
+  private receiveEngineerProbe(
+    registration: IrcRegistration,
+    client: IrcClient,
+    message: IrcMessage,
+    gate: EngineerProbeGate,
+  ) {
+    const config = this.config.engineerProbe;
+    const account = message.tags.get("account");
+    const nonce = probeNonce(message);
+
+    if (
+      !config ||
+      !this.open() ||
+      registration.role !== "captain" ||
+      !account ||
+      !nonce ||
+      client.fold(account) !== client.fold(config.account) ||
+      client.fold(message.params[0] ?? "") !== client.fold(client.nick)
+    ) {
+      return;
+    }
+
+    const admission = gate.admit(
+      nonce,
+      message.tags.get("time"),
+      config.minIntervalSeconds,
+    );
+
+    if (admission === "ignore") {
+      return;
+    }
+
+    void (async () => {
+      const result =
+        admission === "busy"
+          ? ({ verdict: "unknown", reason: "busy" } as const)
+          : await engineerProbe(
+              nonce,
+              registration.probeGenerate,
+              () => false,
+              AbortSignal.timeout(25_000),
+            ).finally(() => {
+              gate.done();
+            });
+
+      const nick = await client.verifiedNick(account);
+
+      await client.send(
+        "TAGMSG",
+        [nick],
+        { [engineerProbeTag]: probeReply(nonce, result) },
+        () => this.open() && client.holds(account, nick),
+      );
+    })().catch(() => {
+      this.log.warn("Engineer probe reply was not delivered");
+    });
   }
 
   private receive(

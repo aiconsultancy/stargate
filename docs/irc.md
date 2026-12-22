@@ -957,6 +957,23 @@ offer is recorded only in `fleetChannels.command` when that is set. The
 same marker from any other account is an ordinary peer message. See that
 page for the markers, the answer tool and the limits.
 
+### Chief Engineer probe
+
+Set `engineerProbe: {"account": "engineer", "minIntervalSeconds": 60}` on an
+IRC registration to let the Chief Engineer check a live officer round trip.
+Absent means off and the tag is ignored. `minIntervalSeconds` is 10 to 3600
+(default 60). The captain answers only a private `TAGMSG` to its own nick
+whose server `account` tag is `engineerProbe.account`, whose `time` tag is
+under 30 seconds old and whose `+stargate/engineer-probe=ask,<32 hex>` nonce
+was not seen in the last 10 minutes. It runs one tools-off, session-free
+generation ("Reply with exactly this token: <nonce>") and replies by private
+`TAGMSG` with `<ok|unknown|failed>,<nonce>,<reason>`, where reason is one of
+`ok`, `quota`, `auth`, `timeout`, `provider`, `network`, `busy`,
+`unsupported`, `unreached`, `model` or `nonce`. A second probe in flight or
+within the interval gets `unknown,<nonce>,busy` without a model call. The
+probe never starts a turn, is never mirrored and never counts as activity;
+the generated text is never logged or sent.
+
 ## Decision questions
 
 A captain can record a multiple-choice proposal in the Subspace tracker and
