@@ -197,9 +197,12 @@ and `Last-Event-ID` without a token.
 | `/api/v1/events`                             | Server-sent events                                                                    |
 
 The operator listener's fleet overview and `fleet` events include `engineer`
-only when an in-process fixture reader is injected. Installed gateways and
-officers' sockets omit it. A fixture reader can return no snapshot (`null`) or
-a version-1 display snapshot with the producer's health as supplied.
+when `api.engineer` is true. It defaults to off. Officers' sockets omit it.
+The installer supplies a redacted version-1 snapshot in
+`/var/lib/subspace-fleet/engineer-status/status.json` (directory 2750, file
+0640, same owner and group). The listener samples every five seconds. Before
+the first sample or when the file is missing it returns `null`. Passing health
+older than 30 minutes becomes stale even if the publisher stops.
 All Engineer timestamps are epoch seconds; the surrounding Fleet API uses
 epoch milliseconds. Invalid UTF-8, invalid or unsupported snapshots, reader
 failures, and inputs over 16 KiB return the short envelope

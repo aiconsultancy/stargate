@@ -26,7 +26,7 @@ roster or to a ship's backend identity also closes it, and the client
 reconnects for a fresh snapshot. Host and
 heartbeat events continue while the poller waits for a stalled overview.
 
-On the operator listener, an injected [Engineer fixture](api.md#routes) can
+On the operator listener, the optional [Engineer snapshot](api.md#routes) can
 still refresh while the fleet overview is stale. A change to `engineer.at`
 alone does not emit a `fleet` event; the timestamp is still sent with any
 published snapshot. Changes to observation or transition times, including

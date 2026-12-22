@@ -307,3 +307,22 @@ test("api token CLI creates one private token, prints only it, and rotates it", 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("Engineer status requires a boolean opt-in on the operator API", () => {
+  const api = { listen: ":8080" };
+  expect(
+    decodeSettings(configSchema, { ...example, api }).api?.engineer,
+  ).toBeUndefined();
+  expect(
+    decodeSettings(configSchema, {
+      ...example,
+      api: { ...api, engineer: true },
+    }).api?.engineer,
+  ).toBe(true);
+  expect(() =>
+    decodeSettings(configSchema, {
+      ...example,
+      api: { ...api, engineer: "true" },
+    }),
+  ).toThrow();
+});

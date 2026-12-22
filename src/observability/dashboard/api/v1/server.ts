@@ -7,7 +7,11 @@ import type { ActivityApi } from "./activity";
 import { type CrewDiffApi, crewDiffRoute } from "./crew-diff";
 import { apiRequestMs, maxFleetReads, startApiServer } from "../server";
 import type { ApiV1Config } from "./config";
-import { type EngineerFixtureReader, readEngineerFixture } from "./engineer";
+import {
+  type EngineerReader,
+  installedEngineer,
+  readEngineer,
+} from "./engineer";
 import {
   type ApiV1Diff,
   createEventStreams,
@@ -43,6 +47,31 @@ import {
   type V1Snapshot,
 } from "./types";
 
+function operatorEngineer(
+  { config, engineerReader }: Options,
+  signal: AbortSignal,
+) {
+  return config?.engineer === true
+    ? (engineerReader ?? installedEngineer(signal))
+    : undefined;
+}
+
+function operatorFeatures(source: ApiV1Source, reader?: EngineerReader) {
+  const features = source.gatewayFeatures();
+
+  return reader
+    ? [
+        ...features,
+        {
+          key: "api.engineer",
+          label: "Chief Engineer",
+          enabled: true,
+          defaultEnabled: false,
+        },
+      ]
+    : features;
+}
+
 type Options = {
   /** The operator listener, behind the fleet token; absent for officers alone. */
   config?: ApiV1Config | undefined;
@@ -50,8 +79,8 @@ type Options = {
   officers?: readonly OfficerSocket[];
   dataDirectory: string;
   source: ApiV1Source;
-  /** Operator-view fixtures only. Not a gateway configuration or filesystem reader. */
-  engineerFixture?: EngineerFixtureReader;
+  /** Optional operator-view reader. Officers never receive this enrichment. */
+  engineerReader?: EngineerReader;
   diff: ApiV1Diff;
   gateway: Pick<V1Gateway, "version" | "startedAt"> & {
     opencodeVersion: OpenCodeVersionLookup;
@@ -572,7 +601,7 @@ export async function startApiV1Server(options: Options) {
   const fleetName = config?.fleetName ?? hostname();
   let lastOpenCodeVersion: string | null = null;
 
-  // Only the validated operator fixture may contribute an Engineer field.
+  // Only the validated operator reader may contribute an Engineer field.
   const fleetWithMetrics = (
     {
       engineer: _sourceEngineer,
@@ -581,7 +610,7 @@ export async function startApiV1Server(options: Options) {
       engineer?: unknown;
     },
     metrics: V1Fleet["host"],
-    engineerFixture?: EngineerFixtureReader,
+    engineerReader?: EngineerReader,
   ): V1Fleet => ({
     ...fleet,
     host: metrics,
@@ -590,13 +619,13 @@ export async function startApiV1Server(options: Options) {
       startedAt: options.gateway.startedAt,
       bunVersion: Bun.version,
       opencodeVersion: lastOpenCodeVersion,
-      features: source.gatewayFeatures(),
+      features: operatorFeatures(source, engineerReader),
     },
-    ...(engineerFixture && { engineer: readEngineerFixture(engineerFixture) }),
+    ...(engineerReader && { engineer: readEngineer(engineerReader) }),
   });
 
   const fleetEnrichment = (
-    engineerFixture?: EngineerFixtureReader,
+    engineerReader?: EngineerReader,
   ): Pick<FleetCore, "completeFleet" | "fallbackFleet"> => ({
     completeFleet: async (fleet, signal) => {
       signal.throwIfAborted();
@@ -610,10 +639,10 @@ export async function startApiV1Server(options: Options) {
 
       signal.throwIfAborted();
 
-      return fleetWithMetrics(fleet, metrics, engineerFixture);
+      return fleetWithMetrics(fleet, metrics, engineerReader);
     },
     fallbackFleet: (fleet) =>
-      fleetWithMetrics(fleet, host.snapshot(), engineerFixture),
+      fleetWithMetrics(fleet, host.snapshot(), engineerReader),
   });
 
   const shipIdentities = source.shipIdentities?.bind(source);
@@ -630,7 +659,7 @@ export async function startApiV1Server(options: Options) {
       ...(await source.fleet(signal, captureShipRead, crewDeadline)),
       name: fleetName,
     }),
-    ...fleetEnrichment(options.engineerFixture),
+    ...fleetEnrichment(operatorEngineer(options, lifetime.signal)),
     host,
     lifetime: lifetime.signal,
     httpReadMs,
@@ -641,7 +670,7 @@ export async function startApiV1Server(options: Options) {
   };
 
   // Officers read the crew plugin's ordinary task text through their own
-  // Shared sample and slots, and never turn activity or Engineer fixtures.
+  // Shared sample and slots, and never turn activity or Engineer status.
   const officerCore: FleetCore = {
     ...core,
     ...fleetEnrichment(),

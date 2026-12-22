@@ -1,3 +1,6 @@
+import { constants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
+import { join } from "node:path";
 import { Option, Schema } from "effect";
 
 const snapshotBytes = 16 * 1024;
@@ -7,8 +10,8 @@ const utf8 = new TextDecoder("utf-8", { fatal: true });
 const hostLike = /^(?:[0-9]+|localhost)$/i;
 const address = /^[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){2,7}$/i;
 
-// Fixture aliases may use colon-delimited segments.
-// Dots can denote hostnames, and no dotted alias has been vetted for fixtures.
+// Display aliases may use colon-delimited segments.
+// Dots can denote hostnames, and no dotted alias has been vetted for display.
 const name = Schema.String.check(
   Schema.isMaxLength(64),
   Schema.isPattern(/^[a-z0-9][a-z0-9_-]*(?::[a-z0-9_-]+)*$/i),
@@ -151,7 +154,25 @@ const display = Schema.Struct({
   reports: Schema.NullOr(Schema.Struct({ queued: count, uncertain: count })),
   redacted: count,
   truncated: Schema.Boolean,
-});
+}).check(
+  Schema.makeFilter(({ health, at, error }) => {
+    switch (health.state) {
+      case "ok":
+        return (
+          error === null &&
+          health.ok === true &&
+          health.at !== null &&
+          health.at <= at &&
+          health.failing.length === 0
+        );
+      case "failing":
+        return health.ok === false;
+      case "unknown":
+      case "stale":
+        return health.ok === null;
+    }
+  }),
+);
 
 const invalid = { version: 1, error: "snapshot-invalid" } as const;
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(display));
@@ -159,11 +180,115 @@ const decode = Schema.decodeUnknownOption(Schema.fromJsonString(display));
 /** Only the full display snapshot has `at` (epoch seconds), even on error. */
 export type V1Engineer = typeof display.Type | typeof invalid;
 
-export type EngineerFixtureReader = () => Uint8Array | null;
+export type EngineerReader = () => Uint8Array | null;
 
-/** Only called with an explicitly injected synthetic fixture reader. */
-export function readEngineerFixture(
-  reader: EngineerFixtureReader,
+/** The installer owns the parent of this dedicated setgid directory.
+ * The Engineer replaces a short local file atomically. Never read a link,
+ * special file or more than one bounded display document. */
+export async function statusFile(
+  directory: string,
+): Promise<Uint8Array | null> {
+  try {
+    const parent = await lstat(directory);
+
+    if (!parent.isDirectory() || (parent.mode & 0o7777) !== 0o2750) {
+      throw new Error("Invalid Engineer status directory");
+    }
+
+    const fd = await open(
+      join(directory, "status.json"),
+      constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
+    );
+
+    try {
+      const file = await fd.stat();
+
+      if (
+        !file.isFile() ||
+        file.nlink > 1 ||
+        file.uid !== parent.uid ||
+        file.gid !== parent.gid ||
+        (file.mode & 0o7777) !== 0o640 ||
+        file.size > snapshotBytes
+      ) {
+        throw new Error("Invalid Engineer status file");
+      }
+
+      const bytes = new Uint8Array(file.size + 1);
+
+      if ((await fd.read(bytes, 0, bytes.length, 0)).bytesRead !== file.size) {
+        throw new Error("Incomplete Engineer status");
+      }
+
+      return bytes.subarray(0, file.size);
+    } finally {
+      await fd.close();
+    }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return null;
+    }
+
+    throw error;
+  }
+}
+
+const healthLifetime = 30 * 60;
+
+/** A single read at a time, independent of request and event deadlines.
+ * Null until the first sample. Discard failed reads and stop with the listener. */
+export function installedEngineer(
+  signal: AbortSignal,
+  load = () => statusFile("/var/lib/subspace-fleet/engineer-status"),
+): EngineerReader {
+  let latest: Uint8Array | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  async function sample() {
+    try {
+      latest = await load();
+    } catch {
+      latest = new Uint8Array(0);
+    }
+
+    if (!signal.aborted) {
+      timer = setTimeout(() => void sample(), 5000);
+    }
+  }
+
+  if (!signal.aborted) {
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+      },
+      { once: true },
+    );
+    void sample();
+  }
+
+  return () => latest;
+}
+
+function ageHealth(doc: typeof display.Type, now: number): V1Engineer {
+  if (doc.health.state !== "ok") {
+    return doc;
+  }
+
+  const at = doc.health.at;
+
+  if (at === null || doc.at > now) {
+    return invalid;
+  }
+
+  return now - at > healthLifetime
+    ? { ...doc, health: { ...doc.health, state: "stale", ok: null } }
+    : doc;
+}
+
+export function readEngineer(
+  reader: EngineerReader,
+  now?: number,
 ): V1Engineer | null {
   try {
     const bytes = reader();
@@ -173,7 +298,10 @@ export function readEngineerFixture(
     }
 
     if (bytes.byteLength <= snapshotBytes) {
-      return Option.getOrElse(decode(utf8.decode(bytes)), () => invalid);
+      return Option.match(decode(utf8.decode(bytes)), {
+        onNone: () => invalid,
+        onSome: (doc) => ageHealth(doc, now ?? Math.floor(Date.now() / 1000)),
+      });
     }
   } catch {
     // Neither reader exceptions nor decoder errors are display data.
