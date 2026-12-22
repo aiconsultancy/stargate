@@ -1,3 +1,12 @@
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+} from "node:fs";
+import { join } from "node:path";
 import { Option, Schema } from "effect";
 
 const snapshotBytes = 16 * 1024;
@@ -7,8 +16,8 @@ const utf8 = new TextDecoder("utf-8", { fatal: true });
 const hostLike = /^(?:[0-9]+|localhost)$/i;
 const address = /^[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){2,7}$/i;
 
-// Fixture aliases may use colon-delimited segments.
-// Dots can denote hostnames, and no dotted alias has been vetted for fixtures.
+// Display aliases may use colon-delimited segments.
+// Dots can denote hostnames, and no dotted alias has been vetted for display.
 const name = Schema.String.check(
   Schema.isMaxLength(64),
   Schema.isPattern(/^[a-z0-9][a-z0-9_-]*(?::[a-z0-9_-]+)*$/i),
@@ -159,11 +168,63 @@ const decode = Schema.decodeUnknownOption(Schema.fromJsonString(display));
 /** Only the full display snapshot has `at` (epoch seconds), even on error. */
 export type V1Engineer = typeof display.Type | typeof invalid;
 
-export type EngineerFixtureReader = () => Uint8Array | null;
+export type EngineerReader = () => Uint8Array | null;
 
-/** Only called with an explicitly injected synthetic fixture reader. */
-export function readEngineerFixture(
-  reader: EngineerFixtureReader,
+/** The installer owns the parent of this dedicated setgid directory.
+ * The Engineer replaces a short local file atomically. Never read a link,
+ * special file or more than one bounded display document. */
+export function statusFile(directory: string): Uint8Array | null {
+  try {
+    const parent = lstatSync(directory);
+
+    if (!parent.isDirectory() || (parent.mode & 0o7777) !== 0o2750) {
+      throw new Error("Invalid Engineer status directory");
+    }
+
+    const fd = openSync(
+      join(directory, "status.json"),
+      constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
+    );
+
+    try {
+      const file = fstatSync(fd);
+
+      if (
+        !file.isFile() ||
+        file.nlink > 1 ||
+        file.uid !== parent.uid ||
+        file.gid !== parent.gid ||
+        (file.mode & 0o7777) !== 0o640 ||
+        file.size > snapshotBytes
+      ) {
+        throw new Error("Invalid Engineer status file");
+      }
+
+      const bytes = new Uint8Array(file.size + 1);
+
+      if (readSync(fd, bytes, 0, bytes.length, 0) !== file.size) {
+        throw new Error("Incomplete Engineer status");
+      }
+
+      return bytes.subarray(0, file.size);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return null;
+    }
+
+    throw error;
+  }
+}
+
+export const installedEngineer: EngineerReader = () =>
+  statusFile("/var/lib/subspace-fleet/engineer-status");
+
+export function readEngineer(
+  reader: EngineerReader,
+  now = Math.floor(Date.now() / 1000),
 ): V1Engineer | null {
   try {
     const bytes = reader();
@@ -173,7 +234,29 @@ export function readEngineerFixture(
     }
 
     if (bytes.byteLength <= snapshotBytes) {
-      return Option.getOrElse(decode(utf8.decode(bytes)), () => invalid);
+      const doc = Option.getOrElse(decode(utf8.decode(bytes)), () => invalid);
+
+      if (!("health" in doc) || doc.health.state !== "ok") {
+        return doc;
+      }
+
+      const { health } = doc;
+
+      if (
+        doc.error ||
+        health.at === null ||
+        health.at > doc.at ||
+        doc.at > now ||
+        health.ok !== true ||
+        health.failing.length > 0
+      ) {
+        return invalid;
+      }
+
+      // A stopped publisher must not leave the operator looking at green health.
+      return now - health.at > 30 * 60
+        ? { ...doc, health: { ...health, state: "stale", ok: null } }
+        : doc;
     }
   } catch {
     // Neither reader exceptions nor decoder errors are display data.

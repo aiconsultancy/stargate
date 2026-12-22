@@ -1,11 +1,12 @@
-import { expect, mock, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { afterAll, beforeAll, expect, mock, test } from "bun:test";
+import { chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { diffEvents } from "../src/observability/dashboard/api/v1/diff";
 import {
   type V1Engineer,
-  readEngineerFixture,
+  readEngineer,
+  statusFile,
 } from "../src/observability/dashboard/api/v1/engineer";
 import { startApiV1Server } from "../src/observability/dashboard/api/v1/server";
 import { apiToken } from "../src/observability/dashboard/api/v1/token";
@@ -13,6 +14,20 @@ import type {
   ApiV1Source,
   V1Fleet,
 } from "../src/observability/dashboard/api/v1/types";
+
+import {
+  flockCommand,
+  setDefaultLockCommandForTests,
+} from "../src/lib/unix-socket";
+import { ownership } from "./subspace-fixture";
+
+beforeAll(() => {
+  if (ownership.lockCommand) {
+    setDefaultLockCommandForTests(ownership.lockCommand);
+  }
+});
+
+afterAll(() => setDefaultLockCommandForTests(flockCommand));
 
 const at = 1_700_000_000;
 const commit = "1".repeat(40);
@@ -57,7 +72,7 @@ const bytes = (value: unknown) => encoder.encode(JSON.stringify(value));
 const invalid = { version: 1, error: "snapshot-invalid" } satisfies V1Engineer;
 
 test("Engineer validates a display snapshot and drops extra fields at every level", () => {
-  const parsed = readEngineerFixture(() =>
+  const parsed = readEngineer(() =>
     bytes({
       ...snapshot,
       privateText: "synthetic ignored text",
@@ -82,22 +97,20 @@ test("Engineer validates a display snapshot and drops extra fields at every leve
     health: { state: "unknown", at: null, ok: null, failing: [] },
   } satisfies V1Engineer;
 
-  expect(readEngineerFixture(() => bytes(unknown))).toEqual(unknown);
+  expect(readEngineer(() => bytes(unknown))).toEqual(unknown);
 
   const producerInvalid = {
     ...unknown,
     error: "snapshot-invalid",
   } satisfies V1Engineer;
 
-  expect(readEngineerFixture(() => bytes(producerInvalid))).toEqual(
-    producerInvalid,
-  );
+  expect(readEngineer(() => bytes(producerInvalid))).toEqual(producerInvalid);
 });
 
 test("Engineer omits raw data on reader failures, bad values and unsupported versions", () => {
-  expect(readEngineerFixture(() => null)).toBeNull();
+  expect(readEngineer(() => null)).toBeNull();
   expect(
-    readEngineerFixture(() => {
+    readEngineer(() => {
       throw new Error("synthetic reader exception");
     }),
   ).toEqual(invalid);
@@ -123,7 +136,7 @@ test("Engineer omits raw data on reader failures, bad values and unsupported ver
       ),
     }),
   ]) {
-    expect(readEngineerFixture(() => bad)).toEqual(invalid);
+    expect(readEngineer(() => bad)).toEqual(invalid);
   }
 });
 
@@ -136,15 +149,13 @@ test("Engineer rejects ambiguous dotted names without rejecting colon aliases", 
     "fixture.lab1",
     "site:fixture.lab1",
   ]) {
-    expect(readEngineerFixture(() => bytes({ ...snapshot, fleet }))).toEqual(
-      invalid,
-    );
+    expect(readEngineer(() => bytes({ ...snapshot, fleet }))).toEqual(invalid);
   }
 
   for (const fleet of ["shared:irc", "site:docs", "xn--bcher-kva"]) {
     const display = { ...snapshot, fleet };
 
-    expect(readEngineerFixture(() => bytes(display))).toEqual(display);
+    expect(readEngineer(() => bytes(display))).toEqual(display);
   }
 });
 
@@ -160,8 +171,8 @@ test("Engineer bounds compact UTF-8 bytes before decoding, not characters or pro
   expect(
     JSON.stringify({ ...snapshot, extra: `${extra}x` }).length,
   ).toBeLessThan(16 * 1024);
-  expect(readEngineerFixture(() => exact)).toEqual(snapshot);
-  expect(readEngineerFixture(() => oversized)).toEqual(invalid);
+  expect(readEngineer(() => exact)).toEqual(snapshot);
+  expect(readEngineer(() => oversized)).toEqual(invalid);
 });
 
 const overview = {
@@ -176,7 +187,7 @@ const overview = {
 const overviewWithSourceEngineer = { ...overview, engineer: { marker: true } };
 
 async function fixture(
-  engineerFixture?: Parameters<typeof startApiV1Server>[0]["engineerFixture"],
+  engineerReader?: Parameters<typeof startApiV1Server>[0]["engineerReader"],
   fleet: ApiV1Source["fleet"] = async () => overview,
 ) {
   const dataDirectory = await mkdtemp(join(tmpdir(), "stargate-engineer-"));
@@ -199,7 +210,7 @@ async function fixture(
 
   try {
     const server = await startApiV1Server({
-      config: { listen },
+      config: { listen, engineer: !!engineerReader },
       officers: [{ officer: "example", socketPath }],
       dataDirectory,
       source: { ...view, officer: view, gatewayFeatures: () => [] },
@@ -211,7 +222,7 @@ async function fixture(
       },
       signal: AbortSignal.timeout(5000),
       timing: { streams: { pollMs: 20 } },
-      ...(engineerFixture && { engineerFixture }),
+      ...(engineerReader && { engineerReader }),
     });
 
     const token = await apiToken(dataDirectory);
@@ -298,7 +309,10 @@ test("Engineer uses the admitted fleet read and emits an existing fleet event wh
 
     const first = await fleetEvent(reader);
 
-    expect(first).toMatchObject({ engineer: snapshot });
+    expect(first).toMatchObject({
+      engineer: snapshot,
+      gateway: { features: [{ key: "api.engineer", enabled: true }] },
+    });
     expect(first).not.toHaveProperty("engineer.marker");
 
     const changed = {
@@ -384,7 +398,9 @@ test("Engineer from the raw overview is omitted without injection and on officer
       const fleet = await request("fleet");
 
       expect(fleet.status).toBe(200);
-      expect(await fleet.json()).not.toHaveProperty("engineer");
+      const payload = await fleet.json();
+      expect(payload).not.toHaveProperty("engineer");
+      expect(payload).toHaveProperty("gateway.features", []);
 
       const stream = await request("events");
       expect(stream.status).toBe(200);
@@ -402,4 +418,37 @@ test("Engineer from the raw overview is omitted without injection and on officer
   }
 
   expect(read).not.toHaveBeenCalled();
+});
+
+test("operator reads only a bounded regular status file and ages out a stopped publisher", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "engineer-file-"));
+  const file = join(directory, "status.json");
+  const read = () => statusFile(directory);
+
+  const good = {
+    ...snapshot,
+    health: { state: "ok", ok: true, at, failing: [] },
+  } satisfies V1Engineer;
+
+  try {
+    await chmod(directory, 0o2750);
+    expect(readEngineer(read)).toBeNull();
+    await writeFile(file, bytes(good));
+    await chmod(file, 0o640);
+    expect(readEngineer(read, at + 1800)).toEqual(good);
+    expect(readEngineer(read, at + 1801)).toMatchObject({
+      health: { state: "stale", ok: null },
+    });
+    expect(readEngineer(read, at - 1)).toEqual(invalid);
+    await chmod(file, 0o644);
+    expect(readEngineer(read)).toEqual(invalid);
+    await chmod(file, 0o640);
+    await writeFile(file, new Uint8Array(16_385));
+    expect(readEngineer(read)).toEqual(invalid);
+    await rm(file);
+    await symlink("status.json", file);
+    expect(readEngineer(read)).toEqual(invalid);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

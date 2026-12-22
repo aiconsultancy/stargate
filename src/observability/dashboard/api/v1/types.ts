@@ -374,7 +374,7 @@ export type V1Fleet = {
   name: string;
   host: V1Host;
   gateway: V1Gateway;
-  /** Operator fixtures only. Engineer timestamps are epoch seconds, not milliseconds. */
+  /** Operator listener only. Engineer timestamps are epoch seconds, not milliseconds. */
   engineer?: V1Engineer | null;
   /** Null when no registration has the rear admiral role. */
   admiral: V1Captain | null;
