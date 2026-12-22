@@ -47,9 +47,12 @@ import {
   type V1Snapshot,
 } from "./types";
 
-function operatorEngineer({ config, engineerReader }: Options) {
+function operatorEngineer(
+  { config, engineerReader }: Options,
+  signal: AbortSignal,
+) {
   return config?.engineer === true
-    ? (engineerReader ?? installedEngineer)
+    ? (engineerReader ?? installedEngineer(signal))
     : undefined;
 }
 
@@ -656,7 +659,7 @@ export async function startApiV1Server(options: Options) {
       ...(await source.fleet(signal, captureShipRead, crewDeadline)),
       name: fleetName,
     }),
-    ...fleetEnrichment(operatorEngineer(options)),
+    ...fleetEnrichment(operatorEngineer(options, lifetime.signal)),
     host,
     lifetime: lifetime.signal,
     httpReadMs,

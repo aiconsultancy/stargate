@@ -200,7 +200,8 @@ The operator listener's fleet overview and `fleet` events include `engineer`
 when `api.engineer` is true. It defaults to off. Officers' sockets omit it.
 The installer supplies a redacted version-1 snapshot in
 `/var/lib/subspace-fleet/engineer-status/status.json` (directory 2750, file
-0640, same owner and group). A missing snapshot returns `null`. Passing health
+0640, same owner and group). The listener samples every five seconds. Before
+the first sample or when the file is missing it returns `null`. Passing health
 older than 30 minutes becomes stale even if the publisher stops.
 All Engineer timestamps are epoch seconds; the surrounding Fleet API uses
 epoch milliseconds. Invalid UTF-8, invalid or unsupported snapshots, reader

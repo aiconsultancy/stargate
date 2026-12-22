@@ -1,11 +1,5 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-} from "node:fs";
+import { constants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import { join } from "node:path";
 import { Option, Schema } from "effect";
 
@@ -160,7 +154,25 @@ const display = Schema.Struct({
   reports: Schema.NullOr(Schema.Struct({ queued: count, uncertain: count })),
   redacted: count,
   truncated: Schema.Boolean,
-});
+}).check(
+  Schema.makeFilter(({ health, at, error }) => {
+    switch (health.state) {
+      case "ok":
+        return (
+          error === null &&
+          health.ok === true &&
+          health.at !== null &&
+          health.at <= at &&
+          health.failing.length === 0
+        );
+      case "failing":
+        return health.ok === false;
+      case "unknown":
+      case "stale":
+        return health.ok === null;
+    }
+  }),
+);
 
 const invalid = { version: 1, error: "snapshot-invalid" } as const;
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(display));
@@ -173,21 +185,23 @@ export type EngineerReader = () => Uint8Array | null;
 /** The installer owns the parent of this dedicated setgid directory.
  * The Engineer replaces a short local file atomically. Never read a link,
  * special file or more than one bounded display document. */
-export function statusFile(directory: string): Uint8Array | null {
+export async function statusFile(
+  directory: string,
+): Promise<Uint8Array | null> {
   try {
-    const parent = lstatSync(directory);
+    const parent = await lstat(directory);
 
     if (!parent.isDirectory() || (parent.mode & 0o7777) !== 0o2750) {
       throw new Error("Invalid Engineer status directory");
     }
 
-    const fd = openSync(
+    const fd = await open(
       join(directory, "status.json"),
       constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
     );
 
     try {
-      const file = fstatSync(fd);
+      const file = await fd.stat();
 
       if (
         !file.isFile() ||
@@ -202,13 +216,13 @@ export function statusFile(directory: string): Uint8Array | null {
 
       const bytes = new Uint8Array(file.size + 1);
 
-      if (readSync(fd, bytes, 0, bytes.length, 0) !== file.size) {
+      if ((await fd.read(bytes, 0, bytes.length, 0)).bytesRead !== file.size) {
         throw new Error("Incomplete Engineer status");
       }
 
       return bytes.subarray(0, file.size);
     } finally {
-      closeSync(fd);
+      await fd.close();
     }
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
@@ -219,12 +233,62 @@ export function statusFile(directory: string): Uint8Array | null {
   }
 }
 
-export const installedEngineer: EngineerReader = () =>
-  statusFile("/var/lib/subspace-fleet/engineer-status");
+const healthLifetime = 30 * 60;
+
+/** A single read at a time, independent of request and event deadlines.
+ * Null until the first sample. Discard failed reads and stop with the listener. */
+export function installedEngineer(
+  signal: AbortSignal,
+  load = () => statusFile("/var/lib/subspace-fleet/engineer-status"),
+): EngineerReader {
+  let latest: Uint8Array | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  async function sample() {
+    try {
+      latest = await load();
+    } catch {
+      latest = new Uint8Array(0);
+    }
+
+    if (!signal.aborted) {
+      timer = setTimeout(() => void sample(), 5000);
+    }
+  }
+
+  if (!signal.aborted) {
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+      },
+      { once: true },
+    );
+    void sample();
+  }
+
+  return () => latest;
+}
+
+function ageHealth(doc: typeof display.Type, now: number): V1Engineer {
+  if (doc.health.state !== "ok") {
+    return doc;
+  }
+
+  const at = doc.health.at;
+
+  if (at === null || doc.at > now) {
+    return invalid;
+  }
+
+  return now - at > healthLifetime
+    ? { ...doc, health: { ...doc.health, state: "stale", ok: null } }
+    : doc;
+}
 
 export function readEngineer(
   reader: EngineerReader,
-  now = Math.floor(Date.now() / 1000),
+  now?: number,
 ): V1Engineer | null {
   try {
     const bytes = reader();
@@ -234,29 +298,10 @@ export function readEngineer(
     }
 
     if (bytes.byteLength <= snapshotBytes) {
-      const doc = Option.getOrElse(decode(utf8.decode(bytes)), () => invalid);
-
-      if (!("health" in doc) || doc.health.state !== "ok") {
-        return doc;
-      }
-
-      const { health } = doc;
-
-      if (
-        doc.error ||
-        health.at === null ||
-        health.at > doc.at ||
-        doc.at > now ||
-        health.ok !== true ||
-        health.failing.length > 0
-      ) {
-        return invalid;
-      }
-
-      // A stopped publisher must not leave the operator looking at green health.
-      return now - health.at > 30 * 60
-        ? { ...doc, health: { ...health, state: "stale", ok: null } }
-        : doc;
+      return Option.match(decode(utf8.decode(bytes)), {
+        onNone: () => invalid,
+        onSome: (doc) => ageHealth(doc, now ?? Math.floor(Date.now() / 1000)),
+      });
     }
   } catch {
     // Neither reader exceptions nor decoder errors are display data.

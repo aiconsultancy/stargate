@@ -6,6 +6,7 @@ import { diffEvents } from "../src/observability/dashboard/api/v1/diff";
 import {
   type V1Engineer,
   readEngineer,
+  installedEngineer,
   statusFile,
 } from "../src/observability/dashboard/api/v1/engineer";
 import { startApiV1Server } from "../src/observability/dashboard/api/v1/server";
@@ -423,7 +424,12 @@ test("Engineer from the raw overview is omitted without injection and on officer
 test("operator reads only a bounded regular status file and ages out a stopped publisher", async () => {
   const directory = await mkdtemp(join(tmpdir(), "engineer-file-"));
   const file = join(directory, "status.json");
-  const read = () => statusFile(directory);
+
+  async function read(now?: number) {
+    const bytes = await statusFile(directory).catch(() => new Uint8Array(0));
+
+    return readEngineer(() => bytes, now);
+  }
 
   const good = {
     ...snapshot,
@@ -432,23 +438,55 @@ test("operator reads only a bounded regular status file and ages out a stopped p
 
   try {
     await chmod(directory, 0o2750);
-    expect(readEngineer(read)).toBeNull();
+    expect(await read()).toBeNull();
     await writeFile(file, bytes(good));
     await chmod(file, 0o640);
-    expect(readEngineer(read, at + 1800)).toEqual(good);
-    expect(readEngineer(read, at + 1801)).toMatchObject({
+    expect(await read(at + 1800)).toEqual(good);
+    expect(await read(at + 1801)).toMatchObject({
       health: { state: "stale", ok: null },
     });
-    expect(readEngineer(read, at - 1)).toEqual(invalid);
+    expect(await read(at - 1)).toEqual(invalid);
     await chmod(file, 0o644);
-    expect(readEngineer(read)).toEqual(invalid);
+    expect(await read()).toEqual(invalid);
     await chmod(file, 0o640);
     await writeFile(file, new Uint8Array(16_385));
-    expect(readEngineer(read)).toEqual(invalid);
+    expect(await read()).toEqual(invalid);
     await rm(file);
     await symlink("status.json", file);
-    expect(readEngineer(read)).toEqual(invalid);
+    expect(await read()).toEqual(invalid);
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("operator sampling coalesces reads and stops with the listener", async () => {
+  const controller = new AbortController();
+  const pending = Promise.withResolvers<Uint8Array>();
+  const load = mock(() => pending.promise);
+  const read = installedEngineer(controller.signal, load);
+
+  try {
+    expect(read()).toBeNull();
+    expect(read()).toBeNull();
+    expect(load).toHaveBeenCalledTimes(1);
+    pending.resolve(bytes(snapshot));
+    await pending.promise;
+    expect(readEngineer(read)).toEqual(snapshot);
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    controller.abort();
+  }
+
+  installedEngineer(controller.signal, load);
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
+test("inconsistent health cannot keep a positive verdict", () => {
+  for (const state of ["stale", "failing", "unknown"]) {
+    expect(
+      readEngineer(() =>
+        bytes({ ...snapshot, health: { state, at, ok: true, failing: [] } }),
+      ),
+    ).toEqual(invalid);
   }
 });
