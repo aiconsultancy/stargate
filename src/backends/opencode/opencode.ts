@@ -703,14 +703,27 @@ export class OpenCodeBackend implements AgentBackend {
     }
   }
 
-  public async projectChatGenerate(prompt: string, signal: AbortSignal) {
-    const result = await this.client.experimental.generate
+  private generateText(prompt: string, signal: AbortSignal) {
+    return this.client.experimental.generate
       .text({ prompt, model: this.config.model }, { signal })
       .catch((error: unknown) => {
         throw generateFailure(error);
       });
+  }
 
-    return redactCredentials(result.text, 80_000);
+  public async projectChatGenerate(prompt: string, signal: AbortSignal) {
+    return redactCredentials(
+      (await this.generateText(prompt, signal)).text,
+      80_000,
+    );
+  }
+
+  public async generateEcho(
+    prompt: string,
+    expected: string,
+    signal: AbortSignal,
+  ) {
+    return (await this.generateText(prompt, signal)).text.includes(expected);
   }
 
   public async cronEvaluate(

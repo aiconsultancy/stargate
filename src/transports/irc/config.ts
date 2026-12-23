@@ -568,23 +568,39 @@ export function createIrcConfig<
     return { ...config, access, channels, features };
   }
 
-  /** The probe needs OpenCode generation and an account that is not the ship's. */
-  const engineerProbeRule = settingsRefine(
-    (configured: IrcConfig) =>
-      !configured.engineerProbe ||
-      (configured.backend.type === "opencode" &&
-        ![configured.account, ...configured.crew.map((c) => c.account)].some(
-          (account) =>
-            fold(account) === fold(configured.engineerProbe?.account ?? ""),
-        )),
-    {
-      message:
-        "engineerProbe needs an OpenCode backend and an account other than this ship's own",
-    },
-  );
+  /**
+   * The probe needs OpenCode generation and an account that is not the ship's
+   * or a crew member's. A separate check: the main one is at its size limit.
+   */
+  const engineerProbeCheck = settingsCheck((configured: IrcConfig, context) => {
+    const probe = configured.engineerProbe;
+
+    if (probe && configured.backend.type !== "opencode") {
+      context.addIssue({
+        code: "custom",
+        path: ["engineerProbe"],
+        message:
+          "engineerProbe needs an OpenCode backend, which can generate without a session",
+      });
+    }
+
+    const own = [
+      configured.account,
+      ...configured.crew.map((member) => member.account),
+    ];
+
+    if (probe && own.some((account) => fold(account) === fold(probe.account))) {
+      context.addIssue({
+        code: "custom",
+        path: ["engineerProbe", "account"],
+        message:
+          "engineerProbe.account must be the Chief Engineer's account, not this ship's or a crew member's",
+      });
+    }
+  });
 
   const ircSchema = ircConfiguredSchema.check(
-    engineerProbeRule,
+    engineerProbeCheck,
     settingsCheck((configured, context) => {
       const irc = effectiveIrcConfig(configured);
 

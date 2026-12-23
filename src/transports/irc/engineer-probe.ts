@@ -37,20 +37,35 @@ export const authVerdict: EngineerProbeVerdict = "unknown";
 
 /** The officer's side of a probe, bound by the runtime once its backend exists. */
 export type EngineerProbeBackend = {
-  /** Tools-off, session-free generation; absent when the backend has none. */
-  generate:
-    | ((prompt: string, signal: AbortSignal) => Promise<string>)
+  /** `AgentBackend.generateEcho`; absent when the backend has none. */
+  echo:
+    | ((
+        prompt: string,
+        expected: string,
+        signal: AbortSignal,
+      ) => Promise<boolean>)
     | undefined;
   /** True while the usage guard pauses this officer's provider. */
-  blocked: (signal: AbortSignal) => Promise<boolean>;
+  blocked: () => Promise<boolean>;
 };
+
+/**
+ * The fixed probe prompt. It names no credential keyword and has no
+ * `name: value` shape, and the nonce check runs on the raw reply inside the
+ * adapter, so credential redaction can never remove the nonce.
+ */
+export const probePrompt = (nonce: string) =>
+  `Repeat this exact string and nothing else ${nonce}`;
 
 export type EngineerProbeSettings = {
   account: string;
   minIntervalSeconds: number;
 };
 
-/** A request's `time` tag must be younger than this. */
+/**
+ * A request's server `time` tag must be within this of now. A request without
+ * one (a server without `server-time`) is treated as stale: no answer.
+ */
 const maxAgeMs = 30_000;
 
 /** A nonce from an accepted request is refused again for this long. */
@@ -87,11 +102,20 @@ export function probeReply(nonce: string, result: EngineerProbeResult) {
 
 /**
  * Maps a thrown generation error to a fixed result; never reads its text.
- * Only a typed backend model failure is definitive (`failed,model`).
+ * Definitive: a typed backend model failure (`failed,model`) and no
+ * connection at all to the gateway's own OpenCode server (`failed,unreached`:
+ * refused, unresolvable or unroutable). Everything else is inconclusive.
  */
-export function classifyProbeFailure(error: unknown): EngineerProbeResult {
-  // OpenCode's client throws ClientError("Transport", {cause}) when fetch
-  // Fails, so a refused connection is the gateway's own OpenCode server.
+export function classifyProbeFailure(
+  error: unknown,
+  signal: AbortSignal,
+): EngineerProbeResult {
+  // OpenCode's client wraps every failed fetch, an aborted one included, in
+  // ClientError("Transport", {cause}); the signal tells a deadline apart.
+  if (signal.aborted) {
+    return unknown("timeout");
+  }
+
   const connection = connectionFailure(error);
 
   if (connection === "unreached") {
@@ -110,13 +134,6 @@ export function classifyProbeFailure(error: unknown): EngineerProbeResult {
     return unknown(error.kind === "crash" ? "provider" : error.kind);
   }
 
-  if (
-    error instanceof Error &&
-    (error.name === "AbortError" || error.name === "TimeoutError")
-  ) {
-    return unknown("timeout");
-  }
-
   return unknown(connection === "lost" ? "network" : "provider");
 }
 
@@ -126,46 +143,42 @@ export async function engineerProbe(
   backend: EngineerProbeBackend,
   signal: AbortSignal,
 ): Promise<EngineerProbeResult> {
-  const { generate } = backend;
+  const { echo } = backend;
 
-  if (!generate) {
+  if (!echo) {
     return unknown("unsupported");
   }
 
   // An unreadable usage policy also withholds the model call.
-  if (await backend.blocked(signal).catch(() => true)) {
+  if (await backend.blocked().catch(() => true)) {
     return unknown("quota");
   }
 
   try {
-    const text = await generate(
-      `Reply with exactly this token: ${nonce}`,
-      signal,
-    );
-
-    return text.includes(nonce)
+    return (await echo(probePrompt(nonce), nonce, signal))
       ? { verdict: "ok", reason: "ok" }
       : unknown("nonce");
   } catch (error) {
-    return classifyProbeFailure(error);
+    return classifyProbeFailure(error, signal);
   }
 }
 
 type ProbeClient = Pick<
   IrcClient,
-  "fold" | "nick" | "verifiedNick" | "holds" | "send"
+  "fold" | "nick" | "verifiedNick" | "recipientGuard" | "tagmsg"
 >;
 
 /**
  * Owns one captain connection's probe answers: which messages are probes,
  * admission (freshness, replay, one in flight, interval, bounded busy) and
  * the private reply. A claimed message never becomes a turn, a mirrored
- * message or activity.
+ * message or activity. Until the runtime binds a backend it answers nothing.
  */
 export class EngineerProbeResponder {
   private readonly seen = new Map<string, number>();
   private backend: EngineerProbeBackend | undefined;
   private running = false;
+  private readonly warned = new Set<string>();
   private last = -Infinity;
   private busy = 0;
 
@@ -181,6 +194,13 @@ export class EngineerProbeResponder {
 
   public bind(backend: EngineerProbeBackend) {
     this.backend = backend;
+  }
+
+  private warnOnce(message: string) {
+    if (!this.warned.has(message)) {
+      this.warned.add(message);
+      this.log.warn(message);
+    }
   }
 
   /** A private probe TAGMSG to this officer while probes are on. */
@@ -210,22 +230,40 @@ export class EngineerProbeResponder {
       return;
     }
 
-    const admission = this.admit(
-      nonce,
-      message.tags.get("time"),
-      settings.minIntervalSeconds,
-    );
+    const time = message.tags.get("time");
+
+    if (time === undefined) {
+      this.warnOnce("Engineer probe ignored: the IRC server sent no time tag");
+
+      return;
+    }
+
+    const backend = this.backend;
+
+    if (!backend) {
+      this.warnOnce("Engineer probe ignored: no backend is bound yet");
+
+      return;
+    }
+
+    const admission = this.admit(nonce, time, settings.minIntervalSeconds);
 
     if (admission !== "ignore") {
-      void this.answer(account, nonce, admission === "run").catch(() => {
-        this.log.warn("Engineer probe reply was not delivered");
-      });
+      void this.answer(account, nonce, admission === "run" && backend).catch(
+        () => {
+          this.log.warn("Engineer probe reply was not delivered");
+        },
+      );
     }
   }
 
-  private admit(nonce: string, time: string | undefined, interval: number) {
+  /**
+   * Every fresh request uses up its nonce for `replayMs`, even when it gets no
+   * answer. The interval runs from the start of the last probe.
+   */
+  private admit(nonce: string, time: string, interval: number) {
     const now = this.now();
-    const at = time === undefined ? Number.NaN : Date.parse(time);
+    const at = Date.parse(time);
 
     for (const [value, when] of this.seen) {
       if (when <= now - replayMs) {
@@ -255,17 +293,19 @@ export class EngineerProbeResponder {
     return "run";
   }
 
-  private async answer(account: string, nonce: string, run: boolean) {
+  /** `run` is the backend for an admitted probe, false for a busy answer. */
+  private async answer(
+    account: string,
+    nonce: string,
+    run: EngineerProbeBackend | false,
+  ) {
     let result = unknown("busy");
 
-    if (run) {
+    if (run !== false) {
       try {
         result = await engineerProbe(
           nonce,
-          this.backend ?? {
-            generate: undefined,
-            blocked: () => Promise.resolve(false),
-          },
+          run,
           AbortSignal.any([this.lifetime, AbortSignal.timeout(probeTimeoutMs)]),
         );
       } finally {
@@ -278,12 +318,12 @@ export class EngineerProbeResponder {
     }
 
     const nick = await this.client.verifiedNick(account);
+    const recipient = this.client.recipientGuard(account, nick);
 
-    await this.client.send(
-      "TAGMSG",
-      [nick],
+    await this.client.tagmsg(
+      nick,
       { [engineerProbeTag]: probeReply(nonce, result) },
-      () => !this.lifetime.aborted && this.client.holds(account, nick),
+      () => !this.lifetime.aborted && recipient(),
     );
   }
 }

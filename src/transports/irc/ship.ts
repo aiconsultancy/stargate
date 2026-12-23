@@ -967,25 +967,26 @@ export class IrcShip {
             return;
           }
 
-          if (
-            message.command === "TAGMSG" &&
-            message.tags.has(assignmentCapacityTag)
-          ) {
-            if (!replay) {
-              this.receiveAssignmentCapacity(
-                registration,
-                identity,
-                client,
-                message,
-              );
-            }
+          // TAGMSG controls claimed by their tag: never mirrored or a turn.
+          const control = [
+            {
+              claims: (m: IrcMessage) =>
+                m.command === "TAGMSG" && m.tags.has(assignmentCapacityTag),
+              receive: (m: IrcMessage) => {
+                this.receiveAssignmentCapacity(
+                  registration,
+                  identity,
+                  client,
+                  m,
+                );
+              },
+            },
+            registration.engineerProbe,
+          ].find((handler) => handler.claims(message));
 
-            return;
-          }
-
-          if (registration.engineerProbe.claims(message)) {
+          if (control) {
             if (!replay) {
-              registration.engineerProbe.receive(message);
+              control.receive(message);
             }
 
             return;

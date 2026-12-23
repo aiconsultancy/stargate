@@ -4,9 +4,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
 import { writeFile } from "node:fs/promises";
 import { backendSchema, ircSchema } from "../src/config";
-import { officerUsageBlock } from "../src/app/usage-guard";
+import { engineerProbeBackend } from "../src/app/usage-guard";
 import { openStore } from "../src/app/open-store";
-import { engineerProbeTag } from "../src/transports/irc/engineer-probe";
+import {
+  engineerProbeTag,
+  probePrompt,
+} from "../src/transports/irc/engineer-probe";
 import { formatMessage } from "../src/transports/irc/protocol";
 import { IrcShip } from "../src/transports/irc/ship";
 import {
@@ -29,10 +32,7 @@ afterEach(async () => {
 
 const hex = (digit: string) => digit.repeat(32);
 
-async function officer(
-  raw: Record<string, unknown> = {},
-  blocked: () => Promise<boolean> = async () => false,
-) {
+async function officer(raw: Record<string, unknown> = {}) {
   const fake = new FakeIrcServer({
     accounts: { officer: "officer-pass" },
   }).start();
@@ -73,14 +73,16 @@ async function officer(
 
   const prompts: string[] = [];
 
-  registration.engineerProbe.bind({
-    generate: async (prompt) => {
-      prompts.push(prompt);
+  // The reply carries more than the nonce; none of it may be sent.
+  const generateEcho = async (prompt: string, expected: string) => {
+    prompts.push(prompt);
 
-      return `secret words ${prompt.split(": ")[1] ?? ""}`;
-    },
-    blocked,
-  });
+    return `secret words ${prompt.slice(-32)}`.includes(expected);
+  };
+
+  registration.engineerProbe.bind(
+    engineerProbeBackend({ generateEcho }, undefined, registration.backend),
+  );
 
   fake.setUser("engineer", "chief-engineer");
   ship.start(() => true);
@@ -109,7 +111,7 @@ async function officer(
       value: line.tags.get(engineerProbeTag),
     }));
 
-  return { probe, replies, prompts, store, registration, blocked };
+  return { probe, replies, prompts, store, registration, generateEcho };
 }
 
 const config = {
@@ -125,7 +127,7 @@ test("answers a fresh private probe without a turn or generated text", async () 
   expect(replies()).toEqual([
     { target: "engineer", value: `ok,${wire.nonce},ok` },
   ]);
-  expect(prompts).toEqual([`Reply with exactly this token: ${wire.nonce}`]);
+  expect(prompts).toEqual([probePrompt(wire.nonce)]);
   expect(JSON.stringify(replies())).not.toContain("secret");
   expect(store.queueCounts(registration.key).queued).toBe(0);
 
@@ -168,12 +170,13 @@ test("a registration without engineerProbe ignores the tag", async () => {
 });
 
 test("busy while one probe is in flight", async () => {
-  const { probe, replies, registration, blocked } = await officer(config);
+  const { probe, replies, registration } = await officer(config);
   const release = Promise.withResolvers<string>();
 
   registration.engineerProbe.bind({
-    generate: () => release.promise,
-    blocked,
+    echo: async (_prompt, expected) =>
+      (await release.promise).includes(expected),
+    blocked: async () => false,
   });
 
   probe(`ask,${hex("1")}`);
@@ -212,9 +215,16 @@ test("a usage guard cutoff answers quota without a model call", async () => {
     model: { providerID: "claude-proxy", id: "claude-example" },
   });
 
-  const { probe, replies, prompts } = await officer(
-    config,
-    officerUsageBlock({ enabled: true, stateFile }, backend),
+  const { probe, replies, prompts, registration, generateEcho } =
+    await officer(config);
+
+  // As the runtime binds it, with this gateway's guard state file.
+  registration.engineerProbe.bind(
+    engineerProbeBackend(
+      { generateEcho },
+      { enabled: true, stateFile },
+      backend,
+    ),
   );
 
   probe(`ask,${hex("9")}`);

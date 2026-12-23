@@ -1,4 +1,5 @@
 import type { Effect } from "effect";
+import type { AgentBackend } from "../backends/backend";
 import type { Logger } from "pino";
 import {
   readQuotaSnapshotFile,
@@ -166,7 +167,7 @@ export function startUsageGuard(options: {
  * the guard's state file as crew starts are. An unknown model is paused by
  * any paused provider. Without an enabled guard nothing is paused.
  */
-export function officerUsageBlock(
+function officerUsageBlock(
   guard:
     | Pick<NonNullable<Config["usageGuard"]>, "enabled" | "stateFile">
     | undefined,
@@ -182,6 +183,18 @@ export function officerUsageBlock(
   return async () =>
     stateFile !== undefined &&
     (await crewUsageBlock(stateFile, model)) !== undefined;
+}
+
+/** What the runtime binds to an IRC officer's Engineer probe responder. */
+export function engineerProbeBackend(
+  backend: Pick<AgentBackend, "generateEcho">,
+  guard: Parameters<typeof officerUsageBlock>[0],
+  config: BackendConfig,
+) {
+  return {
+    echo: backend.generateEcho?.bind(backend),
+    blocked: officerUsageBlock(guard, config),
+  };
 }
 
 type Provider = "claude" | "codex";

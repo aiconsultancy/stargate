@@ -142,6 +142,16 @@ export type Transcript = {
 export interface AgentBackend {
   /** Generate isolated text without taking an officer turn or exposing its tools. */
   projectChatGenerate?(prompt: string, signal: AbortSignal): Promise<string>;
+  /**
+   * The same isolated generation; true when the raw reply contains
+   * `expected`. The reply never leaves the adapter and is never redacted
+   * before the check.
+   */
+  generateEcho?(
+    prompt: string,
+    expected: string,
+    signal: AbortSignal,
+  ): Promise<boolean>;
 
   /** Optional text-only delivery into this exact running native input. */
   steer?(input: SteerInput, signal: AbortSignal): Promise<SteerResult>;

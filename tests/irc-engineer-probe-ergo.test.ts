@@ -8,7 +8,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
 import { ircSchema } from "../src/config";
 import { openStore } from "../src/app/open-store";
-import { engineerProbeTag } from "../src/transports/irc/engineer-probe";
+import {
+  engineerProbeTag,
+  probePrompt,
+} from "../src/transports/irc/engineer-probe";
 import { type IrcMessage, parseMessage } from "../src/transports/irc/protocol";
 import { IrcShip } from "../src/transports/irc/ship";
 import { silent } from "./agent-dispatch-fixture";
@@ -187,10 +190,10 @@ test.skipIf(!existsSync(binary))(
     const prompts: string[] = [];
 
     registration.engineerProbe.bind({
-      generate: async (prompt) => {
+      echo: async (prompt, expected) => {
         prompts.push(prompt);
 
-        return `generated ${prompt.slice(-32)}`;
+        return `generated ${prompt.slice(-32)}`.includes(expected);
       },
       blocked: async () => false,
     });
@@ -219,7 +222,7 @@ test.skipIf(!existsSync(binary))(
     expect(reply?.params[0]).toBe("chief-engineer");
     expect(reply?.tags.get(engineerProbeTag)).toBe(`ok,${wire.nonce},ok`);
     expect(reply?.tags.get("account")).toBe("officer");
-    expect(prompts).toEqual([`Reply with exactly this token: ${wire.nonce}`]);
+    expect(prompts).toEqual([probePrompt(wire.nonce)]);
     expect(JSON.stringify(reply)).not.toContain("generated");
     engineer.close();
     stranger.close();

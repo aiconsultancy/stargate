@@ -3,9 +3,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema } from "effect";
-import { officerUsageBlock } from "../src/app/usage-guard";
+import { engineerProbeBackend } from "../src/app/usage-guard";
 import { OpenCodeBackend } from "../src/backends/opencode/opencode";
 import { backendSchema, ircSchema } from "../src/config";
+import { ClientError } from "@opencode/client";
+import { containsCredential } from "../src/lib/credentials";
 import { BackendFailure } from "../src/shared/request-failure";
 import {
   type EngineerProbeBackend,
@@ -14,11 +16,11 @@ import {
   engineerProbeReasons,
   engineerProbeTag,
   probeNonce,
+  probePrompt,
   probeReply,
   replayMs,
 } from "../src/transports/irc/engineer-probe";
 import { parseMessage } from "../src/transports/irc/protocol";
-import { silent } from "./agent-dispatch-fixture";
 import wire from "./fixtures/engineer-probe-wire.json";
 
 const { nonce } = wire;
@@ -30,34 +32,22 @@ const tagged = (value: string) => ({
   params: ["example-officer"],
 });
 
+type Reply = (prompt: string, signal: AbortSignal) => Promise<string>;
+
+/** A backend whose raw reply comes from `reply`, checked like the adapter does. */
 const backend = (
-  generate: EngineerProbeBackend["generate"],
+  reply: Reply | undefined,
   blocked = false,
-): EngineerProbeBackend => ({ generate, blocked: async () => blocked });
+): EngineerProbeBackend => ({
+  echo:
+    reply &&
+    (async (prompt, expected, signal) =>
+      (await reply(prompt, signal)).includes(expected)),
+  blocked: async () => blocked,
+});
 
-const probe = (generate: EngineerProbeBackend["generate"], blocked = false) =>
-  engineerProbe(nonce, backend(generate, blocked), signal);
-
-/** The verdict the installer derives from one reply (§3: true, null, false). */
-function check(value: string) {
-  const mark = new RegExp(
-    `^(ok|unknown|failed),([0-9a-f]{32}),(${engineerProbeReasons.join("|")})$`,
-    "u",
-  ).exec(value);
-
-  if (!mark || mark[2] !== nonce) {
-    return null;
-  }
-
-  if (mark[1] === "ok" && mark[3] === "ok") {
-    return true;
-  }
-
-  return mark[1] === "failed" &&
-    (mark[3] === "unreached" || mark[3] === "model")
-    ? false
-    : null;
-}
+const probe = (reply: Reply | undefined, blocked = false, on = signal) =>
+  engineerProbe(nonce, backend(reply, blocked), on);
 
 describe("engineer probe wire fixture", () => {
   test("tag, reasons and request line", () => {
@@ -77,23 +67,47 @@ describe("engineer probe wire fixture", () => {
     }
   });
 
-  test("every reply value and its check result", () => {
-    for (const { value, result } of wire.replies) {
-      expect(check(value)).toBe(result);
-    }
+  test("Stargate produces exactly the fixture's reply values", async () => {
+    // Each path that ends in a reply; the §3 results are the installer's tests.
+    const fail = (error: unknown) => probe(() => Promise.reject(error));
+
+    const typed = (kind: "model" | "auth" | "network") =>
+      fail(new BackendFailure(kind, { ran: false }));
+
+    const refused = Object.assign(new Error("Transport"), {
+      cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }),
+    });
+
+    const expired = new AbortController();
+    expired.abort(new DOMException("deadline", "TimeoutError"));
+
+    const results = [
+      await probe(async () => nonce),
+      await probe(async () => "no"),
+      await probe(async () => nonce, true),
+      await probe(undefined),
+      { verdict: "unknown", reason: "busy" } as const,
+      await typed("auth"),
+      await typed("network"),
+      await typed("model"),
+      await fail(new Error("anything")),
+      await fail(refused),
+      await probe(
+        () => Promise.reject(new Error("aborted")),
+        false,
+        expired.signal,
+      ),
+    ];
+
+    const produced = new Set(
+      results.map((result) => probeReply(nonce, result)),
+    );
+
+    expect(produced).toEqual(new Set(wire.replies.map((reply) => reply.value)));
 
     for (const value of wire.invalidReplies) {
-      expect(check(value)).toBeNull();
+      expect(produced.has(value)).toBe(false);
     }
-  });
-
-  test("replies Stargate builds are the fixture's values", async () => {
-    const ok = await probe(async () => `token ${nonce} and more`);
-    const busy = probeReply(nonce, { verdict: "unknown", reason: "busy" });
-    const values = wire.replies.map((reply) => reply.value);
-
-    expect(values).toContain(probeReply(nonce, ok));
-    expect(values).toContain(busy);
   });
 });
 
@@ -130,7 +144,7 @@ describe("engineer probe", () => {
       await engineerProbe(
         nonce,
         {
-          generate,
+          ...backend(generate),
           blocked: () => Promise.reject(new Error("unreadable policy")),
         },
         signal,
@@ -159,17 +173,18 @@ describe("engineer probe", () => {
       reason: "provider",
     });
 
-    // Untyped errors, whatever their name, prove nothing.
-    for (const name of ["ModelNotFoundError", "ModelOverloadedError"]) {
+    // Untyped errors, whatever their name, prove nothing; only the signal
+    // Says a deadline passed.
+    for (const name of [
+      "ModelNotFoundError",
+      "ModelOverloadedError",
+      "TimeoutError",
+    ]) {
       expect(await fail(Object.assign(new Error("x"), { name }))).toEqual({
         verdict: "unknown",
         reason: "provider",
       });
     }
-
-    expect(
-      await fail(Object.assign(new Error("x"), { name: "TimeoutError" })),
-    ).toEqual({ verdict: "unknown", reason: "timeout" });
   });
 });
 
@@ -193,12 +208,13 @@ describe("OpenCode generate failures", () => {
       throw new Error("expected OpenCode");
     }
 
-    const instance = new OpenCodeBackend(config);
-
-    return backend((prompt, signal) =>
-      instance.projectChatGenerate(prompt, signal),
-    );
+    return new OpenCodeBackend(config);
   };
+
+  const probeBackend = (instance: OpenCodeBackend): EngineerProbeBackend => ({
+    echo: (prompt, expected, on) => instance.generateEcho(prompt, expected, on),
+    blocked: async () => false,
+  });
 
   const answer = async (response: () => Response) => {
     const server = Bun.serve({ port: 0, fetch: response });
@@ -206,7 +222,7 @@ describe("OpenCode generate failures", () => {
     try {
       return await engineerProbe(
         nonce,
-        opencode(`http://127.0.0.1:${server.port}`),
+        probeBackend(opencode(`http://127.0.0.1:${server.port}`)),
         signal,
       );
     } finally {
@@ -328,8 +344,74 @@ describe("OpenCode generate failures", () => {
     await server.stop(true);
 
     expect(
-      await engineerProbe(nonce, opencode(`http://127.0.0.1:${port}`), signal),
+      await engineerProbe(
+        nonce,
+        probeBackend(opencode(`http://127.0.0.1:${port}`)),
+        signal,
+      ),
     ).toEqual({ verdict: "failed", reason: "unreached" });
+  });
+
+  test("a reply credential redaction would rewrite still proves the round trip", async () => {
+    const reply = `Token: ${nonce}`;
+    let prompt = "";
+
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        prompt = Schema.decodeUnknownSync(
+          Schema.Struct({ prompt: Schema.String }),
+        )(await request.json()).prompt;
+
+        return Response.json({ data: { text: reply } });
+      },
+    });
+
+    try {
+      const instance = opencode(`http://127.0.0.1:${server.port}`);
+
+      // The redacting path loses the nonce; the probe checks the raw reply.
+      expect(await instance.projectChatGenerate("x", signal)).toBe(
+        "Token: [REDACTED]",
+      );
+      expect(
+        await engineerProbe(nonce, probeBackend(instance), signal),
+      ).toEqual({ verdict: "ok", reason: "ok" });
+      expect(prompt).toBe(probePrompt(nonce));
+      expect(containsCredential(prompt)).toBe(false);
+    } finally {
+      await server.stop(true);
+    }
+  });
+
+  test("a server that never answers: Transport error, unknown,timeout", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => new Promise<Response>(() => {}),
+    });
+
+    try {
+      const instance = opencode(`http://127.0.0.1:${server.port}`);
+
+      const thrown = await instance
+        .generateEcho("x", nonce, AbortSignal.timeout(100))
+        .catch((error: unknown) => error);
+
+      // The installed client wraps the aborted fetch.
+      expect(thrown).toBeInstanceOf(ClientError);
+      expect(thrown instanceof ClientError ? thrown.reason : "").toBe(
+        "Transport",
+      );
+      expect(
+        await engineerProbe(
+          nonce,
+          probeBackend(instance),
+          AbortSignal.timeout(100),
+        ),
+      ).toEqual({ verdict: "unknown", reason: "timeout" });
+    } finally {
+      await server.stop(true);
+    }
   });
 });
 
@@ -383,6 +465,24 @@ describe("engineerProbe configuration", () => {
     expect(irc({ engineerProbe: { account: "Officer" } })._tag).toBe("Failure");
     expect(
       irc({
+        engineerProbe: { account: "Officer-Chief" },
+        crew: [
+          {
+            id: "chief",
+            account: "officer-chief",
+            passwordEnv: "STARGATE_IRC_OFFICER_CHIEF",
+            channels: ["#ship"],
+            backend: {
+              type: "opencode",
+              url: "http://localhost:4096",
+              directory: "/workspace",
+            },
+          },
+        ],
+      })._tag,
+    ).toBe("Failure");
+    expect(
+      irc({
         engineerProbe: { account: "chief-engineer" },
         backend: {
           type: "codex",
@@ -401,7 +501,7 @@ describe("engineerProbe configuration", () => {
 describe("EngineerProbeResponder", () => {
   const settings = { account: "chief-engineer", minIntervalSeconds: 60 };
 
-  function responder(options: { configured?: boolean } = {}) {
+  function responder(options: { configured?: boolean; warn?: string[] } = {}) {
     const sent: string[] = [];
     const lifetime = new AbortController();
     let now = Date.parse("2026-12-22T12:00:00Z");
@@ -410,12 +510,8 @@ describe("EngineerProbeResponder", () => {
       nick: "example-officer",
       fold: (value: string) => value.toLowerCase(),
       verifiedNick: async () => "engineer",
-      holds: () => true,
-      send: async (
-        _command: string,
-        _params: readonly string[],
-        tags: Readonly<Record<string, string>>,
-      ) => {
+      recipientGuard: () => () => true,
+      tagmsg: async (_target: string, tags: Record<string, string>) => {
         sent.push(tags[engineerProbeTag] ?? "");
       },
     };
@@ -424,7 +520,7 @@ describe("EngineerProbeResponder", () => {
       client,
       () => (options.configured === false ? undefined : settings),
       lifetime.signal,
-      silent,
+      { warn: (text: string) => options.warn?.push(text) },
       () => now,
     );
 
@@ -474,7 +570,7 @@ describe("EngineerProbeResponder", () => {
     const { instance, sent, message } = responder();
     const release = Promise.withResolvers<string>();
     instance.bind({
-      generate: () => release.promise,
+      echo: async () => (await release.promise).includes(nonce),
       blocked: async () => false,
     });
 
@@ -498,7 +594,7 @@ describe("EngineerProbeResponder", () => {
     let cancelled = false;
 
     instance.bind({
-      generate: (_prompt, signal) =>
+      echo: (_prompt, _expected, signal) =>
         new Promise((_resolve, reject) => {
           signal.addEventListener("abort", () => {
             cancelled = true;
@@ -518,7 +614,7 @@ describe("EngineerProbeResponder", () => {
 
   test("a nonce is refused for ten minutes, then accepted again", async () => {
     const { instance, sent, message, advance } = responder();
-    instance.bind({ generate: async () => nonce, blocked: async () => false });
+    instance.bind(backend(async () => nonce));
 
     instance.receive(message(wire.request.value));
     await settle();
@@ -532,9 +628,49 @@ describe("EngineerProbeResponder", () => {
     expect(sent).toEqual([`ok,${nonce},ok`, `ok,${nonce},ok`]);
   });
 
+  test("a request without a server time tag is stale: no answer, one warning", async () => {
+    const warnings: string[] = [];
+    const { instance, sent, message } = responder({ warn: warnings });
+    instance.bind(backend(async () => nonce));
+    const bare = message(wire.request.value);
+    bare.tags.delete("time");
+
+    instance.receive(bare);
+    instance.receive({
+      ...bare,
+      tags: new Map([
+        ...bare.tags,
+        [engineerProbeTag, `ask,${"e".repeat(32)}`],
+      ]),
+    });
+    await settle();
+    expect(sent).toEqual([]);
+    expect(warnings).toEqual([
+      "Engineer probe ignored: the IRC server sent no time tag",
+    ]);
+
+    // The nonce was not used up, so a timed retry is answered.
+    instance.receive(message(wire.request.value));
+    await settle();
+    expect(sent).toEqual([`ok,${nonce},ok`]);
+  });
+
+  test("an unbound responder answers nothing and says so once", async () => {
+    const warnings: string[] = [];
+    const { instance, sent, message } = responder({ warn: warnings });
+
+    instance.receive(message(wire.request.value));
+    instance.receive(message(`ask,${"e".repeat(32)}`));
+    await settle();
+    expect(sent).toEqual([]);
+    expect(warnings).toEqual([
+      "Engineer probe ignored: no backend is bound yet",
+    ]);
+  });
+
   test("ignores stale, future and wrong-account requests", async () => {
     const { instance, sent, message } = responder();
-    instance.bind({ generate: async () => nonce, blocked: async () => false });
+    instance.bind(backend(async () => nonce));
 
     const at = (ms: number) =>
       new Date(Date.parse("2026-12-22T12:00:00Z") + ms).toISOString();
@@ -547,7 +683,7 @@ describe("EngineerProbeResponder", () => {
   });
 });
 
-test("officerUsageBlock follows the guard's paused providers", async () => {
+test("engineerProbeBackend binds generateEcho and the guard's paused providers", async () => {
   const directory = await mkdtemp(join(tmpdir(), "probe-guard-"));
   const stateFile = join(directory, "usage-guard.json");
 
@@ -570,6 +706,15 @@ test("officerUsageBlock follows the guard's paused providers", async () => {
     });
 
   const claude = opencode({ providerID: "claude-proxy", id: "claude-example" });
+  const echo = { generateEcho: async () => true };
+
+  const blocked = (
+    guard: Parameters<typeof engineerProbeBackend>[1],
+    config: ReturnType<typeof opencode>,
+  ) => engineerProbeBackend(echo, guard, config).blocked();
+
+  expect(engineerProbeBackend(echo, undefined, claude).echo).toBeFunction();
+  expect(engineerProbeBackend({}, undefined, claude).echo).toBeUndefined();
 
   try {
     await writeFile(
@@ -579,17 +724,13 @@ test("officerUsageBlock follows the guard's paused providers", async () => {
         codex: receipt("pause", "codex/"),
       }),
     );
-    expect(
-      await officerUsageBlock({ enabled: true, stateFile }, claude)(),
-    ).toBe(false);
+    expect(await blocked({ enabled: true, stateFile }, claude)).toBe(false);
     // An unknown model is paused by any paused provider.
-    expect(
-      await officerUsageBlock({ enabled: true, stateFile }, opencode())(),
-    ).toBe(true);
-    expect(
-      await officerUsageBlock({ enabled: false, stateFile }, opencode())(),
-    ).toBe(false);
-    expect(await officerUsageBlock(undefined, opencode())()).toBe(false);
+    expect(await blocked({ enabled: true, stateFile }, opencode())).toBe(true);
+    expect(await blocked({ enabled: false, stateFile }, opencode())).toBe(
+      false,
+    );
+    expect(await blocked(undefined, opencode())).toBe(false);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
