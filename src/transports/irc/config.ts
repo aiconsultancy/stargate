@@ -568,7 +568,23 @@ export function createIrcConfig<
     return { ...config, access, channels, features };
   }
 
+  /** The probe needs OpenCode generation and an account that is not the ship's. */
+  const engineerProbeRule = settingsRefine(
+    (configured: IrcConfig) =>
+      !configured.engineerProbe ||
+      (configured.backend.type === "opencode" &&
+        ![configured.account, ...configured.crew.map((c) => c.account)].some(
+          (account) =>
+            fold(account) === fold(configured.engineerProbe?.account ?? ""),
+        )),
+    {
+      message:
+        "engineerProbe needs an OpenCode backend and an account other than this ship's own",
+    },
+  );
+
   const ircSchema = ircConfiguredSchema.check(
+    engineerProbeRule,
     settingsCheck((configured, context) => {
       const irc = effectiveIrcConfig(configured);
 

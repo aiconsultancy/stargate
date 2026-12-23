@@ -4,13 +4,18 @@ import {
   readQuotaSnapshotFile,
   requireQuotaSnapshotSupport,
 } from "../backends/quota/collector-snapshot";
-import { QuotaReader, type quotaConfigSchema } from "../backends/quota/quota";
+import {
+  QuotaReader,
+  crewUsageBlock,
+  type quotaConfigSchema,
+} from "../backends/quota/quota";
 import { type BalanceReader, UsageGuard } from "../backends/quota/usage-guard";
 import {
   QuotaWatch,
   type UsageGuardConfig,
 } from "../backends/quota/quota-watch";
 import {
+  type BackendConfig,
   type BotConfig,
   type Config,
   type IrcConfig,
@@ -154,6 +159,29 @@ export function startUsageGuard(options: {
     },
     log,
   );
+}
+
+/**
+ * Whether this gateway's usage guard pauses the officer's provider, read from
+ * the guard's state file as crew starts are. An unknown model is paused by
+ * any paused provider. Without an enabled guard nothing is paused.
+ */
+export function officerUsageBlock(
+  guard:
+    | Pick<NonNullable<Config["usageGuard"]>, "enabled" | "stateFile">
+    | undefined,
+  backend: BackendConfig,
+): () => Promise<boolean> {
+  const stateFile = guard?.enabled ? guard.stateFile : undefined;
+
+  const model =
+    backend.type === "opencode" && backend.model
+      ? `${backend.model.providerID}/${backend.model.id}`
+      : undefined;
+
+  return async () =>
+    stateFile !== undefined &&
+    (await crewUsageBlock(stateFile, model)) !== undefined;
 }
 
 type Provider = "claude" | "codex";

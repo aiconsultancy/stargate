@@ -2,7 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
-import { ircSchema } from "../src/config";
+import { writeFile } from "node:fs/promises";
+import { backendSchema, ircSchema } from "../src/config";
+import { officerUsageBlock } from "../src/app/usage-guard";
 import { openStore } from "../src/app/open-store";
 import { engineerProbeTag } from "../src/transports/irc/engineer-probe";
 import { formatMessage } from "../src/transports/irc/protocol";
@@ -12,6 +14,7 @@ import {
   silent,
   tempDirectory,
 } from "./agent-dispatch-fixture";
+import wire from "./fixtures/engineer-probe-wire.json";
 import { FakeIrcServer, lineOf, until } from "./irc-fixture";
 
 const cleanup: (() => unknown)[] = [];
@@ -26,7 +29,10 @@ afterEach(async () => {
 
 const hex = (digit: string) => digit.repeat(32);
 
-async function officer(raw: Record<string, unknown> = {}) {
+async function officer(
+  raw: Record<string, unknown> = {},
+  blocked: () => Promise<boolean> = async () => false,
+) {
   const fake = new FakeIrcServer({
     accounts: { officer: "officer-pass" },
   }).start();
@@ -66,11 +72,15 @@ async function officer(raw: Record<string, unknown> = {}) {
   }
 
   const prompts: string[] = [];
-  registration.probeGenerate = async (prompt) => {
-    prompts.push(prompt);
 
-    return `secret words ${prompt.split(": ")[1] ?? ""}`;
-  };
+  registration.engineerProbe.bind({
+    generate: async (prompt) => {
+      prompts.push(prompt);
+
+      return `secret words ${prompt.split(": ")[1] ?? ""}`;
+    },
+    blocked,
+  });
 
   fake.setUser("engineer", "chief-engineer");
   ship.start(() => true);
@@ -99,7 +109,7 @@ async function officer(raw: Record<string, unknown> = {}) {
       value: line.tags.get(engineerProbeTag),
     }));
 
-  return { probe, replies, prompts, store, registration };
+  return { probe, replies, prompts, store, registration, blocked };
 }
 
 const config = {
@@ -110,17 +120,17 @@ test("answers a fresh private probe without a turn or generated text", async () 
   const { probe, replies, prompts, store, registration } =
     await officer(config);
 
-  probe(`ask,${hex("a")}`);
+  probe(wire.request.value);
   await until(() => replies().length === 1, 5000, "probe answered");
   expect(replies()).toEqual([
-    { target: "engineer", value: `ok,${hex("a")},ok` },
+    { target: "engineer", value: `ok,${wire.nonce},ok` },
   ]);
-  expect(prompts).toEqual([`Reply with exactly this token: ${hex("a")}`]);
+  expect(prompts).toEqual([`Reply with exactly this token: ${wire.nonce}`]);
   expect(JSON.stringify(replies())).not.toContain("secret");
   expect(store.queueCounts(registration.key).queued).toBe(0);
 
   // Replayed nonce: ignored. A new one inside the interval: busy, no model call.
-  probe(`ask,${hex("a")}`);
+  probe(wire.request.value);
   probe(`ask,${hex("b")}`);
   await until(() => replies().length === 2, 5000, "busy answered");
   expect(replies()[1]).toEqual({
@@ -138,8 +148,11 @@ test("ignores wrong account, channel, stale time and bad values", async () => {
   probe(`ask,${hex("e")}`, {
     time: new Date(Date.now() - 60_000).toISOString(),
   });
-  probe("ask,XYZ");
-  probe(`ok,${hex("f")}`);
+
+  for (const value of wire.invalidRequests) {
+    probe(value);
+  }
+
   await delay(300);
   expect(replies()).toEqual([]);
   expect(prompts).toEqual([]);
@@ -155,9 +168,13 @@ test("a registration without engineerProbe ignores the tag", async () => {
 });
 
 test("busy while one probe is in flight", async () => {
-  const { probe, replies, registration } = await officer(config);
+  const { probe, replies, registration, blocked } = await officer(config);
   const release = Promise.withResolvers<string>();
-  registration.probeGenerate = () => release.promise;
+
+  registration.engineerProbe.bind({
+    generate: () => release.promise,
+    blocked,
+  });
 
   probe(`ask,${hex("1")}`);
   await delay(100);
@@ -167,4 +184,41 @@ test("busy while one probe is in flight", async () => {
   release.resolve(hex("1"));
   await until(() => replies().length === 2, 5000, "probe answered");
   expect(replies()[1]?.value).toBe(`ok,${hex("1")},ok`);
+});
+
+test("a usage guard cutoff answers quota without a model call", async () => {
+  const directory = await tempDirectory();
+  const stateFile = join(directory, "usage-guard.json");
+
+  await writeFile(
+    stateFile,
+    JSON.stringify({
+      claude: {
+        remainingPercent: 1,
+        observedAt: Date.now(),
+        resetAt: null,
+        modelPrefixes: ["claude-proxy/"],
+        mode: "pause",
+        notice: null,
+        attempted: [],
+      },
+    }),
+  );
+
+  const backend = Schema.decodeUnknownSync(backendSchema)({
+    type: "opencode",
+    url: "http://localhost:4096",
+    directory: "/workspace",
+    model: { providerID: "claude-proxy", id: "claude-example" },
+  });
+
+  const { probe, replies, prompts } = await officer(
+    config,
+    officerUsageBlock({ enabled: true, stateFile }, backend),
+  );
+
+  probe(`ask,${hex("9")}`);
+  await until(() => replies().length === 1, 5000, "probe answered");
+  expect(replies()[0]?.value).toBe(`unknown,${hex("9")},quota`);
+  expect(prompts).toEqual([]);
 });

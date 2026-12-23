@@ -1,8 +1,9 @@
+import type { Logger } from "pino";
 import {
-  type BackendFailureKind,
+  BackendFailure,
   connectionFailure,
-  statusKind,
 } from "../../shared/request-failure";
+import type { IrcClient } from "./client";
 import type { IrcMessage } from "./protocol";
 
 /** Private Chief Engineer round trip: `ask,<nonce>` in, `<verdict>,<nonce>,<reason>` out. */
@@ -34,9 +35,45 @@ export type EngineerProbeResult = {
 /** Rejected credentials are inconclusive about the round trip (one switch). */
 export const authVerdict: EngineerProbeVerdict = "unknown";
 
+/** The officer's side of a probe, bound by the runtime once its backend exists. */
+export type EngineerProbeBackend = {
+  /** Tools-off, session-free generation; absent when the backend has none. */
+  generate:
+    | ((prompt: string, signal: AbortSignal) => Promise<string>)
+    | undefined;
+  /** True while the usage guard pauses this officer's provider. */
+  blocked: (signal: AbortSignal) => Promise<boolean>;
+};
+
+export type EngineerProbeSettings = {
+  account: string;
+  minIntervalSeconds: number;
+};
+
+/** A request's `time` tag must be younger than this. */
 const maxAgeMs = 30_000;
-const replayMs = 10 * 60_000;
+
+/** A nonce from an accepted request is refused again for this long. */
+export const replayMs = 10 * 60_000;
+
+/** The one limit on a probe's model call. */
 const probeTimeoutMs = 20_000;
+
+/** Busy answers per interval; later requests in it get no answer. */
+const maxBusy = 3;
+
+/** Remembered nonces; beyond this, requests get no answer until some expire. */
+const maxNonces = 256;
+
+const unknown = (reason: EngineerProbeReason): EngineerProbeResult => ({
+  verdict: "unknown",
+  reason,
+});
+
+const failed = (reason: EngineerProbeReason): EngineerProbeResult => ({
+  verdict: "failed",
+  reason,
+});
 
 export function probeNonce(message: IrcMessage) {
   return /^ask,([0-9a-f]{32})$/u.exec(
@@ -48,156 +85,205 @@ export function probeReply(nonce: string, result: EngineerProbeResult) {
   return `${result.verdict},${nonce},${result.reason}`;
 }
 
-/** Maps a thrown generation error to a fixed result; never reads its text. */
+/**
+ * Maps a thrown generation error to a fixed result; never reads its text.
+ * Only a typed backend model failure is definitive (`failed,model`).
+ */
 export function classifyProbeFailure(error: unknown): EngineerProbeResult {
-  // OpenCode's promise client throws ClientError("Transport", {cause}) when
-  // Fetch fails, so a refused connection here is the gateway's own server.
-  if (connectionFailure(error) === "unreached") {
-    return { verdict: "failed", reason: "unreached" };
+  // OpenCode's client throws ClientError("Transport", {cause}) when fetch
+  // Fails, so a refused connection is the gateway's own OpenCode server.
+  const connection = connectionFailure(error);
+
+  if (connection === "unreached") {
+    return failed("unreached");
   }
 
-  const kind = failureKind(error);
+  if (error instanceof BackendFailure) {
+    if (error.kind === "model") {
+      return failed("model");
+    }
 
-  if (kind === "model") {
-    return { verdict: "failed", reason: "model" };
+    if (error.kind === "auth") {
+      return { verdict: authVerdict, reason: "auth" };
+    }
+
+    return unknown(error.kind === "crash" ? "provider" : error.kind);
   }
 
-  if (kind === "auth") {
-    return { verdict: authVerdict, reason: "auth" };
+  if (
+    error instanceof Error &&
+    (error.name === "AbortError" || error.name === "TimeoutError")
+  ) {
+    return unknown("timeout");
   }
 
-  return {
-    verdict: "unknown",
-    reason: kind === undefined || kind === "crash" ? "provider" : kind,
-  };
-}
-
-function failureKind(error: unknown): BackendFailureKind | undefined {
-  if (!(error instanceof Error)) {
-    return undefined;
-  }
-
-  if (error.name === "AbortError" || error.name === "TimeoutError") {
-    return "timeout";
-  }
-
-  // UnexpectedStatus carries {status} as its cause; declared statuses throw
-  // The server's error body assigned onto an Error, named by its `_tag`.
-  const data = "data" in error ? error.data : undefined;
-
-  const status = [error.cause, error, data]
-    .map((value) => statusOf(value))
-    .find((value) => value !== undefined);
-
-  if (status !== undefined) {
-    return statusKind(status);
-  }
-
-  if ("reason" in error && error.reason === "Transport") {
-    return "network";
-  }
-
-  const patterns: [RegExp, BackendFailureKind][] = [
-    [/rate|quota|limit|billing/i, "quota"],
-    [/auth|credential|forbidden/i, "auth"],
-    [/timeout/i, "timeout"],
-    [/connect|network|unreachable/i, "network"],
-    [/model/i, "model"],
-  ];
-
-  return patterns.find(([pattern]) => pattern.test(error.name))?.[1];
-}
-
-function statusOf(value: unknown): number | undefined {
-  if (typeof value !== "object" || value === null) {
-    return undefined;
-  }
-
-  const status =
-    "status" in value
-      ? value.status
-      : "statusCode" in value
-        ? value.statusCode
-        : undefined;
-
-  return typeof status === "number" ? status : undefined;
+  return unknown(connection === "lost" ? "network" : "provider");
 }
 
 /** One tools-off, session-free generation that must echo the nonce. */
 export async function engineerProbe(
   nonce: string,
-  generate:
-    | ((prompt: string, signal: AbortSignal) => Promise<string>)
-    | undefined,
-  atCutoff: () => boolean,
+  backend: EngineerProbeBackend,
   signal: AbortSignal,
 ): Promise<EngineerProbeResult> {
+  const { generate } = backend;
+
   if (!generate) {
-    return { verdict: "unknown", reason: "unsupported" };
+    return unknown("unsupported");
   }
 
-  if (atCutoff()) {
-    return { verdict: "unknown", reason: "quota" };
+  // An unreadable usage policy also withholds the model call.
+  if (await backend.blocked(signal).catch(() => true)) {
+    return unknown("quota");
   }
 
   try {
     const text = await generate(
       `Reply with exactly this token: ${nonce}`,
-      AbortSignal.any([signal, AbortSignal.timeout(probeTimeoutMs)]),
+      signal,
     );
 
     return text.includes(nonce)
       ? { verdict: "ok", reason: "ok" }
-      : { verdict: "unknown", reason: "nonce" };
+      : unknown("nonce");
   } catch (error) {
     return classifyProbeFailure(error);
   }
 }
 
-/** Per-registration admission: freshness, replay, one in flight, interval. */
-export class EngineerProbeGate {
-  private readonly answered = new Map<string, number>();
-  private inFlight = false;
+type ProbeClient = Pick<
+  IrcClient,
+  "fold" | "nick" | "verifiedNick" | "holds" | "send"
+>;
+
+/**
+ * Owns one captain connection's probe answers: which messages are probes,
+ * admission (freshness, replay, one in flight, interval, bounded busy) and
+ * the private reply. A claimed message never becomes a turn, a mirrored
+ * message or activity.
+ */
+export class EngineerProbeResponder {
+  private readonly seen = new Map<string, number>();
+  private backend: EngineerProbeBackend | undefined;
+  private running = false;
   private last = -Infinity;
+  private busy = 0;
 
-  public constructor(private readonly now: () => number = Date.now) {}
+  public constructor(
+    private readonly client: ProbeClient,
+    /** Current settings; a reload changes them, absent turns probes off. */
+    private readonly settings: () => EngineerProbeSettings | undefined,
+    /** Aborted when the connection is detached or the ship closes. */
+    private readonly lifetime: AbortSignal,
+    private readonly log: Pick<Logger, "warn">,
+    private readonly now: () => number = Date.now,
+  ) {}
 
-  /** `ignore`: drop silently; `busy`: answer busy without a model call. */
-  public admit(
-    nonce: string,
-    time: string | undefined,
-    minIntervalSeconds: number,
-  ): "run" | "busy" | "ignore" {
+  public bind(backend: EngineerProbeBackend) {
+    this.backend = backend;
+  }
+
+  /** A private probe TAGMSG to this officer while probes are on. */
+  public claims(message: IrcMessage) {
+    return (
+      this.settings() !== undefined &&
+      message.command === "TAGMSG" &&
+      message.tags.has(engineerProbeTag) &&
+      this.client.fold(message.params[0] ?? "") ===
+        this.client.fold(this.client.nick)
+    );
+  }
+
+  public receive(message: IrcMessage) {
+    const settings = this.settings();
+    const account = message.tags.get("account");
+    const nonce = probeNonce(message);
+
+    if (
+      !settings ||
+      this.lifetime.aborted ||
+      !this.claims(message) ||
+      !account ||
+      !nonce ||
+      this.client.fold(account) !== this.client.fold(settings.account)
+    ) {
+      return;
+    }
+
+    const admission = this.admit(
+      nonce,
+      message.tags.get("time"),
+      settings.minIntervalSeconds,
+    );
+
+    if (admission !== "ignore") {
+      void this.answer(account, nonce, admission === "run").catch(() => {
+        this.log.warn("Engineer probe reply was not delivered");
+      });
+    }
+  }
+
+  private admit(nonce: string, time: string | undefined, interval: number) {
     const now = this.now();
     const at = time === undefined ? Number.NaN : Date.parse(time);
 
-    for (const [seen, when] of this.answered) {
+    for (const [value, when] of this.seen) {
       if (when <= now - replayMs) {
-        this.answered.delete(seen);
+        this.seen.delete(value);
       }
     }
 
     if (
       !Number.isFinite(at) ||
       Math.abs(now - at) >= maxAgeMs ||
-      this.answered.has(nonce)
+      this.seen.has(nonce) ||
+      this.seen.size >= maxNonces
     ) {
       return "ignore";
     }
 
-    this.answered.set(nonce, now);
+    this.seen.set(nonce, now);
 
-    if (this.inFlight || now - this.last < minIntervalSeconds * 1000) {
-      return "busy";
+    if (this.running || now - this.last < interval * 1000) {
+      return this.busy++ < maxBusy ? "busy" : "ignore";
     }
 
-    this.inFlight = true;
+    this.running = true;
     this.last = now;
+    this.busy = 0;
 
     return "run";
   }
 
-  public done() {
-    this.inFlight = false;
+  private async answer(account: string, nonce: string, run: boolean) {
+    let result = unknown("busy");
+
+    if (run) {
+      try {
+        result = await engineerProbe(
+          nonce,
+          this.backend ?? {
+            generate: undefined,
+            blocked: () => Promise.resolve(false),
+          },
+          AbortSignal.any([this.lifetime, AbortSignal.timeout(probeTimeoutMs)]),
+        );
+      } finally {
+        this.running = false;
+      }
+    }
+
+    if (this.lifetime.aborted) {
+      return;
+    }
+
+    const nick = await this.client.verifiedNick(account);
+
+    await this.client.send(
+      "TAGMSG",
+      [nick],
+      { [engineerProbeTag]: probeReply(nonce, result) },
+      () => !this.lifetime.aborted && this.client.holds(account, nick),
+    );
   }
 }

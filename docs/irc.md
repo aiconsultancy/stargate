@@ -960,19 +960,41 @@ page for the markers, the answer tool and the limits.
 ### Chief Engineer probe
 
 Set `engineerProbe: {"account": "engineer", "minIntervalSeconds": 60}` on an
-IRC registration to let the Chief Engineer check a live officer round trip.
-Absent means off and the tag is ignored. `minIntervalSeconds` is 10 to 3600
-(default 60). The captain answers only a private `TAGMSG` to its own nick
-whose server `account` tag is `engineerProbe.account`, whose `time` tag is
-under 30 seconds old and whose `+stargate/engineer-probe=ask,<32 hex>` nonce
-was not seen in the last 10 minutes. It runs one tools-off, session-free
-generation ("Reply with exactly this token: <nonce>") and replies by private
-`TAGMSG` with `<ok|unknown|failed>,<nonce>,<reason>`, where reason is one of
-`ok`, `quota`, `auth`, `timeout`, `provider`, `network`, `busy`,
-`unsupported`, `unreached`, `model` or `nonce`. A second probe in flight or
-within the interval gets `unknown,<nonce>,busy` without a model call. The
-probe never starts a turn, is never mirrored and never counts as activity;
-the generated text is never logged or sent.
+IRC registration with an OpenCode backend to let the Chief Engineer check a
+live officer round trip. Absent means off: the tag is not special and the
+message takes the ordinary path. `minIntervalSeconds` is 10 to 3600 (default
+60). Configuration loading rejects another backend type and an account that
+is the ship's own or one of its crew. The wire values are in
+`tests/fixtures/engineer-probe-wire.json`, shared with the installer.
+
+The captain claims only a private `TAGMSG` to its own nick that carries
+`+stargate/engineer-probe`; a claimed message never starts a turn, is never
+mirrored and never counts as activity. It answers only when the server
+`account` tag (Stargate always negotiates `account-tag`) is
+`engineerProbe.account`, the `time` tag is less than 30 seconds from now and
+the value is `ask,<32 lowercase hex>` with a nonce not accepted in the last 10
+minutes. Each accepted nonce is remembered for 10 minutes (at most 256).
+
+It runs one tools-off, session-free generation ("Reply with exactly this
+token: <nonce>"), limited to 20 seconds and cancelled when the connection is
+removed, and replies by private `TAGMSG` to the Engineer's verified nick with
+`<ok|unknown|failed>,<nonce>,<reason>`:
+
+- `ok,…,ok` when the text contains the nonce, otherwise `unknown,…,nonce`.
+- `unknown,…,quota` without a model call while the gateway's usage guard
+  pauses the officer's provider (or its policy is unreadable).
+- `failed,…,model` only for OpenCode's typed model lookup failures
+  (`ModelNotFoundError`, `UnsupportedModelError`, `ProviderNotFoundError`);
+  a bare HTTP 404 from a route or proxy and other provider errors are
+  `unknown,…,provider`.
+- `failed,…,unreached` when the gateway's own OpenCode server refuses the
+  connection; `unknown` with `auth`, `quota`, `timeout`, `network` or
+  `provider` for the other failures, and `unsupported` for a backend without
+  generation.
+
+While one probe runs, or within the interval after it, up to three requests
+get `unknown,<nonce>,busy` without a model call; further ones get no answer
+until the next probe runs. The generated text is never logged or sent.
 
 ## Decision questions
 

@@ -1,11 +1,17 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
+  ClientError,
   OpenCode,
   type OpenCodeClient,
   type SessionMessageInfo,
   isAgentNotFoundError,
+  isModelNotFoundError,
+  isProviderNotFoundError,
+  isProviderRequestError,
   isSessionNotFoundError,
+  isUnauthorizedError,
+  isUnsupportedModelError,
 } from "@opencode/client";
 import { SessionMessage } from "@opencode/schema";
 import { Schema } from "effect";
@@ -215,6 +221,59 @@ function generationFailureKind(error: {
   }
 
   return undefined;
+}
+
+/**
+ * A typed failure for `experimental.generate.text`. The promise client throws
+ * the server's declared error body (by `_tag`) for 400, 401, 404, 422, 502
+ * and 503, `ClientError("UnexpectedStatus")` with `{status}` for any other
+ * status, and `ClientError("Transport")` when fetch fails. Only the server's
+ * own model or provider lookup proves a model failure; a bare HTTP 404
+ * (routing or proxy) stays a provider failure. Anything else is unchanged.
+ */
+function generateFailure(error: unknown): unknown {
+  if (
+    isModelNotFoundError(error) ||
+    isUnsupportedModelError(error) ||
+    isProviderNotFoundError(error)
+  ) {
+    return new BackendFailure("model", { ran: false });
+  }
+
+  if (isUnauthorizedError(error)) {
+    return new BackendFailure("auth", { ran: false });
+  }
+
+  const provider = isProviderRequestError(error) ? error : undefined;
+
+  const status =
+    provider?.status ??
+    (error instanceof ClientError &&
+    error.reason === "UnexpectedStatus" &&
+    typeof error.cause === "object" &&
+    error.cause !== null &&
+    "status" in error.cause &&
+    typeof error.cause.status === "number"
+      ? error.cause.status
+      : undefined);
+
+  if (!provider && status === undefined) {
+    return error;
+  }
+
+  const kind =
+    provider?.reason === "authentication"
+      ? "auth"
+      : provider?.reason === "rate_limit"
+        ? "quota"
+        : status === undefined
+          ? "provider"
+          : statusKind(status);
+
+  return new BackendFailure(kind === "model" ? "provider" : kind, {
+    status,
+    ran: false,
+  });
 }
 
 /** Observes one prompt's turn for operator views; it never affects the turn. */
@@ -645,10 +704,11 @@ export class OpenCodeBackend implements AgentBackend {
   }
 
   public async projectChatGenerate(prompt: string, signal: AbortSignal) {
-    const result = await this.client.experimental.generate.text(
-      { prompt, model: this.config.model },
-      { signal },
-    );
+    const result = await this.client.experimental.generate
+      .text({ prompt, model: this.config.model }, { signal })
+      .catch((error: unknown) => {
+        throw generateFailure(error);
+      });
 
     return redactCredentials(result.text, 80_000);
   }
