@@ -152,7 +152,9 @@ export interface GatewayTransport {
   /** Leave a durable local request queued until the transport rejoins. */
   deferUntilReady?(job: Job): boolean;
   /** Fetch current authority at each asynchronous boundary when managed. */
-  refreshAccess?(signal: AbortSignal): Promise<boolean>;
+  refreshAccess?(
+    signal: AbortSignal,
+  ): Promise<"fresh" | "denied" | "unavailable">;
   /** Current access rules, rechecked before work and before delivery. */
   allowed(user: string, channel: string, job?: GatewayAccessContext): boolean;
   /** Model-visible source of a chat message; undefined for other jobs. */

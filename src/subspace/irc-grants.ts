@@ -59,7 +59,18 @@ async function get(
     { accept: "application/json" },
     undefined,
     signal,
-  );
+  ).catch(() => null);
+
+  if (
+    !reply ||
+    reply.status >= 500 ||
+    reply.status === 429 ||
+    reply.status === 408
+  ) {
+    reply?.body.destroy();
+
+    return;
+  }
 
   if (reply.status !== 200) {
     reply.body.destroy();
@@ -86,7 +97,13 @@ export function ircGrantReader(
 
   return async (caller: AbortSignal) => {
     const signal = AbortSignal.any([caller, AbortSignal.timeout(5000)]);
-    const actor = identity(await get(socket, "/api/v1/me", signal));
+    const me = await get(socket, "/api/v1/me", signal);
+
+    if (me === undefined) {
+      return;
+    }
+
+    const actor = identity(me);
 
     const placement = JSON.stringify([
       actor.userId,
@@ -106,14 +123,17 @@ export function ircGrantReader(
 
     const nonce = crypto.randomUUID();
 
-    const roster = grants(
-      await get(
-        socket,
-        `/api/v1/fleets/${actor.fleetId}/irc-grants?nonce=${nonce}`,
-        signal,
-      ),
+    const response = await get(
+      socket,
+      `/api/v1/fleets/${actor.fleetId}/irc-grants?nonce=${nonce}`,
+      signal,
     );
 
+    if (response === undefined) {
+      return;
+    }
+
+    const roster = grants(response);
     signal.throwIfAborted();
 
     if (

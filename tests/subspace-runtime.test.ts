@@ -820,6 +820,7 @@ test("managed IRC verifies fresh signed grants before intake, work and delivery"
   const nonces: string[] = [];
   const states: string[] = [];
   let state = "valid";
+  let failRead = 0;
   stub.handler = (request) => {
     if (request.path === enrol) {
       return enrolled(request);
@@ -849,7 +850,7 @@ test("managed IRC verifies fresh signed grants before intake, work and delivery"
     nonces.push(nonce);
     states.push(state);
 
-    if (state === "unavailable") {
+    if (state === "unavailable" || nonces.length === failRead) {
       return new Response(null, { status: 503 });
     }
 
@@ -953,6 +954,10 @@ test("managed IRC verifies fresh signed grants before intake, work and delivery"
             const request = text.split("\n").at(-1) ?? "";
             prompts.push(request);
 
+            if (request === "outbox") {
+              failRead = nonces.length + 1;
+            }
+
             if (request === "revoke") {
               state = "revoked";
             }
@@ -997,6 +1002,22 @@ test("managed IRC verifies fresh signed grants before intake, work and delivery"
     options,
   );
   expect(nonces.length).toBeGreaterThanOrEqual(3);
+
+  for (const [request, offset] of [
+    ["queued", 2],
+    ["prompt", 3],
+    ["outbox", 0],
+  ] as const) {
+    failRead = nonces.length + offset;
+    say(request);
+    await until(
+      () => replies().includes("Reply " + request),
+      5000,
+      "recovery after one unavailable access check",
+      options,
+    );
+  }
+
   const before = states.filter((s) => s === "revoked").length;
   say("revoke");
   await until(
@@ -1032,7 +1053,14 @@ test("managed IRC verifies fresh signed grants before intake, work and delivery"
     "last response",
     options,
   );
-  expect(prompts).toEqual(["first", "revoke", "last"]);
+  expect(prompts).toEqual([
+    "first",
+    "queued",
+    "prompt",
+    "outbox",
+    "revoke",
+    "last",
+  ]);
   expect(replies()).not.toContain("Reply revoke");
   expect(new Set(nonces).size).toBe(nonces.length);
 

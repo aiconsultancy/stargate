@@ -77,6 +77,21 @@ export class QueueAdmission {
     })();
   }
 
+  /** A failed access read cannot requeue submitted input or rewind a reply. */
+  public deferUnsubmitted(
+    id: number,
+    now: number,
+    expected: "queued" | "running",
+  ) {
+    return (
+      this.db
+        .query(`UPDATE jobs SET status='queued',attempts=attempts+1,retry_at=?
+      WHERE id=? AND status=? AND started=0
+        AND input IS NULL AND cancel_requested=0 AND attempts<7`)
+        .run(now, id, expected).changes > 0
+    );
+  }
+
   public running(id: number, expectedText?: string, pinnedSession?: string) {
     // IRC and Teams can have different registration keys for one native pin.
     // Admit only one turn at a time so a compaction hold wins before the next.

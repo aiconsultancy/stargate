@@ -3,12 +3,14 @@ import type { IrcMessage } from "./protocol";
 
 type Accounts = { humanAccounts: string[]; agentAccounts: string[] };
 
-export type GrantReader = (signal: AbortSignal) => Promise<Accounts>;
+export type GrantReader = (
+  signal: AbortSignal,
+) => Promise<Accounts | undefined>;
 
 /** Serialise reads so a late response cannot restore a revoked account. */
 export class ManagedAccess {
   private pending = Promise.resolve();
-  private batch: Promise<boolean> | undefined;
+  private batch: ReturnType<ManagedAccess["refresh"]> | undefined;
   private readonly waiting = new Map<string, number>();
   private until = 0;
   private accounts: Accounts | undefined;
@@ -60,7 +62,7 @@ export class ManagedAccess {
 
   private enqueue(signal: AbortSignal, intake: boolean) {
     if (signal.aborted) {
-      return Promise.resolve(false);
+      return Promise.resolve("unavailable" as const);
     }
 
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
@@ -77,14 +79,21 @@ export class ManagedAccess {
         const accounts = await this.read(deadline);
         deadline.throwIfAborted();
         this.accounts = accounts;
+
+        if (!accounts) {
+          return "unavailable" as const;
+        }
+
         // Synchronous guards within an operation must also expire on their own.
         this.until = this.clock() + 10_000;
 
-        return true;
+        return "fresh" as const;
       } catch {
         this.accounts = undefined;
 
-        return false;
+        return deadline.aborted
+          ? ("unavailable" as const)
+          : ("denied" as const);
       }
     });
 
@@ -97,6 +106,7 @@ export class ManagedAccess {
     message: IrcMessage,
     signal: AbortSignal,
     accept: () => void,
+    overflow?: () => void,
   ) {
     const tag = message.tags.get("account");
 
@@ -110,6 +120,8 @@ export class ManagedAccess {
     // Bound a noisy sender independently of other participants.
     // Reserve capacity for known members even during a flood of unknown accounts.
     if (waiting >= 32 || (this.waiting.size >= 128 && !this.member(account))) {
+      overflow?.();
+
       return;
     }
 
@@ -117,7 +129,11 @@ export class ManagedAccess {
     this.batch ??= this.enqueue(signal, true);
 
     try {
-      if ((await this.batch) && !signal.aborted && this.member(account)) {
+      if (
+        (await this.batch) === "fresh" &&
+        !signal.aborted &&
+        this.member(account)
+      ) {
         accept();
       }
     } finally {
@@ -146,8 +162,10 @@ type MessageHandler = (message: IrcMessage, replay: boolean) => void;
 export function checkedMessages(
   grants: ManagedAccess | undefined,
   signal: AbortSignal,
-  failed: () => void,
+  failed: (message: string) => void,
 ) {
+  let warnAfter = 0;
+
   return (accept: MessageHandler): MessageHandler => {
     if (!grants) {
       return accept;
@@ -155,10 +173,24 @@ export function checkedMessages(
 
     return (message, replay) => {
       void grants
-        .receive(message, signal, () => {
-          accept(message, replay);
-        })
-        .catch(failed);
+        .receive(
+          message,
+          signal,
+          () => {
+            accept(message, replay);
+          },
+          () => {
+            if (performance.now() >= warnAfter) {
+              warnAfter = performance.now() + 10_000;
+              failed(
+                "Managed IRC intake full. Live or replayed messages may have been dropped.",
+              );
+            }
+          },
+        )
+        .catch(() => {
+          failed("Managed IRC intake failed");
+        });
     };
   };
 }

@@ -126,6 +126,15 @@ import type { UpdateReceipt } from "../automation/maintenance/update-notice";
 import { resolveWaiting } from "../config/waiting-overrides";
 import { botDisplayName, waitingPhrase } from "../shared/waiting";
 
+const retryAt = (job: Job) =>
+  Date.now() + Math.min(60_000, 1000 * 2 ** job.attempts);
+
+type Recheck = (
+  job: Job,
+  signal: AbortSignal,
+  phase: "intake" | "prompt" | "delivery",
+) => Promise<boolean>;
+
 // Catch-up retries read history only; they never prompt the agent.
 const retryCeilingMs = 5 * 60 * 1000;
 
@@ -2091,7 +2100,31 @@ export class Gateway {
     this.turnPolicies.set(held.id, transport);
 
     try {
+      // Recheck policy for queued inputs and pending delivery after a restart.
+      const recheck = this.accessCheck(transport, allowed);
+
+      if (recheck) {
+        if (
+          !(await recheck(
+            held,
+            shutdown,
+            held.status === "responding" ? "delivery" : "intake",
+          ))
+        ) {
+          return;
+        }
+      } else if (!allowed(held)) {
+        if (held.gate === "spoken") {
+          this.store.discard(held.id);
+        } else if (!this.store.finish(held.id, "failed")) {
+          this.refused(held, "finish");
+        }
+
+        return;
+      }
+
       await this.processTurn(held, shutdown, {
+        recheck,
         config,
         bot,
         transcriber,
@@ -2212,19 +2245,6 @@ export class Gateway {
       });
 
     input.signal.throwIfAborted();
-
-    // File and briefing reads may outlive the sender's grant.
-    if (
-      !(await this.refreshAllowed(
-        this.transport,
-        input.signal,
-        input.job,
-        (job) => this.allowed(job),
-        true,
-      ))
-    ) {
-      throw new PromptNotSubmitted("Managed IRC access is no longer available");
-    }
 
     return briefing
       ? { ...prepared, text: `${briefing}\n\n${prepared.text}` }
@@ -2494,18 +2514,57 @@ export class Gateway {
     return job;
   }
 
-  private async refreshAllowed(
+  private accessCheck(
     transport: GatewayTransport,
-    signal: AbortSignal,
-    job: Job,
     allowed: (job: Job) => boolean,
-    refreshOnly = false,
-  ) {
-    if (!transport.refreshAccess) {
-      return refreshOnly || allowed(job);
+  ): Recheck | undefined {
+    const refresh = transport.refreshAccess?.bind(transport);
+
+    if (!refresh) {
+      return;
     }
 
-    return (await transport.refreshAccess(signal)) && allowed(job);
+    return async (job, signal, phase) => {
+      const result = await refresh(signal);
+
+      if (phase === "prompt") {
+        signal.throwIfAborted();
+      }
+
+      if (result === "fresh" && allowed(job)) {
+        return true;
+      }
+
+      if (result === "unavailable" && job.attempts < 7) {
+        const deferred =
+          phase === "delivery"
+            ? this.store.retry(job.id, retryAt(job))
+            : this.store.admission.deferUnsubmitted(
+                job.id,
+                retryAt(job),
+                phase === "prompt" ? "running" : "queued",
+              );
+
+        if (deferred) {
+          return false;
+        }
+      }
+
+      // A refused prompt must still follow the turn cancellation path.
+      if (phase === "prompt") {
+        throw new PromptNotSubmitted(
+          "Managed IRC access is no longer available",
+        );
+      }
+
+      if (job.gate === "spoken" && phase === "intake") {
+        this.store.discard(job.id);
+      } else if (!this.store.finish(job.id, "failed")) {
+        this.refused(job, "finish");
+      }
+
+      return false;
+    };
   }
 
   private async processTurn(
@@ -2516,21 +2575,11 @@ export class Gateway {
       bot: BotConfig | undefined;
       transcriber: Transcriber | undefined;
       transport: GatewayTransport;
+      recheck: Recheck | undefined;
       allowed: (job: GatewayAccessContext) => boolean;
     },
   ) {
-    const { config, bot, transcriber, transport, allowed } = snapshot;
-
-    // Recheck policy for queued inputs and pending delivery after a restart.
-    if (!(await this.refreshAllowed(transport, shutdown, held, allowed))) {
-      if (held.gate === "spoken") {
-        this.store.discard(held.id);
-      } else if (!this.store.finish(held.id, "failed")) {
-        this.refused(held, "finish");
-      }
-
-      return;
-    }
+    const { config, bot, transcriber, transport, allowed, recheck } = snapshot;
 
     const pending = this.notificationDispatch(held);
 
@@ -2899,6 +2948,11 @@ export class Gateway {
             signal,
           });
 
+          // File and briefing reads may outlive the sender's grant.
+          if (recheck && !(await recheck(job, signal, "prompt"))) {
+            return;
+          }
+
           this.store.started(job.id);
           admitted = true;
           await this.updateNotice?.(session, signal).catch(() => {
@@ -3164,6 +3218,7 @@ export class Gateway {
       shutdown,
       allowed,
       readReceipt,
+      recheck,
     );
 
     // Try the final reply first. A known failure can still be reported
@@ -3208,6 +3263,7 @@ export class Gateway {
     allowed: (job: Job) => boolean,
     /** Slack: mark the request as read (`false`: after its last chunk). */
     readReceipt: (active: boolean) => Promise<void>,
+    recheck: Recheck | undefined,
   ) {
     if (job.deferDelivery) {
       if (
@@ -3219,31 +3275,6 @@ export class Gateway {
 
       return;
     }
-
-    const canDeliver = async (files = false) => {
-      if (
-        files &&
-        (!this.transport.refreshAccess ||
-          this.store.attachmentRecords.attachments(job.id).length === 0)
-      ) {
-        return true;
-      }
-
-      if (await this.refreshAllowed(this.transport, shutdown, job, allowed)) {
-        return true;
-      }
-
-      if (!this.transport.refreshAccess) {
-        throw new Error("Delivery access denied");
-      }
-
-      // Never retry a managed delivery after losing its sender's grant.
-      if (!this.store.finish(job.id, "failed")) {
-        this.refused(job, "finish");
-      }
-
-      return false;
-    };
 
     try {
       const previews = new Map(
@@ -3273,8 +3304,12 @@ export class Gateway {
           return;
         }
 
-        if (!(await canDeliver())) {
-          return;
+        if (recheck) {
+          if (!(await recheck(job, shutdown, "delivery"))) {
+            return;
+          }
+        } else if (!allowed(job)) {
+          throw new Error("Delivery access denied");
         }
 
         const chunk = output[i];
@@ -3383,7 +3418,11 @@ export class Gateway {
         }
       }
 
-      if (!(await canDeliver(true))) {
+      if (
+        recheck &&
+        this.store.attachmentRecords.attachments(job.id).length > 0 &&
+        !(await recheck(job, shutdown, "delivery"))
+      ) {
         return;
       }
 
@@ -3435,12 +3474,7 @@ export class Gateway {
         if (!this.store.finish(job.id, "failed")) {
           this.refused(job, "finish");
         }
-      } else if (
-        !this.store.retry(
-          job.id,
-          Date.now() + Math.min(60_000, 1000 * 2 ** job.attempts),
-        )
-      ) {
+      } else if (!this.store.retry(job.id, retryAt(job))) {
         this.refused(job, "retry");
       }
     }

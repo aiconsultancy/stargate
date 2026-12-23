@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { Schema } from "effect";
 import { configSchema, ircSchema } from "../src/config";
-import { ManagedAccess } from "../src/transports/irc/managed-access";
+import {
+  ManagedAccess,
+  checkedMessages,
+} from "../src/transports/irc/managed-access";
 
 const officer = {
   name: "star",
@@ -104,15 +107,15 @@ test("managed IRC expires grants and clears the synchronous policy immediately o
 
   const config = grants.bind(Schema.decodeUnknownSync(ircSchema)(registration));
   const signal = AbortSignal.timeout(2000);
-  expect(await grants.refresh(signal)).toBe(true);
+  expect(await grants.refresh(signal)).toBe("fresh");
   expect(config.fleetPolicy?.humanAccounts).toEqual(["human"]);
   expect(config.access.peerCaptains).toEqual(["captain"]);
   now = 10_000;
   expect(config.fleetPolicy?.humanAccounts).toEqual([]);
   expect(config.access.peerCaptains).toEqual([]);
-  expect(await grants.refresh(signal)).toBe(true);
+  expect(await grants.refresh(signal)).toBe("fresh");
   down = true;
-  expect(await grants.refresh(signal)).toBe(false);
+  expect(await grants.refresh(signal)).toBe("denied");
   expect(config.fleetPolicy?.agentAccounts).toEqual([]);
   expect(config.access.peerCaptains).toEqual([]);
 });
@@ -150,7 +153,44 @@ test("managed IRC batches a noisy sender without consuming a member or delivery 
   const delivery = grants.refresh(signal);
   finish.resolve();
   await Promise.all([...burst, later]);
-  expect(await delivery).toBe(true);
+  expect(await delivery).toBe("fresh");
   expect(accepted).toEqual(["human"]);
   expect(reads).toBe(3);
+});
+
+test("managed IRC reports replay saturation without message data or an unbounded queue", async () => {
+  const warnings: string[] = [];
+  const grants = new ManagedAccess(async () => roster);
+  const signal = AbortSignal.timeout(2000);
+  const accepted: number[] = [];
+  const done = Promise.withResolvers<void>();
+
+  const receive = checkedMessages(grants, signal, (text) => {
+    warnings.push(text);
+  })((message, replay) => {
+    if (replay) {
+      accepted.push(Number(message.params[0]));
+    }
+
+    if (accepted.length === 32) {
+      done.resolve();
+    }
+  });
+
+  for (let i = 0; i < 70; i++) {
+    receive(
+      {
+        command: "PRIVMSG",
+        tags: new Map([["account", "human"]]),
+        params: [String(i), "private text"],
+      },
+      true,
+    );
+  }
+
+  await done.promise;
+  expect(accepted).toEqual(Array.from({ length: 32 }, (_, i) => i));
+  expect(warnings).toEqual([
+    "Managed IRC intake full. Live or replayed messages may have been dropped.",
+  ]);
 });

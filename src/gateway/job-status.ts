@@ -4,6 +4,8 @@
  *
  * - queued → running: `running` (not after an accepted Stop).
  * - queued → responding: an accepted Stop (`cancel`, `cancelTurn`).
+ * - queued or running → queued: `deferUnsubmitted` before prompt submission
+ *   when a managed access check is temporarily unavailable.
  * - running → responding: `respond` (throws `JobTransitionRefused` from
  *   another status), or `recover` after a restart.
  * - responding → done or failed: `finish`, after delivery or its last retry.

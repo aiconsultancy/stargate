@@ -783,9 +783,13 @@ export class IrcShip {
 
     const grants = this.managed;
 
-    const admit = checkedMessages(grants, lifetime.controller.signal, () => {
-      memberLog.warn("Managed IRC intake failed");
-    });
+    const admit = checkedMessages(
+      grants,
+      lifetime.controller.signal,
+      (message) => {
+        memberLog.warn(message);
+      },
+    );
 
     const client: IrcClient = new IrcClient(
       {

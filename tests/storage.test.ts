@@ -260,3 +260,42 @@ test("the delivery cursor and retry apply only to a stored reply", () => {
     store.close();
   }
 });
+
+test("access retries cannot requeue submitted input or rewind a reply", () => {
+  const store = openStore(":memory:");
+
+  try {
+    const id = queued(store);
+    expect(store.admission.deferUnsubmitted(id, 1, "queued")).toBe(true);
+    expect(store.running(id)).toBe(true);
+    expect(store.admission.deferUnsubmitted(id, 2, "queued")).toBe(false);
+    expect(store.admission.deferUnsubmitted(id, 2, "running")).toBe(true);
+    expect(store.ready("bot", 2, 1)[0]).toMatchObject({
+      status: "queued",
+      attempts: 2,
+    });
+    expect(store.running(id)).toBe(true);
+    store.started(id);
+    expect(store.admission.deferUnsubmitted(id, 3, "running")).toBe(false);
+    store.respond(id, ["done"]);
+    expect(store.admission.deferUnsubmitted(id, 3, "running")).toBe(false);
+    expect(store.retry(id, 3)).toBe(true);
+    expect(store.ready("bot", 3, 1)[0]).toMatchObject({
+      status: "responding",
+      attempts: 3,
+    });
+    const exhausted = queued(store, "exhausted");
+
+    for (let i = 0; i < 7; i++) {
+      expect(store.admission.deferUnsubmitted(exhausted, 4, "queued")).toBe(
+        true,
+      );
+    }
+
+    expect(store.admission.deferUnsubmitted(exhausted, 4, "queued")).toBe(
+      false,
+    );
+  } finally {
+    store.close();
+  }
+});

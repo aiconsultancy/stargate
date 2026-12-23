@@ -322,10 +322,18 @@ signing socket before accepting an incoming message, starting queued work
 and delivering replies. Incoming messages share a read started after a
 100 ms collection window. Up to 32 messages per account can wait. Once
 128 accounts are waiting, only known members can join the queue.
-Work and delivery always get a separate read.
+The same limits apply to replayed history. The gateway drops excess messages
+and logs a warning at most once per ten seconds. Check for missed requests
+after a busy reconnect. Work and delivery always get a separate read.
 The gateway checks the nonce, placement, server and account
 bindings. Missing, stale, ambiguous or unreadable grants deny the operation.
-There is no fallback to local lists. Synchronous checks within a delivery
+There is no fallback to local lists. A temporary outage clears the roster.
+The gateway drops unauthorised intake. For queued work or stored replies it
+retries a temporary read failure up to seven times with exponential backoff,
+sharing the delivery retry budget. Each attempt needs new grants. A stored
+reply resumes at its delivery cursor without running the prompt again.
+An explicit denial, invalid binding or revoked grant stops the request.
+Synchronous checks within a delivery
 also expire after ten seconds. An operator must check changes in officer
 placement or account ownership and restart before using a new binding.
 
