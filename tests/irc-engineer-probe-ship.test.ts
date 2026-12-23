@@ -180,9 +180,11 @@ test("busy while one probe is in flight", async () => {
   const release = Promise.withResolvers<string>();
 
   registration.engineerProbe.bind({
-    model: probeModel,
-    echo: async (_prompt, expected) =>
-      (await release.promise).includes(expected),
+    probe: {
+      model: probeModel,
+      echo: async (_prompt, expected) =>
+        (await release.promise).includes(expected),
+    },
     blocked: async () => false,
   });
 

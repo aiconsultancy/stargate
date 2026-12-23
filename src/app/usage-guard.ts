@@ -175,9 +175,13 @@ export function engineerProbeBackend(
 ) {
   const stateFile = guard?.enabled ? guard.stateFile : undefined;
 
+  const { probeModel, generateEcho } = backend;
+
   return {
-    model: backend.probeModel?.bind(backend),
-    echo: backend.generateEcho?.bind(backend),
+    probe:
+      probeModel && generateEcho
+        ? { model: probeModel.bind(backend), echo: generateEcho.bind(backend) }
+        : undefined,
     blocked: async (model: ModelRef) =>
       stateFile !== undefined &&
       (await crewUsageBlock(stateFile, `${model.providerID}/${model.id}`)) !==

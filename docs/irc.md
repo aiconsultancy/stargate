@@ -984,13 +984,19 @@ mirrored and never counts as activity. It answers only when all of these hold:
 It runs one tools-off, session-free generation with the fixed prompt "Repeat
 this exact string and nothing else <nonce>", limited to 20 seconds and
 cancelled when the connection is removed. The generation names its model
-explicitly, resolved when the probe runs: the pinned session's stored model
-(`backend.sessionID`; `stargate_model` switches change it), else the
-backend's `model`, which new sessions are created with, else the configured
-agent's model. `officerModel` is display metadata and plays no part. When no
-model resolves, the answer is `unknown,…,unsupported` without a model call
-(logged once), never `failed,…,model`; an error reading the session or agent
-is classified like a generation error. The nonce check runs on the raw
+explicitly, resolved when the probe runs. With a pinned session
+(`backend.sessionID`), that session's stored model is used
+(`stargate_model` switches change it); a pinned session that stores no model
+gives `unknown,…,unsupported`, because the model OpenCode itself would pick
+is not visible to Stargate, and nothing else is tried. Only without a pinned
+session: the backend's `model`, which new sessions are created with, else the
+configured agent's model, else `unknown,…,unsupported`. `officerModel` is
+display metadata and plays no part. `unsupported` comes without a model call
+and is logged once; it is never `failed,…,model`. An error reading the
+session or agent ends the probe without a model call: `failed,…,unreached`
+when the gateway's own OpenCode server cannot be reached, `unknown,…,timeout`
+when the deadline passes, otherwise `unknown` (`network` for a dropped
+connection, else `provider`). The nonce check runs on the raw
 reply inside the backend adapter, so credential redaction cannot remove it;
 the reply itself never leaves the adapter and is never logged or sent. The
 answer goes by private `TAGMSG` to the Engineer's verified nick as

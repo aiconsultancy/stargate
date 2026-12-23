@@ -3,6 +3,7 @@ import {
   BackendFailure,
   connectionFailure,
 } from "../../shared/request-failure";
+import type { ModelRef } from "../../backends/backend";
 import type { IrcClient } from "./client";
 import type { IrcMessage } from "./protocol";
 
@@ -36,24 +37,23 @@ export type EngineerProbeResult = {
 export const authVerdict: EngineerProbeVerdict = "unknown";
 
 /** A model as the backend names it; resolved once per probe. */
-type ModelRef = { providerID: string; id: string; variant?: string };
-
 /** The officer's side of a probe, bound by the runtime once its backend exists. */
 export type EngineerProbeBackend = {
   /**
-   * `AgentBackend.probeModel`: the model a live turn would use now. When it
-   * or `echo` is absent the backend cannot probe and the answer is
-   * `unsupported` without a model call.
+   * `AgentBackend.probeModel` and `generateEcho`, present together or not at
+   * all. Absent: the backend cannot probe, so the answer is `unsupported`
+   * without a model call.
    */
-  model: ((signal: AbortSignal) => Promise<ModelRef | undefined>) | undefined;
-  /** `AgentBackend.generateEcho` with that model. */
-  echo:
-    | ((
-        prompt: string,
-        expected: string,
-        model: ModelRef,
-        signal: AbortSignal,
-      ) => Promise<boolean>)
+  probe:
+    | {
+        model: (signal: AbortSignal) => Promise<ModelRef | undefined>;
+        echo: (
+          prompt: string,
+          expected: string,
+          model: ModelRef,
+          signal: AbortSignal,
+        ) => Promise<boolean>;
+      }
     | undefined;
   /** True while the usage guard pauses this model's provider. */
   blocked: (model: ModelRef) => Promise<boolean>;
@@ -155,16 +155,16 @@ export async function engineerProbe(
   /** Called when no model resolves (the answer is then `unsupported`). */
   unresolved: () => void = () => {},
 ): Promise<EngineerProbeResult> {
-  const { echo, model: resolve } = backend;
+  const { probe } = backend;
 
-  if (!echo || !resolve) {
+  if (!probe) {
     return unknown("unsupported");
   }
 
   let model: ModelRef | undefined;
 
   try {
-    model = await resolve(signal);
+    model = await probe.model(signal);
   } catch (error) {
     return classifyProbeFailure(error, signal);
   }
@@ -181,7 +181,7 @@ export async function engineerProbe(
   }
 
   try {
-    return (await echo(probePrompt(nonce), nonce, model, signal))
+    return (await probe.echo(probePrompt(nonce), nonce, model, signal))
       ? { verdict: "ok", reason: "ok" }
       : unknown("nonce");
   } catch (error) {

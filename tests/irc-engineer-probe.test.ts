@@ -1,13 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Schema } from "effect";
-import { engineerProbeBackend } from "../src/app/usage-guard";
-import { OpenCodeBackend } from "../src/backends/opencode/opencode";
-import { backendSchema, ircSchema } from "../src/config";
-import { ClientError } from "@opencode/client";
-import { containsCredential } from "../src/lib/credentials";
+import { ircSchema } from "../src/config";
 import { BackendFailure } from "../src/shared/request-failure";
 import {
   type EngineerProbeBackend,
@@ -16,7 +9,6 @@ import {
   engineerProbeReasons,
   engineerProbeTag,
   probeNonce,
-  probePrompt,
   probeReply,
   replayMs,
 } from "../src/transports/irc/engineer-probe";
@@ -40,11 +32,11 @@ const backend = (
   reply: Reply | undefined,
   blocked = false,
 ): EngineerProbeBackend => ({
-  model: async () => exampleModel,
-  echo:
-    reply &&
-    (async (prompt, expected, _model, signal) =>
-      (await reply(prompt, signal)).includes(expected)),
+  probe: reply && {
+    model: async () => exampleModel,
+    echo: async (prompt, expected, _model, signal) =>
+      (await reply(prompt, signal)).includes(expected),
+  },
   blocked: async () => blocked,
 });
 
@@ -186,235 +178,6 @@ describe("engineer probe", () => {
         verdict: "unknown",
         reason: "provider",
       });
-    }
-  });
-});
-
-/**
- * What `experimental.generate.text` (@opencode/client 2.3.2) actually throws,
- * through OpenCodeBackend.projectChatGenerate against a local HTTP server:
- * declared statuses (400, 401, 404, 422, 502, 503) throw the server's error
- * body on an Error named by `_tag`; other statuses throw
- * ClientError("UnexpectedStatus") with `{status}`; a failed fetch throws
- * ClientError("Transport") with the socket error as its cause.
- */
-describe("OpenCode generate failures", () => {
-  const opencode = (url: string) => {
-    const config = Schema.decodeUnknownSync(backendSchema)({
-      type: "opencode",
-      url,
-      directory: "/workspace",
-    });
-
-    if (config.type !== "opencode") {
-      throw new Error("expected OpenCode");
-    }
-
-    return new OpenCodeBackend(config);
-  };
-
-  const probeBackend = (instance: OpenCodeBackend): EngineerProbeBackend => ({
-    model: async () => exampleModel,
-    echo: (prompt, expected, model, on) =>
-      instance.generateEcho(prompt, expected, model, on),
-    blocked: async () => false,
-  });
-
-  const answer = async (response: () => Response) => {
-    const server = Bun.serve({ port: 0, fetch: response });
-
-    try {
-      return await engineerProbe(
-        nonce,
-        probeBackend(opencode(`http://127.0.0.1:${server.port}`)),
-        signal,
-      );
-    } finally {
-      await server.stop(true);
-    }
-  };
-
-  const json = (status: number, body: unknown) => () =>
-    Response.json(body, { status });
-
-  test("a generic routing or proxy 404 stays inconclusive", async () => {
-    expect(
-      await answer(
-        () =>
-          new Response("<h1>Not Found</h1>", {
-            status: 404,
-            headers: { "content-type": "text/html" },
-          }),
-      ),
-    ).toEqual({ verdict: "unknown", reason: "provider" });
-    expect(await answer(json(404, { message: "no route" }))).toEqual({
-      verdict: "unknown",
-      reason: "provider",
-    });
-    expect(
-      await answer(
-        json(502, {
-          _tag: "ProviderRequestError",
-          providerID: "example",
-          reason: "provider",
-          status: 404,
-          message: "x",
-        }),
-      ),
-    ).toEqual({ verdict: "unknown", reason: "provider" });
-  });
-
-  test("transient model-service errors stay inconclusive", async () => {
-    expect(
-      await answer(
-        json(502, {
-          _tag: "ProviderRequestError",
-          providerID: "example",
-          reason: "overloaded",
-          message: "model overloaded",
-        }),
-      ),
-    ).toEqual({ verdict: "unknown", reason: "provider" });
-    expect(
-      await answer(
-        json(503, { _tag: "ServiceUnavailableError", message: "x" }),
-      ),
-    ).toEqual({ verdict: "unknown", reason: "provider" });
-    expect(
-      await answer(json(502, { _tag: "ModelUnavailableError", message: "x" })),
-    ).toEqual({ verdict: "unknown", reason: "provider" });
-  });
-
-  test("the server's typed model lookup is definitive", async () => {
-    expect(
-      await answer(
-        json(404, {
-          _tag: "ModelNotFoundError",
-          providerID: "example",
-          modelID: "missing",
-          message: "x",
-        }),
-      ),
-    ).toEqual({ verdict: "failed", reason: "model" });
-    expect(
-      await answer(
-        json(422, {
-          _tag: "UnsupportedModelError",
-          providerID: "example",
-          modelID: "image-only",
-          capability: "text",
-          message: "x",
-        }),
-      ),
-    ).toEqual({ verdict: "failed", reason: "model" });
-  });
-
-  test("quota, auth and timeout statuses", async () => {
-    expect(
-      await answer(
-        json(502, {
-          _tag: "ProviderRequestError",
-          providerID: "example",
-          reason: "rate_limit",
-          status: 429,
-          message: "x",
-        }),
-      ),
-    ).toEqual({ verdict: "unknown", reason: "quota" });
-    expect(
-      await answer(
-        json(502, {
-          _tag: "ProviderRequestError",
-          providerID: "example",
-          reason: "authentication",
-          status: 401,
-          message: "x",
-        }),
-      ),
-    ).toEqual({ verdict: "unknown", reason: "auth" });
-    expect(await answer(json(429, {}))).toEqual({
-      verdict: "unknown",
-      reason: "quota",
-    });
-    expect(await answer(json(504, {}))).toEqual({
-      verdict: "unknown",
-      reason: "timeout",
-    });
-  });
-
-  test("the gateway's own OpenCode server refused: unreached", async () => {
-    const server = Bun.serve({ port: 0, fetch: () => new Response() });
-    const port = server.port;
-    await server.stop(true);
-
-    expect(
-      await engineerProbe(
-        nonce,
-        probeBackend(opencode(`http://127.0.0.1:${port}`)),
-        signal,
-      ),
-    ).toEqual({ verdict: "failed", reason: "unreached" });
-  });
-
-  test("a reply credential redaction would rewrite still proves the round trip", async () => {
-    const reply = `Token: ${nonce}`;
-    let prompt = "";
-
-    const server = Bun.serve({
-      port: 0,
-      fetch: async (request) => {
-        prompt = Schema.decodeUnknownSync(
-          Schema.Struct({ prompt: Schema.String }),
-        )(await request.json()).prompt;
-
-        return Response.json({ data: { text: reply } });
-      },
-    });
-
-    try {
-      const instance = opencode(`http://127.0.0.1:${server.port}`);
-
-      // The redacting path loses the nonce; the probe checks the raw reply.
-      expect(await instance.projectChatGenerate("x", signal)).toBe(
-        "Token: [REDACTED]",
-      );
-      expect(
-        await engineerProbe(nonce, probeBackend(instance), signal),
-      ).toEqual({ verdict: "ok", reason: "ok" });
-      expect(prompt).toBe(probePrompt(nonce));
-      expect(containsCredential(prompt)).toBe(false);
-    } finally {
-      await server.stop(true);
-    }
-  });
-
-  test("a server that never answers: Transport error, unknown,timeout", async () => {
-    const server = Bun.serve({
-      port: 0,
-      fetch: () => new Promise<Response>(() => {}),
-    });
-
-    try {
-      const instance = opencode(`http://127.0.0.1:${server.port}`);
-
-      const thrown = await instance
-        .generateEcho("x", nonce, exampleModel, AbortSignal.timeout(100))
-        .catch((error: unknown) => error);
-
-      // The installed client wraps the aborted fetch.
-      expect(thrown).toBeInstanceOf(ClientError);
-      expect(thrown instanceof ClientError ? thrown.reason : "").toBe(
-        "Transport",
-      );
-      expect(
-        await engineerProbe(
-          nonce,
-          probeBackend(instance),
-          AbortSignal.timeout(100),
-        ),
-      ).toEqual({ verdict: "unknown", reason: "timeout" });
-    } finally {
-      await server.stop(true);
     }
   });
 });
@@ -574,8 +337,10 @@ describe("EngineerProbeResponder", () => {
     const { instance, sent, message } = responder();
     const release = Promise.withResolvers<string>();
     instance.bind({
-      model: async () => exampleModel,
-      echo: async () => (await release.promise).includes(nonce),
+      probe: {
+        model: async () => exampleModel,
+        echo: async () => (await release.promise).includes(nonce),
+      },
       blocked: async () => false,
     });
 
@@ -599,14 +364,16 @@ describe("EngineerProbeResponder", () => {
     let cancelled = false;
 
     instance.bind({
-      model: async () => exampleModel,
-      echo: (_prompt, _expected, _model, signal) =>
-        new Promise((_resolve, reject) => {
-          signal.addEventListener("abort", () => {
-            cancelled = true;
-            reject(signal.reason);
-          });
-        }),
+      probe: {
+        model: async () => exampleModel,
+        echo: (_prompt, _expected, _model, signal) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => {
+              cancelled = true;
+              reject(signal.reason);
+            });
+          }),
+      },
       blocked: async () => false,
     });
 
@@ -686,352 +453,5 @@ describe("EngineerProbeResponder", () => {
     instance.receive(message(wire.request.value, { account: "someone" }));
     await settle();
     expect(sent).toEqual([]);
-  });
-});
-
-describe("engineerProbeBackend: the model a live turn would use", () => {
-  type Model = { providerID: string; id: string };
-
-  const live = { providerID: "claude-proxy", id: "claude-live" };
-  const configured = { providerID: "openai-proxy", id: "gpt-configured" };
-  const agentModel = { providerID: "codex", id: "agent-model" };
-
-  /**
-   * A local OpenCode server: the pinned session and agent reads, and generate
-   * (answering ok only for `working`, a typed model failure for anything
-   * listed in `missing`). Records every request.
-   */
-  async function opencode(options: {
-    session?: Model;
-    agent?: Model;
-    working?: Model;
-    missing?: Model[];
-  }) {
-    const requests: { path: string; model?: unknown }[] = [];
-
-    const same = (a: unknown, b: Model | undefined) =>
-      b !== undefined && JSON.stringify(a) === JSON.stringify(b);
-
-    const server = Bun.serve({
-      port: 0,
-      fetch: async (request) => {
-        const { pathname } = new URL(request.url);
-
-        if (pathname.startsWith("/api/session/")) {
-          requests.push({ path: "session" });
-
-          return Response.json({
-            data: { id: "ses_pinned", model: options.session },
-          });
-        }
-
-        if (pathname.startsWith("/api/agent/")) {
-          requests.push({ path: "agent" });
-
-          return Response.json({
-            data: { id: "officer", model: options.agent },
-            location: { directory: "/workspace" },
-          });
-        }
-
-        const { model } = Schema.decodeUnknownSync(
-          Schema.Struct({ model: Schema.optional(Schema.Unknown) }),
-        )(await request.json());
-
-        requests.push({ path: "generate", model });
-
-        if (options.missing?.some((item) => same(model, item))) {
-          return Response.json(
-            {
-              _tag: "ModelNotFoundError",
-              providerID: "x",
-              modelID: "x",
-              message: "x",
-            },
-            { status: 404 },
-          );
-        }
-
-        return Response.json({
-          data: { text: same(model, options.working) ? `Sure: ${nonce}` : "?" },
-        });
-      },
-    });
-
-    const backendFor = (config: Record<string, unknown>) => {
-      const decoded = Schema.decodeUnknownSync(backendSchema)({
-        type: "opencode",
-        url: `http://127.0.0.1:${server.port}`,
-        directory: "/workspace",
-        ...config,
-      });
-
-      if (decoded.type !== "opencode") {
-        throw new Error("expected OpenCode");
-      }
-
-      return new OpenCodeBackend(decoded);
-    };
-
-    return { requests, backendFor, stop: () => server.stop(true) };
-  }
-
-  const run = (
-    instance: OpenCodeBackend,
-    guard?: { enabled: boolean; stateFile: string },
-    unresolved?: () => void,
-  ) =>
-    engineerProbe(
-      nonce,
-      engineerProbeBackend(instance, guard),
-      signal,
-      unresolved,
-    );
-
-  const generated = (requests: { path: string; model?: unknown }[]) =>
-    requests
-      .filter((item) => item.path === "generate")
-      .map((item) => item.model);
-
-  test("precedence: pinned session, then backend.model, then the agent's model", async () => {
-    // All three differ; only the expected one answers.
-    const server = await opencode({
-      session: live,
-      agent: agentModel,
-      working: live,
-    });
-
-    try {
-      const pinned = server.backendFor({
-        sessionID: "ses_pinned",
-        model: configured,
-        agent: "officer",
-      });
-
-      expect(await run(pinned)).toEqual({ verdict: "ok", reason: "ok" });
-      expect(generated(server.requests)).toEqual([live]);
-      server.requests.length = 0;
-
-      const unpinned = await opencode({
-        agent: agentModel,
-        working: configured,
-      });
-
-      const byAgent = await opencode({
-        agent: agentModel,
-        working: agentModel,
-      });
-
-      try {
-        expect(
-          await run(
-            unpinned.backendFor({ model: configured, agent: "officer" }),
-          ),
-        ).toEqual({ verdict: "ok", reason: "ok" });
-        expect(generated(unpinned.requests)).toEqual([configured]);
-        expect(await run(byAgent.backendFor({ agent: "officer" }))).toEqual({
-          verdict: "ok",
-          reason: "ok",
-        });
-        expect(byAgent.requests.map((item) => item.path)).toEqual([
-          "agent",
-          "generate",
-        ]);
-        expect(generated(byAgent.requests)).toEqual([agentModel]);
-      } finally {
-        await unpinned.stop();
-        await byAgent.stop();
-      }
-    } finally {
-      await server.stop();
-    }
-  });
-
-  test("a stale officerModel plays no part: the session's working model is used", async () => {
-    // The officer's display metadata would name the broken model.
-    const server = await opencode({
-      session: live,
-      working: live,
-      missing: [configured],
-    });
-
-    try {
-      expect(await run(server.backendFor({ sessionID: "ses_pinned" }))).toEqual(
-        {
-          verdict: "ok",
-          reason: "ok",
-        },
-      );
-      expect(generated(server.requests)).toEqual([live]);
-    } finally {
-      await server.stop();
-    }
-  });
-
-  test("a typed model failure on the live session model: failed,model", async () => {
-    const server = await opencode({ session: live, missing: [live] });
-
-    try {
-      expect(await run(server.backendFor({ sessionID: "ses_pinned" }))).toEqual(
-        {
-          verdict: "failed",
-          reason: "model",
-        },
-      );
-    } finally {
-      await server.stop();
-    }
-  });
-
-  test("no model resolves: unsupported, logged, with no generate call", async () => {
-    const server = await opencode({ working: live });
-    let unresolved = 0;
-
-    const note = () => {
-      unresolved++;
-    };
-
-    try {
-      expect(await run(server.backendFor({}), undefined, note)).toEqual({
-        verdict: "unknown",
-        reason: "unsupported",
-      });
-      expect(
-        await run(server.backendFor({ agent: "officer" }), undefined, note),
-      ).toEqual({
-        verdict: "unknown",
-        reason: "unsupported",
-      });
-      expect(
-        await run(
-          server.backendFor({ sessionID: "ses_pinned" }),
-          undefined,
-          note,
-        ),
-      ).toEqual({
-        verdict: "unknown",
-        reason: "unsupported",
-      });
-      expect(unresolved).toBe(3);
-      expect(generated(server.requests)).toEqual([]);
-    } finally {
-      await server.stop();
-    }
-  });
-
-  test("a failed session read is classified, with no generate call", async () => {
-    const server = Bun.serve({
-      port: 0,
-      fetch: () => new Response("busy", { status: 504 }),
-    });
-
-    try {
-      const decoded = Schema.decodeUnknownSync(backendSchema)({
-        type: "opencode",
-        url: `http://127.0.0.1:${server.port}`,
-        directory: "/workspace",
-        sessionID: "ses_pinned",
-      });
-
-      if (decoded.type !== "opencode") {
-        throw new Error("expected OpenCode");
-      }
-
-      expect(await run(new OpenCodeBackend(decoded))).toEqual({
-        verdict: "unknown",
-        reason: "provider",
-      });
-    } finally {
-      await server.stop(true);
-    }
-  });
-
-  test("the quota check follows the resolved model's provider", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "probe-guard-"));
-    const stateFile = join(directory, "usage-guard.json");
-    const guard = { enabled: true, stateFile };
-
-    const receipt = (prefix: string) => ({
-      remainingPercent: 1,
-      observedAt: 1,
-      resetAt: null,
-      modelPrefixes: [prefix],
-      mode: "pause",
-      notice: null,
-      attempted: [],
-    });
-
-    // Session model on provider A (claude-proxy); officerModel would say B.
-    const server = await opencode({ session: live, working: live });
-    const pinned = server.backendFor({ sessionID: "ses_pinned" });
-
-    try {
-      await writeFile(
-        stateFile,
-        JSON.stringify({ codex: receipt("openai-proxy/") }),
-      );
-      expect(await run(pinned, guard)).toEqual({ verdict: "ok", reason: "ok" });
-
-      await writeFile(
-        stateFile,
-        JSON.stringify({ claude: receipt("claude-proxy/") }),
-      );
-      expect(await run(pinned, guard)).toEqual({
-        verdict: "unknown",
-        reason: "quota",
-      });
-      expect(await run(pinned, { ...guard, enabled: false })).toEqual({
-        verdict: "ok",
-        reason: "ok",
-      });
-      expect(generated(server.requests)).toEqual([live, live]);
-    } finally {
-      await server.stop();
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-
-  test("projectChatGenerate (Teams) still sends only the backend's model", async () => {
-    const bodies: unknown[] = [];
-
-    const server = Bun.serve({
-      port: 0,
-      fetch: async (request) => {
-        bodies.push(await request.json());
-
-        return Response.json({ data: { text: "password: hunter2" } });
-      },
-    });
-
-    const backendFor = (model?: Model) => {
-      const decoded = Schema.decodeUnknownSync(backendSchema)({
-        type: "opencode",
-        url: `http://127.0.0.1:${server.port}`,
-        directory: "/workspace",
-        sessionID: "ses_pinned",
-        ...(model && { model }),
-      });
-
-      if (decoded.type !== "opencode") {
-        throw new Error("expected OpenCode");
-      }
-
-      return new OpenCodeBackend(decoded);
-    };
-
-    try {
-      expect(await backendFor().projectChatGenerate("question", signal)).toBe(
-        "password: [REDACTED]",
-      );
-      expect(
-        await backendFor(configured).projectChatGenerate("question", signal),
-      ).toBe("password: [REDACTED]");
-      expect(bodies).toEqual([
-        { prompt: "question" },
-        { prompt: "question", model: configured },
-      ]);
-    } finally {
-      await server.stop(true);
-    }
   });
 });

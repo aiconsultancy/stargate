@@ -146,9 +146,11 @@ export interface AgentBackend {
   /** Generate isolated text without taking an officer turn or exposing its tools. */
   projectChatGenerate?(prompt: string, signal: AbortSignal): Promise<string>;
   /**
-   * The model a live turn would use now: the pinned session's stored model,
-   * else the configured model sessions are created with, else the configured
-   * agent's model. Undefined when none resolves.
+   * The model an Engineer probe names. With a pinned session: that session's
+   * stored model, or undefined when it stores none (OpenCode's own choice for
+   * a model-less root is not visible here, so nothing is guessed). Without a
+   * pinned session: the configured model new sessions are created with, else
+   * the configured agent's model, else undefined. Read errors are thrown.
    */
   probeModel?(signal: AbortSignal): Promise<ModelRef | undefined>;
   /**

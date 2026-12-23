@@ -190,11 +190,13 @@ test.skipIf(!existsSync(binary))(
     const prompts: string[] = [];
 
     registration.engineerProbe.bind({
-      model: async () => ({ providerID: "example", id: "model" }),
-      echo: async (prompt, expected) => {
-        prompts.push(prompt);
+      probe: {
+        model: async () => ({ providerID: "example", id: "model" }),
+        echo: async (prompt, expected) => {
+          prompts.push(prompt);
 
-        return `generated ${prompt.slice(-32)}`.includes(expected);
+          return `generated ${prompt.slice(-32)}`.includes(expected);
+        },
       },
       blocked: async () => false,
     });
