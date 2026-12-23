@@ -81,7 +81,9 @@ async function officer(raw: Record<string, unknown> = {}) {
   };
 
   registration.engineerProbe.bind(
-    engineerProbeBackend({ generateEcho }, undefined, registration.backend),
+    engineerProbeBackend({ generateEcho }, undefined, registration.backend, {
+      model: "claude-proxy/claude-example",
+    }),
   );
 
   fake.setUser("engineer", "chief-engineer");
@@ -224,6 +226,7 @@ test("a usage guard cutoff answers quota without a model call", async () => {
       { generateEcho },
       { enabled: true, stateFile },
       backend,
+      undefined,
     ),
   );
 

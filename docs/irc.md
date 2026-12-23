@@ -983,7 +983,11 @@ mirrored and never counts as activity. It answers only when all of these hold:
 
 It runs one tools-off, session-free generation with the fixed prompt "Repeat
 this exact string and nothing else <nonce>", limited to 20 seconds and
-cancelled when the connection is removed. The nonce check runs on the raw
+cancelled when the connection is removed. The generation names the officer's
+live-turn model explicitly: the backend's `model` when set, otherwise
+`officerModel.model` (`<provider>/<model>`). Without either, or with an
+`officerModel` that has no provider, the answer is `unknown,…,unsupported`
+without a model call, never `failed,…,model`. The nonce check runs on the raw
 reply inside the backend adapter, so credential redaction cannot remove it;
 the reply itself never leaves the adapter and is never logged or sent. The
 answer goes by private `TAGMSG` to the Engineer's verified nick as
@@ -991,7 +995,8 @@ answer goes by private `TAGMSG` to the Engineer's verified nick as
 
 - `ok,…,ok` when the reply contains the nonce, otherwise `unknown,…,nonce`.
 - `unknown,…,quota` without a model call while the gateway's usage guard
-  pauses the officer's provider (or its policy is unreadable).
+  pauses that model's provider (or its policy is unreadable); a pause on
+  another provider does not block the probe.
 - `failed,…,model` only for OpenCode's typed model lookup failures
   (`ModelNotFoundError`, `UnsupportedModelError`, `ProviderNotFoundError`);
   a bare HTTP 404 from a route or proxy and other provider errors are

@@ -143,13 +143,14 @@ export interface AgentBackend {
   /** Generate isolated text without taking an officer turn or exposing its tools. */
   projectChatGenerate?(prompt: string, signal: AbortSignal): Promise<string>;
   /**
-   * The same isolated generation; true when the raw reply contains
-   * `expected`. The reply never leaves the adapter and is never redacted
-   * before the check.
+   * The same isolated generation with this exact `model`; true when the raw
+   * reply contains `expected`. The reply never leaves the adapter and is
+   * never redacted before the check.
    */
   generateEcho?(
     prompt: string,
     expected: string,
+    model: { providerID: string; id: string },
     signal: AbortSignal,
   ): Promise<boolean>;
 

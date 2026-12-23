@@ -703,9 +703,13 @@ export class OpenCodeBackend implements AgentBackend {
     }
   }
 
-  private generateText(prompt: string, signal: AbortSignal) {
+  private generateText(
+    prompt: string,
+    signal: AbortSignal,
+    model = this.config.model,
+  ) {
     return this.client.experimental.generate
-      .text({ prompt, model: this.config.model }, { signal })
+      .text({ prompt, model }, { signal })
       .catch((error: unknown) => {
         throw generateFailure(error);
       });
@@ -721,9 +725,12 @@ export class OpenCodeBackend implements AgentBackend {
   public async generateEcho(
     prompt: string,
     expected: string,
+    model: { providerID: string; id: string },
     signal: AbortSignal,
   ) {
-    return (await this.generateText(prompt, signal)).text.includes(expected);
+    return (await this.generateText(prompt, signal, model)).text.includes(
+      expected,
+    );
   }
 
   public async cronEvaluate(
