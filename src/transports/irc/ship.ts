@@ -57,6 +57,7 @@ import { type CrewLink, crewLink } from "./crew-link";
 import { CrewQuestionGateway } from "./crew-question-gateway";
 import { IrcDelivery, type IrcFiles } from "./delivery";
 import { copyTag, copyText, isOwnDmCopy } from "./dm-copies";
+import { EngineerProbeResponder } from "./engineer-probe";
 import { Filehost, filehostURL } from "./filehost";
 import {
   type IrcMessage,
@@ -89,6 +90,8 @@ export type IrcRegistration = IrcMember & {
   /** Set by the runtime: stop the active turn of one request. */
   stopTurn?: (conversation: string, thread: string) => boolean;
   assignmentCapacity?: (signal: AbortSignal) => Promise<boolean>;
+  /** Answers the Chief Engineer's private probe; the runtime binds a backend. */
+  engineerProbe: EngineerProbeResponder;
   operatorQuestion?: (
     actor: string,
     text: string,
@@ -964,17 +967,26 @@ export class IrcShip {
             return;
           }
 
-          if (
-            message.command === "TAGMSG" &&
-            message.tags.has(assignmentCapacityTag)
-          ) {
+          // TAGMSG controls claimed by their tag: never mirrored or a turn.
+          const control = [
+            {
+              claims: (m: IrcMessage) =>
+                m.command === "TAGMSG" && m.tags.has(assignmentCapacityTag),
+              receive: (m: IrcMessage) => {
+                this.receiveAssignmentCapacity(
+                  registration,
+                  identity,
+                  client,
+                  m,
+                );
+              },
+            },
+            registration.engineerProbe,
+          ].find((handler) => handler.claims(message));
+
+          if (control) {
             if (!replay) {
-              this.receiveAssignmentCapacity(
-                registration,
-                identity,
-                client,
-                message,
-              );
+              control.receive(message);
             }
 
             return;
@@ -1132,6 +1144,13 @@ export class IrcShip {
           reactions: config.features.reactions,
         },
         (thread) => this.store.irc.ircReplyParent(key, thread),
+      ),
+      engineerProbe: new EngineerProbeResponder(
+        client,
+        () =>
+          member.role === "captain" ? this.config.engineerProbe : undefined,
+        AbortSignal.any([this.controller.signal, lifetime.controller.signal]),
+        memberLog,
       ),
       filehost,
       client,

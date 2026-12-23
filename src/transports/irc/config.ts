@@ -410,6 +410,19 @@ export function createIrcConfig<
     }).pipe(settingsDefault({ sessions: false, ircCopies: false })),
     backend: backendSchema,
     officerModel: Schema.optional(officerModelSchema),
+    /**
+     * Chief Engineer round-trip probe (off when absent): answer a private
+     * `+stargate/engineer-probe` TAGMSG from this account only.
+     */
+    engineerProbe: Schema.optional(
+      settingsStruct({
+        account: ircAccount,
+        minIntervalSeconds: Schema.Finite.check(Schema.isInt())
+          .check(Schema.isGreaterThanOrEqualTo(10))
+          .check(Schema.isLessThanOrEqualTo(3600))
+          .pipe(settingsDefault(60)),
+      }),
+    ),
     fleetPolicy: Schema.optional(fleetPolicySchema),
     fleetControl: Schema.optional(fleetControlSchema),
     concurrency: Schema.Finite.check(Schema.isInt())
@@ -555,7 +568,39 @@ export function createIrcConfig<
     return { ...config, access, channels, features };
   }
 
+  /**
+   * The probe needs OpenCode generation and an account that is not the ship's
+   * or a crew member's. A separate check: the main one is at its size limit.
+   */
+  const engineerProbeCheck = settingsCheck((configured: IrcConfig, context) => {
+    const probe = configured.engineerProbe;
+
+    if (probe && configured.backend.type !== "opencode") {
+      context.addIssue({
+        code: "custom",
+        path: ["engineerProbe"],
+        message:
+          "engineerProbe needs an OpenCode backend, which can generate without a session",
+      });
+    }
+
+    const own = [
+      configured.account,
+      ...configured.crew.map((member) => member.account),
+    ];
+
+    if (probe && own.some((account) => fold(account) === fold(probe.account))) {
+      context.addIssue({
+        code: "custom",
+        path: ["engineerProbe", "account"],
+        message:
+          "engineerProbe.account must be the Chief Engineer's account, not this ship's or a crew member's",
+      });
+    }
+  });
+
   const ircSchema = ircConfiguredSchema.check(
+    engineerProbeCheck,
     settingsCheck((configured, context) => {
       const irc = effectiveIrcConfig(configured);
 

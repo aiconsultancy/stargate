@@ -957,6 +957,55 @@ offer is recorded only in `fleetChannels.command` when that is set. The
 same marker from any other account is an ordinary peer message. See that
 page for the markers, the answer tool and the limits.
 
+### Chief Engineer probe
+
+Set `engineerProbe: {"account": "engineer", "minIntervalSeconds": 60}` on an
+IRC registration with an OpenCode backend to let the Chief Engineer check a
+live officer round trip. Absent means off: the tag is not special and the
+message takes the ordinary path. `minIntervalSeconds` is 10 to 3600 (default
+60). Configuration loading rejects another backend type, and an account that
+is the ship's own or one of its crew. The wire values are in
+`tests/fixtures/engineer-probe-wire.json`, shared with the installer.
+
+The captain claims only a private `TAGMSG` to its own nick that carries
+`+stargate/engineer-probe`; a claimed message never starts a turn, is never
+mirrored and never counts as activity. It answers only when all of these hold:
+
+- the server `account` tag is `engineerProbe.account` (Stargate always
+  negotiates `account-tag`);
+- the server `time` tag is less than 30 seconds from now. A request without
+  one, from a server without `server-time`, is treated as stale and gets no
+  answer; Stargate logs this once per connection;
+- the value is `ask,<32 lowercase hex>` and the nonce was not used in the last
+  10 minutes. Every fresh request from that account uses up its nonce for 10
+  minutes, even one that gets no answer (at most 256 are remembered);
+- the gateway has bound the officer's backend (it logs once if not).
+
+It runs one tools-off, session-free generation with the fixed prompt "Repeat
+this exact string and nothing else <nonce>", limited to 20 seconds and
+cancelled when the connection is removed. The nonce check runs on the raw
+reply inside the backend adapter, so credential redaction cannot remove it;
+the reply itself never leaves the adapter and is never logged or sent. The
+answer goes by private `TAGMSG` to the Engineer's verified nick as
+`<ok|unknown|failed>,<nonce>,<reason>`:
+
+- `ok,…,ok` when the reply contains the nonce, otherwise `unknown,…,nonce`.
+- `unknown,…,quota` without a model call while the gateway's usage guard
+  pauses the officer's provider (or its policy is unreadable).
+- `failed,…,model` only for OpenCode's typed model lookup failures
+  (`ModelNotFoundError`, `UnsupportedModelError`, `ProviderNotFoundError`);
+  a bare HTTP 404 from a route or proxy and other provider errors are
+  `unknown,…,provider`.
+- `failed,…,unreached` when no connection to the gateway's own OpenCode
+  server could be made (refused, unresolvable or unroutable).
+- `unknown,…,timeout` when the 20 seconds run out, and `unknown` with
+  `auth`, `quota`, `timeout`, `network` or `provider` for the other failures;
+  `unsupported` for a backend without session-free generation.
+
+The interval runs from the start of the last probe. While one probe runs, or
+within the interval, up to three requests get `unknown,<nonce>,busy` without a
+model call; further ones get no answer until the next probe runs.
+
 ## Decision questions
 
 A captain can record a multiple-choice proposal in the Subspace tracker and

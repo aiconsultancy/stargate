@@ -123,7 +123,7 @@ import {
 } from "../notifications/ingest/slack";
 import { PairingUI } from "../transports/slack/pairing";
 import { PeerDirectory } from "../gateway/peers";
-import { quotaWorkers } from "./usage-guard";
+import { engineerProbeBackend, quotaWorkers } from "./usage-guard";
 import { type Identity, botKey, isAllowedChannel } from "../gateway/routing";
 import {
   SlackConnection,
@@ -593,10 +593,15 @@ function wireIrcGateway(
   registration: IrcRegistration,
   gateway: Gateway,
   backend: AgentBackend,
+  config: Pick<Config, "usageGuard">,
 ) {
   if (backend.assignmentCapacity) {
     registration.assignmentCapacity = backend.assignmentCapacity.bind(backend);
   }
+
+  registration.engineerProbe.bind(
+    engineerProbeBackend(backend, config.usageGuard, registration.backend),
+  );
 
   registration.stopTurn = (conversation, thread) =>
     gateway.stopTurn(conversation, thread);
@@ -1347,7 +1352,7 @@ export function serve(
             drain,
           );
 
-          wireIrcGateway(registration, gateway, resource.backend);
+          wireIrcGateway(registration, gateway, resource.backend, config);
 
           return {
             registration,
