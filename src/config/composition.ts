@@ -34,7 +34,11 @@ import {
   quotaWatchSchema,
   usageGuardSchema,
 } from "../backends/quota/quota-watch";
-import { checkStatusBindings, decodeSettings } from "./settings-errors";
+import {
+  checkManagedIrc,
+  checkStatusBindings,
+  decodeSettings,
+} from "./settings-errors";
 import {
   type SubspaceAgentsConfig,
   absolutePath,
@@ -790,6 +794,8 @@ const configCheck = (liveNotificationPolicy = false) =>
       context,
     ) => {
       checkIncidentMonitoring(incidentMonitoring, agentDispatch, context);
+
+      checkManagedIrc(irc, teams, subspaceAgents, context);
 
       if (subspaceAgents?.enabled) {
         for (const [path, message] of subspaceAgentsIssues(subspaceAgents, [

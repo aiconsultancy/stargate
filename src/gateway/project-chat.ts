@@ -59,6 +59,49 @@ type Command =
 
 type QuestionInput = { questionId: string; messageId?: string };
 
+type SignedRequest = {
+  route: Route;
+  message: ProjectQuestionTarget;
+  key: ReturnType<typeof createPrivateKey>;
+  headers: Headers;
+  signal: AbortSignal;
+};
+
+type Permission = "enquiry" | "order" | "advice";
+
+type QuestionAction =
+  | "prepare-question"
+  | "claim-question"
+  | "question-delivery"
+  | "record-question";
+
+type Action = Command["action"] | QuestionAction;
+
+type AccessQuery = { action: "access"; permission: Permission };
+
+type Operation<A extends string = Action> = SignedRequest & {
+  purpose: string;
+  command: {
+    action: A;
+    input: Command["input"] | QuestionInput | { topic: string };
+  };
+  admissionId?: string;
+};
+
+const permissionFor: Record<Exclude<Action, "pair">, Permission> = {
+  status: "enquiry",
+  check: "enquiry",
+  conversation: "enquiry",
+  "prepare-question": "enquiry",
+  "claim-question": "enquiry",
+  "question-delivery": "enquiry",
+  "record-question": "enquiry",
+  advice: "advice",
+  reply: "order",
+  "draft-document": "order",
+  "issue-request": "order",
+};
+
 type QuestionPost = { notSent: true } | { messageId: string };
 
 type QuestionRecovery = {
@@ -100,6 +143,7 @@ export const isExplicitProjectCommand = (text: string) =>
 
 const operationResult = Schema.Struct({
   outcome: Schema.String,
+  project: Schema.optional(Schema.String),
   canWrite: Schema.optional(Schema.NullOr(Schema.Boolean)),
   admissionId: Schema.optional(Schema.NullOr(Schema.String)),
   issuedId: Schema.optional(Schema.NullOr(Schema.String)),
@@ -128,6 +172,11 @@ class ProjectChatError extends Error {
     super(accessDenied ? chatPermissionDenied : unavailable);
   }
 }
+
+const accessFailure = (error: unknown) =>
+  error instanceof ProjectChatError && error.accessDenied
+    ? chatPermissionDenied
+    : unavailable;
 
 function parseCommand(message: ProjectChatMessage): Command | undefined {
   const text = message.text.trim().replace(/^\/project\s+/i, "");
@@ -195,7 +244,22 @@ function projectCommand(
   message: ProjectChatMessage,
   recovery: ProjectChatRecovery | undefined,
   conversation: ProjectConversation | undefined,
-): Command | undefined {
+  permissions: Route["permissions"],
+): Command | AccessQuery | undefined {
+  if (permissions) {
+    const permission = /^\/project access (enquiry|order|advice)$/i
+      .exec(message.text.trim())?.[1]
+      ?.toLowerCase();
+
+    if (
+      permission === "enquiry" ||
+      permission === "order" ||
+      permission === "advice"
+    ) {
+      return { action: "access", permission };
+    }
+  }
+
   const known = parseCommand(message) ?? recovery?.plan;
 
   if (known) {
@@ -304,17 +368,14 @@ export class ProjectChatAccess {
 
     if (
       route?.handler !== "agent" ||
+      route.permissions ||
       message.conversationKind !== "groupChat"
     ) {
       return chatPermissionDenied;
     }
 
     try {
-      const key = createPrivateKey(
-        await readFile(this.settings.signingKeyPath, { signal }),
-      );
-
-      const headers = await this.headers(signal);
+      const { key, headers } = await this.credentials(signal);
 
       const { outcome, status, canWrite } = await this.call({
         route,
@@ -341,9 +402,25 @@ export class ProjectChatAccess {
 
       return unavailable;
     } catch (error) {
-      return error instanceof ProjectChatError && error.accessDenied
-        ? chatPermissionDenied
-        : unavailable;
+      return accessFailure(error);
+    }
+  }
+
+  private async accessQuery(
+    route: Route,
+    message: ProjectChatMessage,
+    signal: AbortSignal,
+    query: Permission,
+  ) {
+    try {
+      const { project } = await this.authorise(
+        { route, message, ...(await this.credentials(signal)), signal },
+        query,
+      );
+
+      return `${project} permits this ${query}. Each action still needs its own checks.`;
+    } catch (error) {
+      return accessFailure(error);
     }
   }
 
@@ -355,16 +432,44 @@ export class ProjectChatAccess {
   ): Promise<string | undefined> {
     const route = this.routes.get(message.conversationId);
 
-    let command = projectCommand(message, recovery, conversation);
-
     if (!route) {
       return chatPermissionDenied;
     }
+
+    const command = projectCommand(
+      message,
+      recovery,
+      conversation,
+      route.permissions,
+    );
 
     if (!command) {
       return help;
     }
 
+    return this.applyCommand(
+      route,
+      message,
+      signal,
+      command,
+      recovery,
+      conversation,
+    );
+  }
+
+  private async applyCommand(
+    route: Route,
+    message: ProjectChatMessage,
+    signal: AbortSignal,
+    initial: Command | AccessQuery,
+    recovery?: ProjectChatRecovery,
+    conversation?: ProjectConversation,
+  ) {
+    if (initial.action === "access") {
+      return this.accessQuery(route, message, signal, initial.permission);
+    }
+
+    let command = initial;
     let mutates = isWrite(command);
 
     const checkpoint = recovery?.checkpoint;
@@ -387,11 +492,7 @@ export class ProjectChatAccess {
     this.active.add(activeKey);
 
     try {
-      const key = createPrivateKey(
-        await readFile(this.settings.signingKeyPath, { signal }),
-      );
-
-      const headers = await this.headers(signal);
+      const { key, headers } = await this.credentials(signal);
 
       const perform = (
         purpose: string,
@@ -537,9 +638,7 @@ export class ProjectChatAccess {
         "I could not confirm delivery of this project question. Check for the original question message."
       );
     } catch (error) {
-      return error instanceof ProjectChatError && error.accessDenied
-        ? chatPermissionDenied
-        : unavailable;
+      return accessFailure(error);
     }
   }
 
@@ -690,13 +789,9 @@ export class ProjectChatAccess {
       throw new ProjectChatError(true);
     }
 
-    const key = createPrivateKey(
-      await readFile(this.settings.signingKeyPath, { signal }),
-    );
+    const { key, headers } = await this.credentials(signal);
 
-    const headers = await this.headers(signal);
-
-    return (purpose: string, input: QuestionInput) =>
+    return (purpose: QuestionAction, input: QuestionInput) =>
       this.call({
         route,
         purpose,
@@ -706,6 +801,14 @@ export class ProjectChatAccess {
         headers,
         signal,
       });
+  }
+
+  private async credentials(signal: AbortSignal) {
+    const key = createPrivateKey(
+      await readFile(this.settings.signingKeyPath, { signal }),
+    );
+
+    return { key, headers: await this.headers(signal) };
   }
 
   private async headers(signal: AbortSignal) {
@@ -737,16 +840,46 @@ export class ProjectChatAccess {
     return headers;
   }
 
-  private async call(input: {
-    route: Route;
-    purpose: string;
-    message: ProjectQuestionTarget;
-    command: { action: string; input: Command["input"] | QuestionInput };
-    admissionId?: string;
-    key: ReturnType<typeof createPrivateKey>;
-    headers: Headers;
-    signal: AbortSignal;
-  }) {
+  private async authorise(request: SignedRequest, action: Permission) {
+    const topic = request.route.permissions?.adviceTopic;
+
+    if (action === "advice" && !topic) {
+      throw new ProjectChatError(true);
+    }
+
+    const result = await this.send({
+      ...request,
+      purpose: "authorise",
+      command: {
+        action,
+        input: action === "advice" && topic ? { topic } : null,
+      },
+    });
+
+    if (
+      result.outcome !== "allowed" ||
+      !result.project ||
+      typeof result.canWrite !== "boolean" ||
+      (action === "order" && !result.canWrite)
+    ) {
+      throw new ProjectChatError(true);
+    }
+
+    return result;
+  }
+
+  private async call(input: Operation) {
+    const { route, message, key, headers, signal, command } = input;
+
+    if (route.permissions && command.action !== "pair") {
+      const action = permissionFor[command.action];
+      await this.authorise({ route, message, key, headers, signal }, action);
+    }
+
+    return this.send(input);
+  }
+
+  private async send(input: Operation<Action | Permission>) {
     const {
       route,
       purpose,

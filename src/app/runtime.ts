@@ -465,6 +465,9 @@ function registrationBackends(
       irc: (irc: IrcConfig, store: Store) =>
         (dependencies.irc ?? IrcShip.create)(irc, store, log, {
           subspaceUpload: bridged.upload,
+          ...(irc.fleetPolicy?.permissionSource && {
+            grants: bridged.ircGrants?.(irc),
+          }),
         }),
       /** Only a captain that is not a rear admiral collects its crew. */
       create: async (
@@ -534,7 +537,10 @@ function subspaceAgents(
   log: Logger,
   dependencies: RuntimeDependencies,
 ): Effect.Effect<
-  Pick<SubspaceAgentsRuntime, "backend" | "upload" | "turn" | "renew">,
+  Pick<
+    SubspaceAgentsRuntime,
+    "backend" | "upload" | "turn" | "renew" | "ircGrants"
+  >,
   never,
   Scope.Scope
 > {

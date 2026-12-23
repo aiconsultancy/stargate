@@ -304,6 +304,45 @@ OpenCode queues a turn that arrives while the other transport's turn runs;
 its time limit includes that wait. Crew results return to the transport of
 the request that dispatched them.
 
+## Managed IRC access
+
+Standalone registrations keep their local account lists. For a managed
+OpenCode officer, enrol the officer through [Subspace](subspace-agents.md)
+with a unique matching `ircNick`, rank and signing `socketPath`. Use an IRC
+server that reserves authenticated accounts for their owners. Its host, port
+and TLS setting must match the fleet record. Set this registration's
+`fleetPolicy.permissionSource` to `"subspace"`. Omit `humanAccounts`,
+`agentAccounts`, `access.allowedAccounts` and `access.peerCaptains`. Use a
+single captain or rear admiral per registration, without IRC crew accounts.
+Restart the gateway to change a managed registration.
+
+The gateway reads `/api/v1/me` and
+`/api/v1/fleets/{fleetId}/irc-grants?nonce={uuid}` through the officer's
+signing socket before accepting an incoming message, starting queued work
+and delivering replies. Incoming messages share a read started after a
+100 ms collection window. Up to 32 messages per account can wait. Once
+128 accounts are waiting, only known members can join the queue.
+The same limits apply to replayed history. The gateway drops excess messages
+and logs a warning at most once per ten seconds. Check for missed requests
+after a busy reconnect. Work and delivery always get a separate read.
+The gateway checks the nonce, placement, server and account
+bindings. Missing, stale, ambiguous or unreadable grants deny the operation.
+There is no fallback to local lists. A temporary outage clears the roster.
+The gateway drops unauthorised intake. For queued work or stored replies it
+retries a temporary read failure up to seven times with exponential backoff,
+sharing the delivery retry budget. Each attempt needs new grants. A stored
+reply resumes at its delivery cursor without running the prompt again.
+An explicit denial, invalid binding or revoked grant stops the request.
+Synchronous checks within a delivery
+also expire after ten seconds. An operator must check changes in officer
+placement or account ownership and restart before using a new binding.
+
+Only granted admirals and fleet administrators enter as humans. Enrolled
+captains and rear admirals remain agents. A grant does not change channel
+denials, wake rules, project membership, tool rights or approval rights.
+Test with a disposable member, revoke the grant during a turn and confirm the
+member receives no reply and cannot start another turn.
+
 ## Access
 
 `access.peerTurnsPerHour` overrides the default of 30 peer turns per receiving

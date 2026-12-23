@@ -52,6 +52,11 @@ import {
   type IrcTiming,
   Recent,
 } from "./client";
+import {
+  type GrantReader,
+  ManagedAccess,
+  checkedMessages,
+} from "./managed-access";
 import { clientPem } from "./client-pem";
 import { type CrewLink, crewLink } from "./crew-link";
 import { CrewQuestionGateway } from "./crew-question-gateway";
@@ -168,6 +173,7 @@ export function ircKey(
 }
 
 type ShipOptions = {
+  grants?: GrantReader | undefined;
   env?: NodeJS.ProcessEnv;
   timing?: Partial<IrcTiming>;
   readyMs?: number;
@@ -385,8 +391,11 @@ export class IrcShip {
   /** IRC sessions bound in this process. */
   private readonly bound = new Set<string>();
 
+  private readonly managed: ManagedAccess | undefined;
+  private config: IrcConfig;
+
   private constructor(
-    private config: IrcConfig,
+    input: IrcConfig,
     private readonly store: Store,
     private readonly log: Logger,
     private readonly ca: string | undefined,
@@ -396,6 +405,16 @@ export class IrcShip {
     >,
     private readonly options: ShipOptions,
   ) {
+    if (input.fleetPolicy?.permissionSource) {
+      if (!options.grants) {
+        throw new Error("Missing managed IRC grants");
+      }
+
+      this.managed = new ManagedAccess(options.grants);
+    }
+
+    const config = this.managed?.bind(input) ?? input;
+    this.config = config;
     const env = options.env ?? process.env;
     // Only an opted-in registration ever calls the crew plugin.
     this.link =
@@ -551,6 +570,10 @@ export class IrcShip {
   ): Promise<IrcReload> {
     const next = effectiveIrcConfig(nextInput);
     const base = this.config;
+
+    if (this.managed || next.fleetPolicy?.permissionSource) {
+      throw new Error("Managed IRC requires a restart");
+    }
 
     if (next.id !== base.id) {
       throw new Error("IRC registration ID changed; restart required");
@@ -758,6 +781,16 @@ export class IrcShip {
     const lastStatus = new Map<string, number>();
     const ca = this.ca;
 
+    const grants = this.managed;
+
+    const admit = checkedMessages(
+      grants,
+      lifetime.controller.signal,
+      (message) => {
+        memberLog.warn(message);
+      },
+    );
+
     const client: IrcClient = new IrcClient(
       {
         host: config.server.host,
@@ -797,7 +830,7 @@ export class IrcShip {
       },
       {
         // Chathistory replays use the same rules; event IDs deduplicate.
-        message: (message, replay) => {
+        message: admit((message, replay) => {
           const strict = this.config.access.channelRequests === "nick-mention";
 
           if (
@@ -1021,7 +1054,7 @@ export class IrcShip {
           } else {
             this.receive(identity, client, message, attachments, replay);
           }
-        },
+        }),
         ownChannelMessage: (message) => {
           if (
             !detached() &&
@@ -1156,6 +1189,10 @@ export class IrcShip {
       client,
       log: memberLog,
     };
+
+    if (grants) {
+      registration.transport.refreshAccess = (signal) => grants.refresh(signal);
+    }
 
     return { registration, lifetime };
   }

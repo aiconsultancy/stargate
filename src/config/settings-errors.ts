@@ -1,5 +1,9 @@
 import { Predicate, Result, Schema, type SchemaAST, SchemaIssue } from "effect";
-import { type SubspaceAgentsConfig, settingsIssues } from "./settings-schema";
+import {
+  type SubspaceAgentsConfig,
+  managedOfficer,
+  settingsIssues,
+} from "./settings-schema";
 
 type Issue = ReturnType<typeof settingsIssues>["issues"][number];
 
@@ -203,6 +207,44 @@ export function checkStatusBindings(
           "Channel status names an unknown work registration",
         ]);
       }
+    }
+  }
+}
+
+export function checkManagedIrc(
+  irc: readonly {
+    account: string;
+    fleetPolicy?:
+      | { role: string; permissionSource?: string | undefined }
+      | undefined;
+  }[],
+  teams: readonly {
+    fleetPolicy?: { permissionSource?: string | undefined } | undefined;
+  }[],
+  subspaceAgents: SubspaceAgentsConfig | undefined,
+  context: { addIssue(issue: { code: "custom"; message: string }): void },
+) {
+  if (teams.some((team) => team.fleetPolicy?.permissionSource)) {
+    context.addIssue({
+      code: "custom",
+      message: "Managed fleet permissions are only supported on IRC",
+    });
+  }
+
+  for (const entry of irc) {
+    if (!entry.fleetPolicy?.permissionSource) {
+      continue;
+    }
+
+    if (
+      !subspaceAgents?.enabled ||
+      !managedOfficer(entry, subspaceAgents.officers)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Managed IRC requires a unique matching Subspace officer and signing socket",
+      });
     }
   }
 }

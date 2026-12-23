@@ -101,7 +101,7 @@ export class Store {
   private readonly captainTranscripts: CaptainTranscriptRecords;
   private readonly ircAdmission: IrcAdmission;
   private readonly db: Database;
-  private readonly admission: QueueAdmission;
+  public readonly admission: QueueAdmission;
   public readonly updateNotices: UpdateNotices;
   public constructor(
     path: string,
