@@ -141,6 +141,16 @@ export type Transcript = {
 /** A model as OpenCode names it. */
 export type ModelRef = { providerID: string; id: string; variant?: string };
 
+/**
+ * From `generateEcho`: the model is unavailable to the stateless generation
+ * but listed at the officer's directory, so the probe cannot reach it.
+ */
+export class ModelOutOfReach extends Error {
+  public constructor() {
+    super("Model is listed only at the officer's location");
+  }
+}
+
 /** Adapters own their sessions; the gateway owns Slack and durable routing. */
 export interface AgentBackend {
   /** Generate isolated text without taking an officer turn or exposing its tools. */

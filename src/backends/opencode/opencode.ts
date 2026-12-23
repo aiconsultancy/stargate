@@ -28,6 +28,7 @@ import {
   type ActivityRequest,
   type AgentBackend,
   type BackendContext,
+  ModelOutOfReach,
   type ModelRef,
   type PromptSourceContext,
   type SteerInput,
@@ -717,7 +718,7 @@ export class OpenCodeBackend implements AgentBackend {
   private generateText(
     prompt: string,
     signal: AbortSignal,
-    model = this.config.model,
+    model: ModelRef | undefined = this.config.model,
   ) {
     return this.client.experimental.generate
       .text({ prompt, model }, { signal })
@@ -734,8 +735,8 @@ export class OpenCodeBackend implements AgentBackend {
   }
 
   public async probeModel(signal: AbortSignal): Promise<ModelRef | undefined> {
-    // An operator-selected root keeps its stored model; stargate_model
-    // Switch changes it there.
+    // An operator-selected root keeps its stored model.
+    // The stargate_model switch changes that model.
     if (this.sessionID) {
       return modelRef(
         (
@@ -774,9 +775,37 @@ export class OpenCodeBackend implements AgentBackend {
     model: ModelRef,
     signal: AbortSignal,
   ) {
-    return (await this.generateText(prompt, signal, model)).text.includes(
-      expected,
-    );
+    try {
+      return (await this.generateText(prompt, signal, model)).text.includes(
+        expected,
+      );
+    } catch (error) {
+      if (!(error instanceof BackendFailure) || error.kind !== "model") {
+        throw error;
+      }
+
+      // The stateless generation sees only the server's base configuration.
+      // A model listed at the officer's directory is out of its reach.
+      const listed = await this.client.model
+        .list(
+          { location: { directory: this.config.directory }, types: ["chat"] },
+          { signal },
+        )
+        .then(
+          (result) =>
+            result.data.some(
+              (item) =>
+                item.enabled &&
+                item.providerID === model.providerID &&
+                item.id === model.id,
+            ),
+          () => {
+            throw new BackendFailure("provider", { ran: false });
+          },
+        );
+
+      throw listed ? new ModelOutOfReach() : error;
+    }
   }
 
   public async cronEvaluate(

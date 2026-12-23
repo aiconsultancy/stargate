@@ -189,6 +189,15 @@ export function engineerProbeBackend(
   };
 }
 
+/** The runtime's binding: this backend with this gateway's usage guard. */
+export function bindEngineerProbe(
+  responder: { bind(backend: ReturnType<typeof engineerProbeBackend>): void },
+  backend: Pick<AgentBackend, "probeModel" | "generateEcho">,
+  config: { usageGuard?: Parameters<typeof engineerProbeBackend>[1] },
+) {
+  responder.bind(engineerProbeBackend(backend, config.usageGuard));
+}
+
 type Provider = "claude" | "codex";
 
 export function quotaWorkers(

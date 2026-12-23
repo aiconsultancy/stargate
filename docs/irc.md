@@ -991,12 +991,12 @@ gives `unknown,…,unsupported`, because the model OpenCode itself would pick
 is not visible to Stargate, and nothing else is tried. Only without a pinned
 session: the backend's `model`, which new sessions are created with, else the
 configured agent's model, else `unknown,…,unsupported`. `officerModel` is
-display metadata and plays no part. `unsupported` comes without a model call
-and is logged once; it is never `failed,…,model`. An error reading the
-session or agent ends the probe without a model call: `failed,…,unreached`
-when the gateway's own OpenCode server cannot be reached, `unknown,…,timeout`
-when the deadline passes, otherwise `unknown` (`network` for a dropped
-connection, else `provider`). The nonce check runs on the raw
+display metadata and plays no part. Each cause of `unsupported` is logged
+once per connection, and `unsupported` is never `failed,…,model`. An error
+reading the session or agent ends the probe without a model call, and never
+gives `failed,…,model`: `failed,…,unreached` when the gateway's own OpenCode
+server cannot be reached, `unknown,…,timeout` when the deadline passes,
+otherwise `unknown` (`network` for a dropped connection, else `provider`). The nonce check runs on the raw
 reply inside the backend adapter, so credential redaction cannot remove it;
 the reply itself never leaves the adapter and is never logged or sent. The
 answer goes by private `TAGMSG` to the Engineer's verified nick as
@@ -1007,9 +1007,14 @@ answer goes by private `TAGMSG` to the Engineer's verified nick as
   pauses that model's provider (or its policy is unreadable); a pause on
   another provider does not block the probe.
 - `failed,…,model` only for OpenCode's typed model lookup failures
-  (`ModelNotFoundError`, `UnsupportedModelError`, `ProviderNotFoundError`);
-  a bare HTTP 404 from a route or proxy and other provider errors are
-  `unknown,…,provider`.
+  (`ModelNotFoundError`, `UnsupportedModelError`, `ProviderNotFoundError`)
+  when the model is also not among the enabled chat models listed at the
+  officer's directory. OpenCode's session-free generation uses the server's
+  base configuration and takes no directory, so after such a failure the
+  probe reads that list (only then). A model listed there, for example from
+  a project-only provider, gives `unknown,…,unsupported` (logged once), and
+  a failed list read gives `unknown,…,provider`. A bare HTTP 404 from a route
+  or proxy and other provider errors are `unknown,…,provider`.
 - `failed,…,unreached` when no connection to the gateway's own OpenCode
   server could be made (refused, unresolvable or unroutable).
 - `unknown,…,timeout` when the 20 seconds run out, and `unknown` with

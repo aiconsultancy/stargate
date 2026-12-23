@@ -11,7 +11,9 @@ import {
   probeNonce,
   probeReply,
   replayMs,
+  unsupportedWarnings,
 } from "../src/transports/irc/engineer-probe";
+import { ModelOutOfReach } from "../src/backends/backend";
 import { parseMessage } from "../src/transports/irc/protocol";
 import wire from "./fixtures/engineer-probe-wire.json";
 
@@ -145,6 +147,23 @@ describe("engineer probe", () => {
       ),
     ).toEqual({ verdict: "unknown", reason: "quota" });
     expect(calls).toBe(0);
+  });
+
+  test("a model read error never gives failed,model", async () => {
+    expect(
+      await engineerProbe(
+        nonce,
+        {
+          probe: {
+            model: () =>
+              Promise.reject(new BackendFailure("model", { ran: false })),
+            echo: async () => true,
+          },
+          blocked: async () => false,
+        },
+        signal,
+      ),
+    ).toEqual({ verdict: "unknown", reason: "provider" });
   });
 
   test("only a typed model failure is definitive", async () => {
@@ -438,6 +457,46 @@ describe("EngineerProbeResponder", () => {
     expect(sent).toEqual([]);
     expect(warnings).toEqual([
       "Engineer probe ignored: no backend is bound yet",
+    ]);
+  });
+
+  test("each cause of unsupported is warned once, in its own words", async () => {
+    const warnings: string[] = [];
+    const { instance, sent, message, advance } = responder({ warn: warnings });
+
+    const causes: EngineerProbeBackend[] = [
+      { probe: undefined, blocked: async () => false },
+      {
+        probe: { model: async () => undefined, echo: async () => true },
+        blocked: async () => false,
+      },
+      {
+        probe: {
+          model: async () => exampleModel,
+          echo: () => Promise.reject(new ModelOutOfReach()),
+        },
+        blocked: async () => false,
+      },
+    ];
+
+    for (const [index, cause] of [...causes, ...causes].entries()) {
+      instance.bind(cause);
+      instance.receive(message(`ask,${String(index).repeat(32)}`));
+      await settle();
+      advance(61_000);
+    }
+
+    expect(new Set(sent)).toEqual(
+      new Set(
+        [0, 1, 2, 3, 4, 5].map(
+          (index) => `unknown,${String(index).repeat(32)},unsupported`,
+        ),
+      ),
+    );
+    expect(warnings).toEqual([
+      unsupportedWarnings.backend,
+      unsupportedWarnings.model,
+      unsupportedWarnings.reach,
     ]);
   });
 
