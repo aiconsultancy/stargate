@@ -3,6 +3,7 @@ import {
   BackendFailure,
   connectionFailure,
 } from "../../shared/request-failure";
+import { ModelOutOfReach, type ModelRef } from "../../backends/backend";
 import type { IrcClient } from "./client";
 import type { IrcMessage } from "./protocol";
 
@@ -37,16 +38,24 @@ export const authVerdict: EngineerProbeVerdict = "unknown";
 
 /** The officer's side of a probe, bound by the runtime once its backend exists. */
 export type EngineerProbeBackend = {
-  /** `AgentBackend.generateEcho`; absent when the backend has none. */
-  echo:
-    | ((
-        prompt: string,
-        expected: string,
-        signal: AbortSignal,
-      ) => Promise<boolean>)
+  /**
+   * `AgentBackend.probeModel` and `generateEcho`, present together or not at
+   * all. Absent: the backend cannot probe, so the answer is `unsupported`
+   * without a model call.
+   */
+  probe:
+    | {
+        model: (signal: AbortSignal) => Promise<ModelRef | undefined>;
+        echo: (
+          prompt: string,
+          expected: string,
+          model: ModelRef,
+          signal: AbortSignal,
+        ) => Promise<boolean>;
+      }
     | undefined;
-  /** True while the usage guard pauses this officer's provider. */
-  blocked: () => Promise<boolean>;
+  /** True while the usage guard pauses this model's provider. */
+  blocked: (model: ModelRef) => Promise<boolean>;
 };
 
 /**
@@ -137,30 +146,77 @@ export function classifyProbeFailure(
   return unknown(connection === "lost" ? "network" : "provider");
 }
 
+/** Why a probe answered `unsupported`; each is logged once per connection. */
+export const unsupportedWarnings = {
+  backend: "Engineer probe: this backend cannot generate without a session",
+  model: "Engineer probe: no model resolves for this officer",
+  reach:
+    "Engineer probe: the officer's model is listed only at its OpenCode directory, which the stateless probe cannot reach",
+} as const;
+
+type Outcome = {
+  result: EngineerProbeResult;
+  unsupported?: keyof typeof unsupportedWarnings;
+};
+
+const unsupported = (cause: keyof typeof unsupportedWarnings): Outcome => ({
+  result: unknown("unsupported"),
+  unsupported: cause,
+});
+
+async function probeOutcome(
+  nonce: string,
+  backend: EngineerProbeBackend,
+  signal: AbortSignal,
+): Promise<Outcome> {
+  const { probe } = backend;
+
+  if (!probe) {
+    return unsupported("backend");
+  }
+
+  let model: ModelRef | undefined;
+
+  try {
+    model = await probe.model(signal);
+  } catch (error) {
+    // Reading the model never proves the model missing.
+    const result = classifyProbeFailure(error, signal);
+
+    return {
+      result: result.reason === "model" ? unknown("provider") : result,
+    };
+  }
+
+  if (!model) {
+    return unsupported("model");
+  }
+
+  // An unreadable usage policy also withholds the model call.
+  if (await backend.blocked(model).catch(() => true)) {
+    return { result: unknown("quota") };
+  }
+
+  try {
+    return {
+      result: (await probe.echo(probePrompt(nonce), nonce, model, signal))
+        ? { verdict: "ok", reason: "ok" }
+        : unknown("nonce"),
+    };
+  } catch (error) {
+    return error instanceof ModelOutOfReach
+      ? unsupported("reach")
+      : { result: classifyProbeFailure(error, signal) };
+  }
+}
+
 /** One tools-off, session-free generation that must echo the nonce. */
 export async function engineerProbe(
   nonce: string,
   backend: EngineerProbeBackend,
   signal: AbortSignal,
 ): Promise<EngineerProbeResult> {
-  const { echo } = backend;
-
-  if (!echo) {
-    return unknown("unsupported");
-  }
-
-  // An unreadable usage policy also withholds the model call.
-  if (await backend.blocked().catch(() => true)) {
-    return unknown("quota");
-  }
-
-  try {
-    return (await echo(probePrompt(nonce), nonce, signal))
-      ? { verdict: "ok", reason: "ok" }
-      : unknown("nonce");
-  } catch (error) {
-    return classifyProbeFailure(error, signal);
-  }
+  return (await probeOutcome(nonce, backend, signal)).result;
 }
 
 type ProbeClient = Pick<
@@ -303,11 +359,17 @@ export class EngineerProbeResponder {
 
     if (run !== false) {
       try {
-        result = await engineerProbe(
+        const outcome = await probeOutcome(
           nonce,
           run,
           AbortSignal.any([this.lifetime, AbortSignal.timeout(probeTimeoutMs)]),
         );
+
+        result = outcome.result;
+
+        if (outcome.unsupported) {
+          this.warnOnce(unsupportedWarnings[outcome.unsupported]);
+        }
       } finally {
         this.running = false;
       }

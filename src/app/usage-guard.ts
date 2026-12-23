@@ -1,5 +1,5 @@
 import type { Effect } from "effect";
-import type { AgentBackend } from "../backends/backend";
+import type { AgentBackend, ModelRef } from "../backends/backend";
 import type { Logger } from "pino";
 import {
   readQuotaSnapshotFile,
@@ -16,7 +16,6 @@ import {
   type UsageGuardConfig,
 } from "../backends/quota/quota-watch";
 import {
-  type BackendConfig,
   type BotConfig,
   type Config,
   type IrcConfig,
@@ -163,38 +162,40 @@ export function startUsageGuard(options: {
 }
 
 /**
- * Whether this gateway's usage guard pauses the officer's provider, read from
- * the guard's state file as crew starts are. An unknown model is paused by
- * any paused provider. Without an enabled guard nothing is paused.
+ * What the runtime binds to an IRC officer's Engineer probe responder: the
+ * backend's probe-time model resolver and echo, and whether this gateway's
+ * usage guard pauses the resolved model's provider, read from the guard's
+ * state file as crew starts are. Without an enabled guard nothing is paused.
  */
-function officerUsageBlock(
+export function engineerProbeBackend(
+  backend: Pick<AgentBackend, "probeModel" | "generateEcho">,
   guard:
     | Pick<NonNullable<Config["usageGuard"]>, "enabled" | "stateFile">
     | undefined,
-  backend: BackendConfig,
-): () => Promise<boolean> {
+) {
   const stateFile = guard?.enabled ? guard.stateFile : undefined;
 
-  const model =
-    backend.type === "opencode" && backend.model
-      ? `${backend.model.providerID}/${backend.model.id}`
-      : undefined;
+  const { probeModel, generateEcho } = backend;
 
-  return async () =>
-    stateFile !== undefined &&
-    (await crewUsageBlock(stateFile, model)) !== undefined;
+  return {
+    probe:
+      probeModel && generateEcho
+        ? { model: probeModel.bind(backend), echo: generateEcho.bind(backend) }
+        : undefined,
+    blocked: async (model: ModelRef) =>
+      stateFile !== undefined &&
+      (await crewUsageBlock(stateFile, `${model.providerID}/${model.id}`)) !==
+        undefined,
+  };
 }
 
-/** What the runtime binds to an IRC officer's Engineer probe responder. */
-export function engineerProbeBackend(
-  backend: Pick<AgentBackend, "generateEcho">,
-  guard: Parameters<typeof officerUsageBlock>[0],
-  config: BackendConfig,
+/** The runtime's binding: this backend with this gateway's usage guard. */
+export function bindEngineerProbe(
+  responder: { bind(backend: ReturnType<typeof engineerProbeBackend>): void },
+  backend: Pick<AgentBackend, "probeModel" | "generateEcho">,
+  config: { usageGuard?: Parameters<typeof engineerProbeBackend>[1] },
 ) {
-  return {
-    echo: backend.generateEcho?.bind(backend),
-    blocked: officerUsageBlock(guard, config),
-  };
+  responder.bind(engineerProbeBackend(backend, config.usageGuard));
 }
 
 type Provider = "claude" | "codex";

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
 import { writeFile } from "node:fs/promises";
-import { backendSchema, ircSchema } from "../src/config";
+import { ircSchema } from "../src/config";
 import { engineerProbeBackend } from "../src/app/usage-guard";
 import { openStore } from "../src/app/open-store";
 import {
@@ -31,6 +31,12 @@ afterEach(async () => {
 });
 
 const hex = (digit: string) => digit.repeat(32);
+
+/** The officer's resolved model, as the backend's probeModel returns it. */
+const probeModel = async () => ({
+  providerID: "claude-proxy",
+  id: "claude-example",
+});
 
 async function officer(raw: Record<string, unknown> = {}) {
   const fake = new FakeIrcServer({
@@ -81,7 +87,7 @@ async function officer(raw: Record<string, unknown> = {}) {
   };
 
   registration.engineerProbe.bind(
-    engineerProbeBackend({ generateEcho }, undefined, registration.backend),
+    engineerProbeBackend({ generateEcho, probeModel }, undefined),
   );
 
   fake.setUser("engineer", "chief-engineer");
@@ -174,8 +180,11 @@ test("busy while one probe is in flight", async () => {
   const release = Promise.withResolvers<string>();
 
   registration.engineerProbe.bind({
-    echo: async (_prompt, expected) =>
-      (await release.promise).includes(expected),
+    probe: {
+      model: probeModel,
+      echo: async (_prompt, expected) =>
+        (await release.promise).includes(expected),
+    },
     blocked: async () => false,
   });
 
@@ -208,22 +217,14 @@ test("a usage guard cutoff answers quota without a model call", async () => {
     }),
   );
 
-  const backend = Schema.decodeUnknownSync(backendSchema)({
-    type: "opencode",
-    url: "http://localhost:4096",
-    directory: "/workspace",
-    model: { providerID: "claude-proxy", id: "claude-example" },
-  });
-
   const { probe, replies, prompts, registration, generateEcho } =
     await officer(config);
 
   // As the runtime binds it, with this gateway's guard state file.
   registration.engineerProbe.bind(
     engineerProbeBackend(
-      { generateEcho },
+      { generateEcho, probeModel },
       { enabled: true, stateFile },
-      backend,
     ),
   );
 

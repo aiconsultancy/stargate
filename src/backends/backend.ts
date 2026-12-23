@@ -138,18 +138,40 @@ export type Transcript = {
   pending?: true;
 };
 
+/** A model as OpenCode names it. */
+export type ModelRef = { providerID: string; id: string; variant?: string };
+
+/**
+ * From `generateEcho`: the model is unavailable to the stateless generation
+ * but listed at the officer's directory, so the probe cannot reach it.
+ */
+export class ModelOutOfReach extends Error {
+  public constructor() {
+    super("Model is listed only at the officer's location");
+  }
+}
+
 /** Adapters own their sessions; the gateway owns Slack and durable routing. */
 export interface AgentBackend {
   /** Generate isolated text without taking an officer turn or exposing its tools. */
   projectChatGenerate?(prompt: string, signal: AbortSignal): Promise<string>;
   /**
-   * The same isolated generation; true when the raw reply contains
-   * `expected`. The reply never leaves the adapter and is never redacted
-   * before the check.
+   * The model an Engineer probe names. With a pinned session: that session's
+   * stored model, or undefined when it stores none (OpenCode's own choice for
+   * a model-less root is not visible here, so nothing is guessed). Without a
+   * pinned session: the configured model new sessions are created with, else
+   * the configured agent's model, else undefined. Read errors are thrown.
+   */
+  probeModel?(signal: AbortSignal): Promise<ModelRef | undefined>;
+  /**
+   * The same isolated generation with this exact `model`; true when the raw
+   * reply contains `expected`. The reply never leaves the adapter and is
+   * never redacted before the check.
    */
   generateEcho?(
     prompt: string,
     expected: string,
+    model: ModelRef,
     signal: AbortSignal,
   ): Promise<boolean>;
 
