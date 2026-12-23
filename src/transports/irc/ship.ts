@@ -391,8 +391,11 @@ export class IrcShip {
   /** IRC sessions bound in this process. */
   private readonly bound = new Set<string>();
 
+  private readonly managed: ManagedAccess | undefined;
+  private config: IrcConfig;
+
   private constructor(
-    private config: IrcConfig,
+    input: IrcConfig,
     private readonly store: Store,
     private readonly log: Logger,
     private readonly ca: string | undefined,
@@ -400,10 +403,18 @@ export class IrcShip {
       string,
       NonNullable<IrcClientOptions["clientCertificate"]>
     >,
-    private readonly options: ShipOptions & {
-      managed?: ManagedAccess | undefined;
-    },
+    private readonly options: ShipOptions,
   ) {
+    if (input.fleetPolicy?.permissionSource) {
+      if (!options.grants) {
+        throw new Error("Missing managed IRC grants");
+      }
+
+      this.managed = new ManagedAccess(options.grants);
+    }
+
+    const config = this.managed?.bind(input) ?? input;
+    this.config = config;
     const env = options.env ?? process.env;
     // Only an opted-in registration ever calls the crew plugin.
     this.link =
@@ -443,23 +454,7 @@ export class IrcShip {
 
     const certificates = await memberCertificates(shipMembers(config));
 
-    if (config.fleetPolicy?.permissionSource && !options.grants) {
-      throw new Error("Missing managed IRC grants");
-    }
-
-    const grants =
-      config.fleetPolicy?.permissionSource && options.grants
-        ? new ManagedAccess(options.grants)
-        : undefined;
-
-    return new IrcShip(
-      grants?.bind(config) ?? config,
-      store,
-      log,
-      ca,
-      certificates,
-      { ...options, managed: grants },
-    );
+    return new IrcShip(config, store, log, ca, certificates, options);
   }
 
   /** Current routing policy, including access changes applied by reload. */
@@ -576,7 +571,7 @@ export class IrcShip {
     const next = effectiveIrcConfig(nextInput);
     const base = this.config;
 
-    if (this.options.managed || next.fleetPolicy?.permissionSource) {
+    if (this.managed || next.fleetPolicy?.permissionSource) {
       throw new Error("Managed IRC requires a restart");
     }
 
@@ -786,7 +781,7 @@ export class IrcShip {
     const lastStatus = new Map<string, number>();
     const ca = this.ca;
 
-    const grants = this.options.managed;
+    const grants = this.managed;
 
     const admit = checkedMessages(grants, lifetime.controller.signal, () => {
       memberLog.warn("Managed IRC intake failed");
@@ -928,7 +923,6 @@ export class IrcShip {
                 job.user === user
               ) {
                 const row = this.store.requestProgress(identity.key, job.id)[0];
-
                 text = row
                   ? `${row.failure ? "Request ended: " + row.failure + ". " : ""}${turnProgressText({ stage: row.stage, observedAt: row.observedAt, disconnected: row.disconnected, ...((this.config.backend.type === "claude" || this.config.backend.type === "codex" || this.config.backend.type === "acp" || this.config.backend.type === "antigravity") && { backend: this.config.backend.type }) })}`
                   : `Stargate request is ${job.status}. Backend activity is unconfirmed.`;

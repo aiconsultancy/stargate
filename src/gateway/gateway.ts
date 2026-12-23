@@ -2215,9 +2215,13 @@ export class Gateway {
 
     // File and briefing reads may outlive the sender's grant.
     if (
-      this.transport.refreshAccess &&
-      (!(await this.transport.refreshAccess(input.signal)) ||
-        !this.allowed(input.job))
+      !(await this.refreshAllowed(
+        this.transport,
+        input.signal,
+        input.job,
+        (job) => this.allowed(job),
+        true,
+      ))
     ) {
       throw new PromptNotSubmitted("Managed IRC access is no longer available");
     }
@@ -2495,11 +2499,13 @@ export class Gateway {
     signal: AbortSignal,
     job: Job,
     allowed: (job: Job) => boolean,
+    refreshOnly = false,
   ) {
-    return (
-      (!transport.refreshAccess || (await transport.refreshAccess(signal))) &&
-      allowed(job)
-    );
+    if (!transport.refreshAccess) {
+      return refreshOnly || allowed(job);
+    }
+
+    return (await transport.refreshAccess(signal)) && allowed(job);
   }
 
   private async processTurn(
@@ -3214,6 +3220,31 @@ export class Gateway {
       return;
     }
 
+    const canDeliver = async (files = false) => {
+      if (
+        files &&
+        (!this.transport.refreshAccess ||
+          this.store.attachmentRecords.attachments(job.id).length === 0)
+      ) {
+        return true;
+      }
+
+      if (await this.refreshAllowed(this.transport, shutdown, job, allowed)) {
+        return true;
+      }
+
+      if (!this.transport.refreshAccess) {
+        throw new Error("Delivery access denied");
+      }
+
+      // Never retry a managed delivery after losing its sender's grant.
+      if (!this.store.finish(job.id, "failed")) {
+        this.refused(job, "finish");
+      }
+
+      return false;
+    };
+
     try {
       const previews = new Map(
         this.store.previews(job.id).map(({ part, ts }) => [part, ts]),
@@ -3242,16 +3273,8 @@ export class Gateway {
           return;
         }
 
-        if (
-          !(await this.refreshAllowed(this.transport, shutdown, job, allowed))
-        ) {
-          if (this.transport.refreshAccess) {
-            this.store.finish(job.id, "failed");
-
-            return;
-          }
-
-          throw new Error("Delivery access denied");
+        if (!(await canDeliver())) {
+          return;
         }
 
         const chunk = output[i];
@@ -3360,13 +3383,7 @@ export class Gateway {
         }
       }
 
-      if (
-        this.transport.refreshAccess &&
-        this.store.attachmentRecords.attachments(job.id).length > 0 &&
-        !(await this.refreshAllowed(this.transport, shutdown, job, allowed))
-      ) {
-        this.store.finish(job.id, "failed");
-
+      if (!(await canDeliver(true))) {
         return;
       }
 

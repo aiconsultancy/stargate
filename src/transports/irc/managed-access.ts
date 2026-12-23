@@ -8,13 +8,17 @@ export type GrantReader = (signal: AbortSignal) => Promise<Accounts>;
 /** Serialise reads so a late response cannot restore a revoked account. */
 export class ManagedAccess {
   private pending = Promise.resolve();
-  private queued = 0;
+  private batch: Promise<boolean> | undefined;
+  private readonly waiting = new Map<string, number>();
   private until = 0;
   private accounts: Accounts | undefined;
-  public constructor(private readonly read: GrantReader) {}
+  public constructor(
+    private readonly read: GrantReader,
+    private readonly clock = () => performance.now(),
+  ) {}
 
   private current() {
-    return performance.now() < this.until ? this.accounts : undefined;
+    return this.clock() < this.until ? this.accounts : undefined;
   }
 
   public bind(config: IrcConfig): IrcConfig {
@@ -49,30 +53,38 @@ export class ManagedAccess {
     };
   }
 
+  /** Turn and delivery checks always take a new snapshot, outside intake batching. */
   public refresh(signal: AbortSignal) {
-    if (this.queued >= 64 || signal.aborted) {
+    return this.enqueue(signal, false);
+  }
+
+  private enqueue(signal: AbortSignal, intake: boolean) {
+    if (signal.aborted) {
       return Promise.resolve(false);
     }
 
-    this.queued++;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
 
     const result = this.pending.then(async () => {
+      if (intake) {
+        // Only messages received before this read begins can share it.
+        await Bun.sleep(100);
+        this.batch = undefined;
+      }
+
       try {
         deadline.throwIfAborted();
         const accounts = await this.read(deadline);
         deadline.throwIfAborted();
         this.accounts = accounts;
         // Synchronous guards within an operation must also expire on their own.
-        this.until = performance.now() + 10_000;
+        this.until = this.clock() + 10_000;
 
         return true;
       } catch {
         this.accounts = undefined;
 
         return false;
-      } finally {
-        this.queued--;
       }
     });
 
@@ -88,24 +100,44 @@ export class ManagedAccess {
   ) {
     const tag = message.tags.get("account");
 
-    if (
-      !tag ||
-      !/^[A-Za-z][A-Za-z0-9_-]{0,31}$/u.test(tag) ||
-      !(await this.refresh(signal)) ||
-      signal.aborted
-    ) {
+    if (!tag || !/^[A-Za-z][A-Za-z0-9_-]{0,31}$/u.test(tag) || signal.aborted) {
       return;
     }
 
     const account = tag.toLowerCase();
+    const waiting = this.waiting.get(account) ?? 0;
+
+    // Bound a noisy sender independently of other participants.
+    // Reserve capacity for known members even during a flood of unknown accounts.
+    if (waiting >= 32 || (this.waiting.size >= 128 && !this.member(account))) {
+      return;
+    }
+
+    this.waiting.set(account, waiting + 1);
+    this.batch ??= this.enqueue(signal, true);
+
+    try {
+      if ((await this.batch) && !signal.aborted && this.member(account)) {
+        accept();
+      }
+    } finally {
+      const remaining = (this.waiting.get(account) ?? 1) - 1;
+
+      if (remaining > 0) {
+        this.waiting.set(account, remaining);
+      } else {
+        this.waiting.delete(account);
+      }
+    }
+  }
+
+  private member(account: string) {
     const accounts = this.current();
 
-    if (
-      accounts?.humanAccounts.includes(account) ||
+    return (
+      accounts?.humanAccounts.includes(account) === true ||
       accounts?.agentAccounts.includes(account)
-    ) {
-      accept();
-    }
+    );
   }
 }
 

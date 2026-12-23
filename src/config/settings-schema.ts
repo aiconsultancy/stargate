@@ -1081,3 +1081,26 @@ export function dashboardSocketPath(
 export function operatorFleetSocketPath(dataDirectory: string) {
   return join(dataDirectory, "api.sock");
 }
+
+export function managedOfficer(
+  entry: { account: string; fleetPolicy?: { role: string } | undefined },
+  officers: SubspaceAgentsConfig["officers"],
+) {
+  const role = entry.fleetPolicy?.role;
+
+  if (role !== "captain" && role !== "rear_admiral") {
+    return;
+  }
+
+  const rank = role === "captain" ? "captain" : "rearAdmiral";
+
+  const matches = officers.filter(
+    (o) => o.ircNick?.toLowerCase() === entry.account.toLowerCase(),
+  );
+
+  const officer = matches[0];
+
+  return matches.length === 1 && officer?.socketPath && officer.rank === rank
+    ? officer
+    : undefined;
+}

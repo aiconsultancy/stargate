@@ -943,6 +943,14 @@ test("signed access checks disclose only the action and configured advice topic"
     const text = await client.respond(
       { ...message, text: `/project access ${action}` },
       AbortSignal.timeout(1000),
+      {
+        checkpoint: { admissionId: "prior", state: "applying" },
+        savePlan: () => false,
+        begin: () => false,
+        settle: () => {
+          throw new Error("unexpected write");
+        },
+      },
     );
 
     if (action === "order") {

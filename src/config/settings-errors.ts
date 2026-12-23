@@ -1,5 +1,9 @@
 import { Predicate, Result, Schema, type SchemaAST, SchemaIssue } from "effect";
-import { type SubspaceAgentsConfig, settingsIssues } from "./settings-schema";
+import {
+  type SubspaceAgentsConfig,
+  managedOfficer,
+  settingsIssues,
+} from "./settings-schema";
 
 type Issue = ReturnType<typeof settingsIssues>["issues"][number];
 
@@ -232,15 +236,9 @@ export function checkManagedIrc(
       continue;
     }
 
-    const officers = subspaceAgents?.officers.filter(
-      (o) => o.ircNick?.toLowerCase() === entry.account.toLowerCase(),
-    );
-
     if (
-      officers?.length !== 1 ||
-      !officers[0]?.socketPath ||
-      officers[0].rank !==
-        (entry.fleetPolicy.role === "captain" ? "captain" : "rearAdmiral")
+      !subspaceAgents?.enabled ||
+      !managedOfficer(entry, subspaceAgents.officers)
     ) {
       context.addIssue({
         code: "custom",

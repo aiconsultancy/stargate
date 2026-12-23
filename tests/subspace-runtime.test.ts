@@ -826,12 +826,16 @@ test("managed IRC verifies fresh signed grants before intake, work and delivery"
     }
 
     if (request.path === "/api/v1/me") {
+      if (state === "reassigned") {
+        states.push(state);
+      }
+
       return Response.json({
         kind: "agent",
         agentRank: "captain",
         agentName: "captain-a",
         userId,
-        shipId,
+        shipId: state === "reassigned" ? crypto.randomUUID() : shipId,
         fleetId,
         ship: "captain-a-ship",
       });
@@ -1002,7 +1006,14 @@ test("managed IRC verifies fresh signed grants before intake, work and delivery"
     options,
   );
 
-  for (const mode of ["revoked", "foreign", "replay", "unavailable", "valid"]) {
+  for (const mode of [
+    "revoked",
+    "reassigned",
+    "foreign",
+    "replay",
+    "unavailable",
+    "valid",
+  ]) {
     state = mode;
     const count = states.filter((s) => s === mode).length;
     say("denied", mode === "valid" ? "stranger" : "member");

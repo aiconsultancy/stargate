@@ -319,7 +319,11 @@ Restart the gateway to change a managed registration.
 The gateway reads `/api/v1/me` and
 `/api/v1/fleets/{fleetId}/irc-grants?nonce={uuid}` through the officer's
 signing socket before accepting an incoming message, starting queued work
-and delivering replies. It checks the nonce, placement, server and account
+and delivering replies. Incoming messages share a read started after a
+100 ms collection window. Up to 32 messages per account can wait. Once
+128 accounts are waiting, only known members can join the queue.
+Work and delivery always get a separate read.
+The gateway checks the nonce, placement, server and account
 bindings. Missing, stale, ambiguous or unreadable grants deny the operation.
 There is no fallback to local lists. Synchronous checks within a delivery
 also expire after ten seconds. An operator must check changes in officer

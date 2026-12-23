@@ -385,7 +385,9 @@ For the Subspace relay, use the HTTPS API origin followed by
 relay secret and register the public half of the dedicated signing key.
 Test from the enrolled Slack direct message or Teams chat using
 `/project access enquiry`, `/project access advice` and `/project access order`.
-These commands check access only.
+These commands check access only. Each protected operation costs an extra
+signed request, including each admission, application and delivery. A grant
+can change between steps, so no result is reused.
 
 - Enquiries require project read access.
 - Advice requires project read access and a current grant for the enrolled

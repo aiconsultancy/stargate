@@ -8,6 +8,7 @@ import type { SubspaceAgentsConfig } from "../config/composition";
 import type { Ownership } from "../lib/unix-socket";
 import type { AgentKey } from "./certificate";
 import type { ReadChatUpload } from "../chat/attachments/attachments";
+import { managedOfficer } from "../config/settings-schema";
 import { ircGrantReader } from "./irc-grants";
 import { chatUploadReader } from "./chat-uploads";
 import { enrolOfficers } from "./enrol";
@@ -354,11 +355,9 @@ export async function startSubspaceAgents(
     ircGrants(config) {
       const socket = uploadSocket(config.id, host);
 
-      const officer = socket
-        ? section.officers.find((entry) => entry.socketPath === socket)
-        : undefined;
+      const officer = managedOfficer(config, section.officers);
 
-      if (!officer) {
+      if (!officer || officer.socketPath !== socket) {
         throw new Error("Managed IRC requires a unique officer socket");
       }
 

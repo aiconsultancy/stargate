@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { managedOfficer } from "../config/settings-schema";
 import type { IrcConfig } from "../config";
 import type { SubspaceOfficer } from "./files";
 import { readAll, socketRequest } from "./bridge";
@@ -73,18 +74,10 @@ export function ircGrantReader(
   config: Pick<IrcConfig, "account" | "server" | "fleetPolicy">,
   officer: SubspaceOfficer,
 ) {
-  const socket = officer.socketPath;
-
-  const rank =
-    config.fleetPolicy?.role === "captain" ? "captain" : "rearAdmiral";
-
+  const { socketPath: socket, rank } = officer;
   const own = config.account.toLowerCase();
 
-  if (
-    !socket ||
-    officer.rank !== rank ||
-    officer.ircNick?.toLowerCase() !== own
-  ) {
+  if (!socket || !managedOfficer(config, [officer])) {
     throw new Error("Managed IRC requires a matching signing officer");
   }
 
