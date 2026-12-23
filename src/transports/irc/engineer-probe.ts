@@ -35,18 +35,28 @@ export type EngineerProbeResult = {
 /** Rejected credentials are inconclusive about the round trip (one switch). */
 export const authVerdict: EngineerProbeVerdict = "unknown";
 
+/** A model as the backend names it; resolved once per probe. */
+type ModelRef = { providerID: string; id: string; variant?: string };
+
 /** The officer's side of a probe, bound by the runtime once its backend exists. */
 export type EngineerProbeBackend = {
-  /** `AgentBackend.generateEcho`; absent when the backend has none. */
+  /**
+   * `AgentBackend.probeModel`: the model a live turn would use now. When it
+   * or `echo` is absent the backend cannot probe and the answer is
+   * `unsupported` without a model call.
+   */
+  model: ((signal: AbortSignal) => Promise<ModelRef | undefined>) | undefined;
+  /** `AgentBackend.generateEcho` with that model. */
   echo:
     | ((
         prompt: string,
         expected: string,
+        model: ModelRef,
         signal: AbortSignal,
       ) => Promise<boolean>)
     | undefined;
-  /** True while the usage guard pauses this officer's provider. */
-  blocked: () => Promise<boolean>;
+  /** True while the usage guard pauses this model's provider. */
+  blocked: (model: ModelRef) => Promise<boolean>;
 };
 
 /**
@@ -142,20 +152,36 @@ export async function engineerProbe(
   nonce: string,
   backend: EngineerProbeBackend,
   signal: AbortSignal,
+  /** Called when no model resolves (the answer is then `unsupported`). */
+  unresolved: () => void = () => {},
 ): Promise<EngineerProbeResult> {
-  const { echo } = backend;
+  const { echo, model: resolve } = backend;
 
-  if (!echo) {
+  if (!echo || !resolve) {
+    return unknown("unsupported");
+  }
+
+  let model: ModelRef | undefined;
+
+  try {
+    model = await resolve(signal);
+  } catch (error) {
+    return classifyProbeFailure(error, signal);
+  }
+
+  if (!model) {
+    unresolved();
+
     return unknown("unsupported");
   }
 
   // An unreadable usage policy also withholds the model call.
-  if (await backend.blocked().catch(() => true)) {
+  if (await backend.blocked(model).catch(() => true)) {
     return unknown("quota");
   }
 
   try {
-    return (await echo(probePrompt(nonce), nonce, signal))
+    return (await echo(probePrompt(nonce), nonce, model, signal))
       ? { verdict: "ok", reason: "ok" }
       : unknown("nonce");
   } catch (error) {
@@ -307,6 +333,9 @@ export class EngineerProbeResponder {
           nonce,
           run,
           AbortSignal.any([this.lifetime, AbortSignal.timeout(probeTimeoutMs)]),
+          () => {
+            this.warnOnce("Engineer probe: no model resolves for this officer");
+          },
         );
       } finally {
         this.running = false;

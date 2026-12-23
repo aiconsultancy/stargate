@@ -29,32 +29,6 @@ type RoutingRegistration = {
   slackReadReceipts?: boolean | undefined;
 };
 
-/**
- * The model an officer's live turns use: the backend's own model when set
- * (every prompt sends it), otherwise `officerModel`, which describes a model
- * configured outside Stargate (an agent profile or a pinned session).
- */
-export function officerModelID(
-  backend: { type: string; model?: unknown },
-  profile: { model: string } | undefined,
-): string | undefined {
-  const { model } = backend;
-
-  const own =
-    typeof model === "string"
-      ? model
-      : typeof model === "object" &&
-          model !== null &&
-          "providerID" in model &&
-          "id" in model &&
-          typeof model.providerID === "string" &&
-          typeof model.id === "string"
-        ? `${model.providerID}/${model.id}`
-        : undefined;
-
-  return own ?? profile?.model;
-}
-
 export const chatPermissionDenied =
   "You don't have permission to make requests to this agent here.";
 

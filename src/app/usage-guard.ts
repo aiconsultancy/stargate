@@ -1,6 +1,5 @@
 import type { Effect } from "effect";
-import type { AgentBackend } from "../backends/backend";
-import { officerModelID } from "../shared/registration";
+import type { AgentBackend, ModelRef } from "../backends/backend";
 import type { Logger } from "pino";
 import {
   readQuotaSnapshotFile,
@@ -17,7 +16,6 @@ import {
   type UsageGuardConfig,
 } from "../backends/quota/quota-watch";
 import {
-  type BackendConfig,
   type BotConfig,
   type Config,
   type IrcConfig,
@@ -164,48 +162,26 @@ export function startUsageGuard(options: {
 }
 
 /**
- * Whether this gateway's usage guard pauses the officer's provider, read from
- * the guard's state file as crew starts are. An unknown model is paused by
- * any paused provider. Without an enabled guard nothing is paused.
- */
-/**
  * What the runtime binds to an IRC officer's Engineer probe responder: the
- * officer's live-turn model (`officerModelID`), passed explicitly, and the
- * usage guard's pause for that model's provider only, read from the guard's
- * state file as crew starts are. Without a model it binds no echo, so the
- * probe answers `unsupported` without a model call.
+ * backend's probe-time model resolver and echo, and whether this gateway's
+ * usage guard pauses the resolved model's provider, read from the guard's
+ * state file as crew starts are. Without an enabled guard nothing is paused.
  */
 export function engineerProbeBackend(
-  backend: Pick<AgentBackend, "generateEcho">,
+  backend: Pick<AgentBackend, "probeModel" | "generateEcho">,
   guard:
     | Pick<NonNullable<Config["usageGuard"]>, "enabled" | "stateFile">
     | undefined,
-  config: BackendConfig,
-  officerModel: { model: string } | undefined,
 ) {
-  const id = officerModelID(config, officerModel);
-  const slash = id?.indexOf("/") ?? -1;
-
-  const model =
-    config.type === "opencode" && config.model
-      ? config.model
-      : id !== undefined && slash > 0 && slash < id.length - 1
-        ? { providerID: id.slice(0, slash), id: id.slice(slash + 1) }
-        : undefined;
-
   const stateFile = guard?.enabled ? guard.stateFile : undefined;
-  const generateEcho = backend.generateEcho?.bind(backend);
 
   return {
-    echo:
-      model &&
-      generateEcho &&
-      ((prompt: string, expected: string, signal: AbortSignal) =>
-        generateEcho(prompt, expected, model, signal)),
-    blocked: async () =>
+    model: backend.probeModel?.bind(backend),
+    echo: backend.generateEcho?.bind(backend),
+    blocked: async (model: ModelRef) =>
       stateFile !== undefined &&
-      id !== undefined &&
-      (await crewUsageBlock(stateFile, id)) !== undefined,
+      (await crewUsageBlock(stateFile, `${model.providerID}/${model.id}`)) !==
+        undefined,
   };
 }
 

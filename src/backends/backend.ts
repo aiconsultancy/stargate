@@ -138,10 +138,19 @@ export type Transcript = {
   pending?: true;
 };
 
+/** A model as OpenCode names it. */
+export type ModelRef = { providerID: string; id: string; variant?: string };
+
 /** Adapters own their sessions; the gateway owns Slack and durable routing. */
 export interface AgentBackend {
   /** Generate isolated text without taking an officer turn or exposing its tools. */
   projectChatGenerate?(prompt: string, signal: AbortSignal): Promise<string>;
+  /**
+   * The model a live turn would use now: the pinned session's stored model,
+   * else the configured model sessions are created with, else the configured
+   * agent's model. Undefined when none resolves.
+   */
+  probeModel?(signal: AbortSignal): Promise<ModelRef | undefined>;
   /**
    * The same isolated generation with this exact `model`; true when the raw
    * reply contains `expected`. The reply never leaves the adapter and is
@@ -150,7 +159,7 @@ export interface AgentBackend {
   generateEcho?(
     prompt: string,
     expected: string,
-    model: { providerID: string; id: string },
+    model: ModelRef,
     signal: AbortSignal,
   ): Promise<boolean>;
 

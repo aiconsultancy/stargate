@@ -28,6 +28,7 @@ import {
   type ActivityRequest,
   type AgentBackend,
   type BackendContext,
+  type ModelRef,
   type PromptSourceContext,
   type SteerInput,
   type SteerResult,
@@ -275,6 +276,16 @@ function generateFailure(error: unknown): unknown {
     ran: false,
   });
 }
+
+/** A model reference without extra server fields. */
+const modelRef = (model: ModelRef | null | undefined) =>
+  model
+    ? {
+        providerID: model.providerID,
+        id: model.id,
+        ...(model.variant && { variant: model.variant }),
+      }
+    : undefined;
 
 /** Observes one prompt's turn for operator views; it never affects the turn. */
 export type OpenCodeTurnObserver = (source: {
@@ -722,10 +733,45 @@ export class OpenCodeBackend implements AgentBackend {
     );
   }
 
+  public async probeModel(signal: AbortSignal): Promise<ModelRef | undefined> {
+    // An operator-selected root keeps its stored model; stargate_model
+    // Switch changes it there.
+    if (this.sessionID) {
+      return modelRef(
+        (
+          await this.client.session.get(
+            { sessionID: this.sessionID },
+            { signal },
+          )
+        ).model,
+      );
+    }
+
+    if (this.config.model) {
+      return modelRef(this.config.model);
+    }
+
+    if (this.config.agent) {
+      return modelRef(
+        (
+          await this.client.agent.get(
+            {
+              agentID: this.config.agent,
+              location: { directory: this.config.directory },
+            },
+            { signal },
+          )
+        ).data.model,
+      );
+    }
+
+    return undefined;
+  }
+
   public async generateEcho(
     prompt: string,
     expected: string,
-    model: { providerID: string; id: string },
+    model: ModelRef,
     signal: AbortSignal,
   ) {
     return (await this.generateText(prompt, signal, model)).text.includes(

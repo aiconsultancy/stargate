@@ -594,19 +594,13 @@ function wireIrcGateway(
   gateway: Gateway,
   backend: AgentBackend,
   config: Pick<Config, "usageGuard">,
-  irc: Pick<IrcConfig, "officerModel">,
 ) {
   if (backend.assignmentCapacity) {
     registration.assignmentCapacity = backend.assignmentCapacity.bind(backend);
   }
 
   registration.engineerProbe.bind(
-    engineerProbeBackend(
-      backend,
-      config.usageGuard,
-      registration.backend,
-      irc.officerModel,
-    ),
+    engineerProbeBackend(backend, config.usageGuard),
   );
 
   registration.stopTurn = (conversation, thread) =>
@@ -1358,7 +1352,7 @@ export function serve(
             drain,
           );
 
-          wireIrcGateway(registration, gateway, resource.backend, config, irc);
+          wireIrcGateway(registration, gateway, resource.backend, config);
 
           return {
             registration,

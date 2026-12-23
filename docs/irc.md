@@ -983,11 +983,14 @@ mirrored and never counts as activity. It answers only when all of these hold:
 
 It runs one tools-off, session-free generation with the fixed prompt "Repeat
 this exact string and nothing else <nonce>", limited to 20 seconds and
-cancelled when the connection is removed. The generation names the officer's
-live-turn model explicitly: the backend's `model` when set, otherwise
-`officerModel.model` (`<provider>/<model>`). Without either, or with an
-`officerModel` that has no provider, the answer is `unknown,…,unsupported`
-without a model call, never `failed,…,model`. The nonce check runs on the raw
+cancelled when the connection is removed. The generation names its model
+explicitly, resolved when the probe runs: the pinned session's stored model
+(`backend.sessionID`; `stargate_model` switches change it), else the
+backend's `model`, which new sessions are created with, else the configured
+agent's model. `officerModel` is display metadata and plays no part. When no
+model resolves, the answer is `unknown,…,unsupported` without a model call
+(logged once), never `failed,…,model`; an error reading the session or agent
+is classified like a generation error. The nonce check runs on the raw
 reply inside the backend adapter, so credential redaction cannot remove it;
 the reply itself never leaves the adapter and is never logged or sent. The
 answer goes by private `TAGMSG` to the Engineer's verified nick as
@@ -1005,7 +1008,8 @@ answer goes by private `TAGMSG` to the Engineer's verified nick as
   server could be made (refused, unresolvable or unroutable).
 - `unknown,…,timeout` when the 20 seconds run out, and `unknown` with
   `auth`, `quota`, `timeout`, `network` or `provider` for the other failures;
-  `unsupported` for a backend without session-free generation.
+  `unsupported` for a backend without session-free generation or when no
+  model resolves.
 
 The interval runs from the start of the last probe. While one probe runs, or
 within the interval, up to three requests get `unknown,<nonce>,busy` without a

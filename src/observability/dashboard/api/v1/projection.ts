@@ -25,10 +25,7 @@ import type {
 } from "../../dashboard-source";
 import { abortable, runAbortable } from "../../../../lib/effect";
 import { isLoopbackHost } from "../../../../lib/loopback";
-import {
-  backendFingerprint,
-  officerModelID,
-} from "../../../../shared/registration";
+import { backendFingerprint } from "../../../../shared/registration";
 import {
   HISTORY_PAGE,
   type HistorySession,
@@ -345,7 +342,20 @@ function officerModel(registration: Registration) {
       ? undefined
       : registration.config.officerModel;
 
-  const model = officerModelID(backend, profile);
+  let id;
+
+  switch (backend.type) {
+    case "opencode":
+      id = backend.model && `${backend.model.providerID}/${backend.model.id}`;
+      break;
+    case "module":
+      id = undefined;
+      break;
+    default:
+      id = backend.model;
+  }
+
+  const model = id ?? profile?.model;
 
   const profileEffort =
     model === profile?.model ? profile?.reasoningEffort : undefined;
