@@ -8,6 +8,7 @@ import type { SubspaceAgentsConfig } from "../config/composition";
 import type { Ownership } from "../lib/unix-socket";
 import type { AgentKey } from "./certificate";
 import type { ReadChatUpload } from "../chat/attachments/attachments";
+import { ircGrantReader } from "./irc-grants";
 import { chatUploadReader } from "./chat-uploads";
 import { enrolOfficers } from "./enrol";
 import {
@@ -42,6 +43,7 @@ export type SubspaceAgentsRuntime = {
   ):
     | ((signal: AbortSignal, escalation?: boolean) => Promise<string>)
     | undefined;
+  ircGrants?(config: IrcConfig): ReturnType<typeof ircGrantReader>;
   retry?(socket: string): Promise<void>;
   renew?(
     socket: string,
@@ -348,6 +350,19 @@ export async function startSubspaceAgents(
           );
         }
       };
+    },
+    ircGrants(config) {
+      const socket = uploadSocket(config.id, host);
+
+      const officer = socket
+        ? section.officers.find((entry) => entry.socketPath === socket)
+        : undefined;
+
+      if (!officer) {
+        throw new Error("Managed IRC requires a unique officer socket");
+      }
+
+      return ircGrantReader(config, officer);
     },
     upload(registration) {
       const socket = uploadSocket(registration, host);

@@ -959,6 +959,16 @@ const projectChatTeamsFiles = settingsStruct({
   ),
 });
 
+const projectChatPermissions = Schema.optional(
+  settingsStruct({
+    adviceTopic: Schema.optional(
+      Schema.String.check(settingsPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)).check(
+        Schema.isMaxLength(64),
+      ),
+    ),
+  }),
+);
+
 export const projectChatAccess = settingsStruct({
   baseUrl: Schema.String.check(
     settingsRefine(
@@ -1000,6 +1010,7 @@ export const projectChatAccess = settingsStruct({
         generation: settingsUUID,
         conversationKind: Schema.optional(Schema.Literal("groupChat")),
         handler: Schema.optional(Schema.Literal("agent")),
+        permissions: projectChatPermissions,
         conversational: Schema.optional(Schema.Literal(true)),
         teamsFiles: Schema.optional(projectChatTeamsFiles),
       }).check(
@@ -1012,12 +1023,13 @@ export const projectChatAccess = settingsStruct({
               (!(conversational || agent) ||
                 route.conversationKind === "groupChat") &&
               !(conversational && agent) &&
+              !(route.permissions && agent) &&
               (route.teamsFiles === undefined || conversational || agent)
             );
           },
           {
             message:
-              "Choose at most one of conversational or handler on a Teams groupChat route, and set teamsFiles only with one of those options",
+              "Choose at most one of conversational or handler on a Teams groupChat route, and set teamsFiles only with one of those options. Permission checks cannot use an agent handler",
           },
         ),
       ),

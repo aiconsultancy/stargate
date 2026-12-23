@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { Schema } from "effect";
 import {
+  isSettingsDefaultArray,
   settingsCheck,
   settingsDefault,
   settingsRefine,
@@ -12,13 +13,16 @@ import { issueNoticeGuidance } from "../../shared/issue-notice";
 /** An optional operating policy. Human authority is never an agent rank. */
 export const fleetPolicySchema = settingsStruct({
   role: Schema.Literals(["rear_admiral", "captain", "crew"]),
+  permissionSource: Schema.optional(Schema.Literal("subspace")),
   humanAccounts: Schema.mutable(
     Schema.Array(
       Schema.String.check(Schema.isMinCodePoints(1)).check(
         Schema.isMaxCodePoints(256),
       ),
     ),
-  ).check(Schema.isMinLength(1)),
+  )
+    .check(Schema.isMinLength(1))
+    .pipe(settingsDefault([])),
   agentAccounts: Schema.mutable(
     Schema.Array(
       Schema.String.check(Schema.isMinCodePoints(1)).check(
@@ -36,6 +40,19 @@ export const fleetPolicySchema = settingsStruct({
   ).check(Schema.isMinLength(1)),
 }).check(
   settingsCheck((policy, context) => {
+    if (
+      policy.permissionSource
+        ? !isSettingsDefaultArray(policy.humanAccounts) ||
+          !isSettingsDefaultArray(policy.agentAccounts)
+        : policy.humanAccounts.length === 0
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Provide humanAccounts for standalone operation or omit both account lists for managed IRC",
+      });
+    }
+
     const humans = new Set(
       policy.humanAccounts.map((name) => name.toLowerCase()),
     );

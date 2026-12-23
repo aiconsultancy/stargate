@@ -601,6 +601,22 @@ export function createIrcConfig<
 
   const ircSchema = ircConfiguredSchema.check(
     engineerProbeCheck,
+    settingsCheck((irc, context) => {
+      if (
+        irc.fleetPolicy?.permissionSource &&
+        (irc.fleetPolicy.role === "crew" ||
+          irc.backend.type !== "opencode" ||
+          irc.crew.length > 0 ||
+          irc.access.allowedAccounts ||
+          irc.access.peerCaptains)
+      ) {
+        context.addIssue({
+          code: "custom",
+          message:
+            "Managed IRC needs a single OpenCode officer without local account or peer lists",
+        });
+      }
+    }),
     settingsCheck((configured, context) => {
       const irc = effectiveIrcConfig(configured);
 

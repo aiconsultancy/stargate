@@ -2213,6 +2213,15 @@ export class Gateway {
 
     input.signal.throwIfAborted();
 
+    // File and briefing reads may outlive the sender's grant.
+    if (
+      this.transport.refreshAccess &&
+      (!(await this.transport.refreshAccess(input.signal)) ||
+        !this.allowed(input.job))
+    ) {
+      throw new PromptNotSubmitted("Managed IRC access is no longer available");
+    }
+
     return briefing
       ? { ...prepared, text: `${briefing}\n\n${prepared.text}` }
       : prepared;
@@ -2481,6 +2490,18 @@ export class Gateway {
     return job;
   }
 
+  private async refreshAllowed(
+    transport: GatewayTransport,
+    signal: AbortSignal,
+    job: Job,
+    allowed: (job: Job) => boolean,
+  ) {
+    return (
+      (!transport.refreshAccess || (await transport.refreshAccess(signal))) &&
+      allowed(job)
+    );
+  }
+
   private async processTurn(
     held: Job,
     shutdown: AbortSignal,
@@ -2495,7 +2516,7 @@ export class Gateway {
     const { config, bot, transcriber, transport, allowed } = snapshot;
 
     // Recheck policy for queued inputs and pending delivery after a restart.
-    if (!allowed(held)) {
+    if (!(await this.refreshAllowed(transport, shutdown, held, allowed))) {
       if (held.gate === "spoken") {
         this.store.discard(held.id);
       } else if (!this.store.finish(held.id, "failed")) {
@@ -3221,7 +3242,15 @@ export class Gateway {
           return;
         }
 
-        if (!allowed(job)) {
+        if (
+          !(await this.refreshAllowed(this.transport, shutdown, job, allowed))
+        ) {
+          if (this.transport.refreshAccess) {
+            this.store.finish(job.id, "failed");
+
+            return;
+          }
+
           throw new Error("Delivery access denied");
         }
 
@@ -3329,6 +3358,16 @@ export class Gateway {
 
           return;
         }
+      }
+
+      if (
+        this.transport.refreshAccess &&
+        this.store.attachmentRecords.attachments(job.id).length > 0 &&
+        !(await this.refreshAllowed(this.transport, shutdown, job, allowed))
+      ) {
+        this.store.finish(job.id, "failed");
+
+        return;
       }
 
       await deliverAttachments(

@@ -46,7 +46,10 @@ afterEach(async () => {
   }
 });
 
-async function fixture(request: (operation: typeof proof.Type) => Response) {
+async function fixture(
+  request: (operation: typeof proof.Type) => Response,
+  permissions?: { adviceTopic?: string },
+) {
   fixtureRoot = await mkdtemp(join(tmpdir(), "stargate-project-chat-test-"));
   const signingKeyPath = join(fixtureRoot, "private.pem");
   await writeFile(
@@ -64,6 +67,7 @@ async function fixture(request: (operation: typeof proof.Type) => Response) {
       routes: [
         {
           conversation: "test-direct",
+          ...(permissions && { permissions }),
           id: crypto.randomUUID(),
           generation: crypto.randomUUID(),
         },
@@ -917,4 +921,93 @@ test("reuses the signed draft input and admission on redelivery", async () => {
   } finally {
     db.close();
   }
+});
+
+test("signed access checks disclose only the action and configured advice topic", async () => {
+  const seen: (typeof proof.Type)[] = [];
+
+  const client = await fixture(
+    (op) => {
+      seen.push(op);
+
+      return Response.json({
+        outcome: "allowed",
+        canWrite: false,
+        project: "SHIP",
+      });
+    },
+    { adviceTopic: "energy-markets" },
+  );
+
+  for (const action of ["enquiry", "advice", "order"]) {
+    const text = await client.respond(
+      { ...message, text: `/project access ${action}` },
+      AbortSignal.timeout(1000),
+    );
+
+    if (action === "order") {
+      expect(text).toBe(chatPermissionDenied);
+    } else {
+      expect(text).toContain("SHIP");
+    }
+  }
+
+  expect(
+    seen.map(({ purpose, action, input }) => [purpose, action, input]),
+  ).toEqual([
+    ["authorise", "enquiry", null],
+    ["authorise", "advice", { topic: "energy-markets" }],
+    ["authorise", "order", null],
+  ]);
+});
+
+test("rechecks a signed project order before applying it after access is revoked", async () => {
+  const seen: string[] = [];
+
+  const client = await fixture((op) => {
+    seen.push(op.purpose);
+
+    if (op.purpose === "authorise") {
+      expect(op.action).toBe("order");
+      expect(op.input).toBeNull();
+
+      return seen.length === 1
+        ? Response.json({ outcome: "allowed", canWrite: true, project: "SHIP" })
+        : new Response(null, { status: 403 });
+    }
+
+    return Response.json({ outcome: "admitted", admissionId: "a" });
+  }, {});
+
+  const result = await client.respond(
+    { ...message, text: "issue request\nNew title\nDescription" },
+    AbortSignal.timeout(1000),
+  );
+
+  expect(result).toBe(chatPermissionDenied);
+  expect(seen).toEqual(["authorise", "admit", "authorise"]);
+});
+
+test("refuses advice without enrolled topic and drops an unreadable enquiry decision", async () => {
+  const seen: string[] = [];
+
+  const client = await fixture((op) => {
+    seen.push(op.action);
+
+    return Response.json({ outcome: "allowed", project: "SHIP" });
+  }, {});
+
+  const signal = AbortSignal.timeout(1000);
+  expect(
+    await client.respond(
+      {
+        ...message,
+        text: "advice " + crypto.randomUUID() + "\nhello",
+        replyTo: "m",
+      },
+      signal,
+    ),
+  ).toBe(chatPermissionDenied);
+  expect(await client.respond(message, signal)).toBe(chatPermissionDenied);
+  expect(seen).toEqual(["enquiry"]);
 });

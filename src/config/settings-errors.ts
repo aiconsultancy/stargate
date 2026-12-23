@@ -206,3 +206,47 @@ export function checkStatusBindings(
     }
   }
 }
+
+export function checkManagedIrc(
+  irc: readonly {
+    account: string;
+    fleetPolicy?:
+      | { role: string; permissionSource?: string | undefined }
+      | undefined;
+  }[],
+  teams: readonly {
+    fleetPolicy?: { permissionSource?: string | undefined } | undefined;
+  }[],
+  subspaceAgents: SubspaceAgentsConfig | undefined,
+  context: { addIssue(issue: { code: "custom"; message: string }): void },
+) {
+  if (teams.some((team) => team.fleetPolicy?.permissionSource)) {
+    context.addIssue({
+      code: "custom",
+      message: "Managed fleet permissions are only supported on IRC",
+    });
+  }
+
+  for (const entry of irc) {
+    if (!entry.fleetPolicy?.permissionSource) {
+      continue;
+    }
+
+    const officers = subspaceAgents?.officers.filter(
+      (o) => o.ircNick?.toLowerCase() === entry.account.toLowerCase(),
+    );
+
+    if (
+      officers?.length !== 1 ||
+      !officers[0]?.socketPath ||
+      officers[0].rank !==
+        (entry.fleetPolicy.role === "captain" ? "captain" : "rearAdmiral")
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Managed IRC requires a unique matching Subspace officer and signing socket",
+      });
+    }
+  }
+}

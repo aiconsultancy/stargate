@@ -52,6 +52,11 @@ import {
   type IrcTiming,
   Recent,
 } from "./client";
+import {
+  type GrantReader,
+  ManagedAccess,
+  checkedMessages,
+} from "./managed-access";
 import { clientPem } from "./client-pem";
 import { type CrewLink, crewLink } from "./crew-link";
 import { CrewQuestionGateway } from "./crew-question-gateway";
@@ -168,6 +173,7 @@ export function ircKey(
 }
 
 type ShipOptions = {
+  grants?: GrantReader | undefined;
   env?: NodeJS.ProcessEnv;
   timing?: Partial<IrcTiming>;
   readyMs?: number;
@@ -394,7 +400,9 @@ export class IrcShip {
       string,
       NonNullable<IrcClientOptions["clientCertificate"]>
     >,
-    private readonly options: ShipOptions,
+    private readonly options: ShipOptions & {
+      managed?: ManagedAccess | undefined;
+    },
   ) {
     const env = options.env ?? process.env;
     // Only an opted-in registration ever calls the crew plugin.
@@ -435,7 +443,23 @@ export class IrcShip {
 
     const certificates = await memberCertificates(shipMembers(config));
 
-    return new IrcShip(config, store, log, ca, certificates, options);
+    if (config.fleetPolicy?.permissionSource && !options.grants) {
+      throw new Error("Missing managed IRC grants");
+    }
+
+    const grants =
+      config.fleetPolicy?.permissionSource && options.grants
+        ? new ManagedAccess(options.grants)
+        : undefined;
+
+    return new IrcShip(
+      grants?.bind(config) ?? config,
+      store,
+      log,
+      ca,
+      certificates,
+      { ...options, managed: grants },
+    );
   }
 
   /** Current routing policy, including access changes applied by reload. */
@@ -551,6 +575,10 @@ export class IrcShip {
   ): Promise<IrcReload> {
     const next = effectiveIrcConfig(nextInput);
     const base = this.config;
+
+    if (this.options.managed || next.fleetPolicy?.permissionSource) {
+      throw new Error("Managed IRC requires a restart");
+    }
 
     if (next.id !== base.id) {
       throw new Error("IRC registration ID changed; restart required");
@@ -758,6 +786,12 @@ export class IrcShip {
     const lastStatus = new Map<string, number>();
     const ca = this.ca;
 
+    const grants = this.options.managed;
+
+    const admit = checkedMessages(grants, lifetime.controller.signal, () => {
+      memberLog.warn("Managed IRC intake failed");
+    });
+
     const client: IrcClient = new IrcClient(
       {
         host: config.server.host,
@@ -797,7 +831,7 @@ export class IrcShip {
       },
       {
         // Chathistory replays use the same rules; event IDs deduplicate.
-        message: (message, replay) => {
+        message: admit((message, replay) => {
           const strict = this.config.access.channelRequests === "nick-mention";
 
           if (
@@ -894,6 +928,7 @@ export class IrcShip {
                 job.user === user
               ) {
                 const row = this.store.requestProgress(identity.key, job.id)[0];
+
                 text = row
                   ? `${row.failure ? "Request ended: " + row.failure + ". " : ""}${turnProgressText({ stage: row.stage, observedAt: row.observedAt, disconnected: row.disconnected, ...((this.config.backend.type === "claude" || this.config.backend.type === "codex" || this.config.backend.type === "acp" || this.config.backend.type === "antigravity") && { backend: this.config.backend.type }) })}`
                   : `Stargate request is ${job.status}. Backend activity is unconfirmed.`;
@@ -1021,7 +1056,7 @@ export class IrcShip {
           } else {
             this.receive(identity, client, message, attachments, replay);
           }
-        },
+        }),
         ownChannelMessage: (message) => {
           if (
             !detached() &&
@@ -1156,6 +1191,10 @@ export class IrcShip {
       client,
       log: memberLog,
     };
+
+    if (grants) {
+      registration.transport.refreshAccess = (signal) => grants.refresh(signal);
+    }
 
     return { registration, lifetime };
   }

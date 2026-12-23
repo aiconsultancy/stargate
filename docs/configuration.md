@@ -370,6 +370,35 @@ participant and approval routes. Requests for protected project operations stay
 in enrolled chats. Verified @mentions in unbound installed conversations
 receive the fixed refusal if installed conversations are enabled.
 
+#### Check project permissions
+
+For an enrolled route, add `"permissions": {}` to require signed access
+checks. To receive advice, use `"permissions": {"adviceTopic": "planning"}`
+with the same topic on the API route. The topic comes from configuration.
+The signer sends the provider, application, conversation and sender identifiers
+bound to the enrolled route. It sends no message text in the access check.
+Keep existing routes without this setting for servers using their own
+operation checks. Do not combine permission checks with `handler: "agent"`.
+
+For the Subspace relay, use the HTTPS API origin followed by
+`/api/v1/integrations/project-chat` as `baseUrl`. Use `tokenEnv` for the
+relay secret and register the public half of the dedicated signing key.
+Test from the enrolled Slack direct message or Teams chat using
+`/project access enquiry`, `/project access advice` and `/project access order`.
+These commands check access only.
+
+- Enquiries require project read access.
+- Advice requires project read access and a current grant for the enrolled
+  topic. It grants no membership or approval rights.
+- Orders, including issue requests, document drafts and ordinary answers,
+  require project write access and the action's own checks.
+
+Stargate checks access again before each protected operation, including
+application and delivery. A server providing only `operations/authorise`
+supports the access queries. To perform an action the server must separately
+implement and authorise it. Failed or unavailable operations never fall back
+to normal agent execution.
+
 #### Shared Teams chats handled by the agent
 
 Set `handler: "agent"` on a Teams `groupChat` route to send verified member

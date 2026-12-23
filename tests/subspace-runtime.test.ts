@@ -800,3 +800,247 @@ test("runtime: a bundle others can read stops start-up and says why", async () =
     "captain-a's Subspace bundle must be a regular file owned by the gateway user",
   );
 });
+
+test("managed IRC verifies fresh signed grants before intake, work and delivery", async () => {
+  const stub = stubApi();
+  const dataDirectory = await privateDirectory();
+  const socketPath = await officerSocket();
+  const userId = crypto.randomUUID();
+  const fleetId = crypto.randomUUID();
+  const shipId = crypto.randomUUID();
+  const subjectId = crypto.randomUUID();
+
+  const fake = new FakeIrcServer({
+    accounts: { "captain-a": "secret" },
+  }).start();
+
+  cleanup.push(() => fake.stop());
+  const server = { host: "127.0.0.1", port: fake.port, tls: false };
+  const query = `/api/v1/fleets/${fleetId}/irc-grants?nonce=`;
+  const nonces: string[] = [];
+  const states: string[] = [];
+  let state = "valid";
+  stub.handler = (request) => {
+    if (request.path === enrol) {
+      return enrolled(request);
+    }
+
+    if (request.path === "/api/v1/me") {
+      return Response.json({
+        kind: "agent",
+        agentRank: "captain",
+        agentName: "captain-a",
+        userId,
+        shipId,
+        fleetId,
+        ship: "captain-a-ship",
+      });
+    }
+
+    if (!request.path.startsWith(query)) {
+      return new Response(null, { status: 404 });
+    }
+
+    const nonce = request.path.slice(query.length);
+    nonces.push(nonce);
+    states.push(state);
+
+    if (state === "unavailable") {
+      return new Response(null, { status: 503 });
+    }
+
+    return Response.json({
+      officerId: userId,
+      fleetId,
+      shipId,
+      nonce: state === "replay" ? nonces[0] : nonce,
+      server:
+        state === "foreign"
+          ? { ...server, host: "other.example.test" }
+          : server,
+      accounts: [
+        {
+          account: "Captain-A",
+          subjectId: userId,
+          authority: "agent",
+          role: "captain",
+        },
+        ...(state === "revoked"
+          ? []
+          : [
+              {
+                account: "Member",
+                subjectId,
+                authority: "human",
+                role: "admiral",
+              },
+            ]),
+      ],
+    });
+  };
+
+  const input = {
+    id: "example-ship",
+    server,
+    account: "captain-a",
+    passwordEnv: "TEST_IRC",
+    channels: ["#ship"],
+    access: {
+      allCallWords: [],
+      channelRequests: "nick-mention",
+      humanWakeChannels: [{ channel: "#ship", replies: "all" }],
+    },
+    dmPolicy: "redirect",
+    decisionOutcomeSender: "admiral",
+    features: { botMode: false },
+    fleetPolicy: {
+      permissionSource: "subspace",
+      role: "captain",
+      assignedCheckout: "/workspace",
+      capabilities: ["read_code"],
+    },
+    backend: {
+      type: "opencode",
+      url: "http://localhost:4096",
+      directory: "/workspace",
+      sessionID: "ses_example",
+    },
+  };
+
+  const decode = Schema.decodeUnknownSync(ircSchema);
+  expect(() =>
+    decode({ ...input, access: { allowedAccounts: ["member"] } }),
+  ).toThrow();
+  expect(() =>
+    decode({
+      ...input,
+      fleetPolicy: { ...input.fleetPolicy, humanAccounts: ["member"] },
+    }),
+  ).toThrow();
+  expect(() =>
+    decode({ ...input, access: { peerCaptains: ["member"] } }),
+  ).toThrow();
+  const prompts: string[] = [];
+  const controller = new AbortController();
+  const { log, lines } = capturedLog();
+
+  const running = Effect.runPromise(
+    serve(
+      {
+        dataDirectory,
+        bots: [],
+        irc: [decode(input)],
+        subspaceAgents: section(stub.url, [
+          captain("captain-a", { socketPath }),
+        ]),
+      },
+      log,
+      controller.signal,
+      {
+        slack: () => {
+          throw new Error("Unexpected Slack registration");
+        },
+        backend: async () => ({
+          sessionID: "ses_example",
+          async createSession() {
+            return "ses_example";
+          },
+          async prompt(_session, text) {
+            const request = text.split("\n").at(-1) ?? "";
+            prompts.push(request);
+
+            if (request === "revoke") {
+              state = "revoked";
+            }
+
+            return "Reply " + request;
+          },
+          async close() {},
+        }),
+        irc: (config, store, logger, options) =>
+          IrcShip.create(config, store, logger, {
+            ...options,
+            env: { TEST_IRC: "secret" },
+          }),
+        subspaceAgents: { env, ownership },
+      },
+    ),
+  );
+
+  cleanup.push(async () => {
+    controller.abort();
+    await running;
+  });
+  const options = { state: () => ({ logs: lines.slice(-3), prompts, states }) };
+  await until(
+    () => fake.members.get("#ship")?.size === 1,
+    4000,
+    "joined",
+    options,
+  );
+
+  const say = (text: string, account = "member") =>
+    fake.say({ nick: "member", account }, "#ship", "captain-a: " + text);
+
+  const replies = () =>
+    lineOf(fake.received("captain-a"), "PRIVMSG").map((m) => m.params[1]);
+
+  say("first");
+  await until(
+    () => replies().includes("Reply first"),
+    4000,
+    "first response",
+    options,
+  );
+  expect(nonces.length).toBeGreaterThanOrEqual(3);
+  const before = states.filter((s) => s === "revoked").length;
+  say("revoke");
+  await until(
+    () => states.filter((s) => s === "revoked").length > before,
+    4000,
+    "delivery recheck",
+    options,
+  );
+
+  for (const mode of ["revoked", "foreign", "replay", "unavailable", "valid"]) {
+    state = mode;
+    const count = states.filter((s) => s === mode).length;
+    say("denied", mode === "valid" ? "stranger" : "member");
+    await until(
+      () => states.filter((s) => s === mode).length > count,
+      4000,
+      "checked incoming request",
+      options,
+    );
+  }
+
+  say("last");
+  await until(
+    () => replies().includes("Reply last"),
+    4000,
+    "last response",
+    options,
+  );
+  expect(prompts).toEqual(["first", "revoke", "last"]);
+  expect(replies()).not.toContain("Reply revoke");
+  expect(new Set(nonces).size).toBe(nonces.length);
+
+  const key = parseBundle(
+    await readFile(
+      join(dataDirectory, "subspace-agents", "captain-a.pem"),
+      "utf8",
+    ),
+  );
+
+  for (const record of stub.requests.filter((request) =>
+    request.path.startsWith(query),
+  )) {
+    const verified = await verifyAgentToken(
+      bearer(record),
+      key.certificate,
+      stub.url,
+    );
+
+    expect(verified.payload.sub).toBe(key.fingerprint);
+  }
+}, 20_000);
