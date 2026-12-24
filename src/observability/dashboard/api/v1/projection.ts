@@ -19,9 +19,10 @@ import type {
 } from "../../../../shared/crew-status";
 import type { DashboardCrewMember, ShipSummary } from "../../dashboard-model";
 import { dashboardCrewSummary } from "../../dashboard-projection";
-import type {
-  DashboardFleetSource,
-  FleetSampleView,
+import {
+  type DashboardFleetSource,
+  type FleetSampleView,
+  fleetOfficerReadMs,
 } from "../../dashboard-source";
 import { abortable, runAbortable } from "../../../../lib/effect";
 import { isLoopbackHost } from "../../../../lib/loopback";
@@ -618,6 +619,7 @@ export function createApiV1Source(deps: ApiV1Deps): ApiV1Source {
     error?: string,
     metadata?: Metadata,
     reported?: CrewGit | null,
+    checkoutDeadline?: AbortSignal,
   ): Promise<V1Ship> {
     const backend = registration.config.backend;
 
@@ -632,7 +634,23 @@ export function createApiV1Source(deps: ApiV1Deps): ApiV1Source {
         : undefined;
 
     const [project, features] = await Promise.all([
-      projectGit(registration, directory, reported, signal),
+      checkoutDeadline
+        ? projectGit(
+            registration,
+            directory,
+            reported,
+            AbortSignal.any([signal, checkoutDeadline]),
+          ).catch((error: unknown) => {
+            signal.throwIfAborted();
+
+            // A checkout that outlasts the officer's share shows no project.
+            if (checkoutDeadline.aborted) {
+              return null;
+            }
+
+            throw error;
+          })
+        : projectGit(registration, directory, reported, signal),
       registrationFeatures(registration),
     ]);
 
@@ -864,12 +882,24 @@ export function createApiV1Source(deps: ApiV1Deps): ApiV1Source {
         const config = deps.config();
         const configured = registrations(config);
 
+        // An HTTP read gives each officer one share, crew and checkout alike,
+        // Taken together: a stuck engine is shown unavailable, not waited for.
+        const officerDeadline =
+          crewDeadline &&
+          AbortSignal.any([
+            crewDeadline,
+            AbortSignal.timeout(fleetOfficerReadMs - 1000),
+          ]);
+
+        const checkoutDeadline =
+          crewDeadline && AbortSignal.timeout(fleetOfficerReadMs);
+
         // The sample also feeds each ship's `ship` event, in this listener's
         // View, within the ordinary limits.
         const fleet = await dashboard.fleetWithCrew(
           signal,
           new Set(configured.keys()),
-          crewDeadline,
+          officerDeadline,
           view,
         );
 
@@ -940,6 +970,8 @@ export function createApiV1Source(deps: ApiV1Deps): ApiV1Source {
               signal,
               error,
               metadata,
+              undefined,
+              checkoutDeadline,
             ),
           );
         }

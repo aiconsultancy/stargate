@@ -123,6 +123,13 @@ const crewUnavailable = "Crew status unavailable.";
 const crewPollIntervalMs = 3000;
 
 /**
+ * One officer's share of an HTTP fleet overview. Readers allow five seconds
+ * per request (the installer and Engineer on /api/fleet), so a stuck engine
+ * is reported unavailable instead of waited for. Officers are read together.
+ */
+export const fleetOfficerReadMs = 2500;
+
+/**
  * The task text a shared Fleet sample carries: `unredacted` within the
  * ordinary limits for the operator listener, or the plugin's `ordinary`
  * redacted view for officers' sockets. Each has its own slot per backend.
@@ -712,7 +719,13 @@ export function dashboardSource(
 
       const read = selected
         ? sampleCrew(members, signal, readCrew, view, crewDeadline)
-        : readCrew(signal);
+        : readWithDeadline(signal, fleetOfficerReadMs, readCrew).result.catch(
+            (): CrewRead => {
+              signal.throwIfAborted();
+
+              return { status: null, error: crewUnavailable };
+            },
+          );
 
       reads.set(key, read);
 
