@@ -1469,16 +1469,7 @@ export class Gateway {
       // Held: accepted jobs stay queued; responding deliveries may finish.
       const hold = this.drain?.held() ?? false;
 
-      const jobs = this.store
-        .ready(
-          this.key,
-          Date.now(),
-          this.config.concurrency + used,
-          this.backend.sessionID !== undefined,
-          hold,
-          this.backend.sessionID,
-        )
-        .filter((job) => !hold || job.status !== "queued");
+      const jobs = this.pollReady(this.config.concurrency + used, hold);
 
       for (const job of jobs) {
         if ((yield* FiberMap.size(slots)) >= this.config.concurrency) {
@@ -1520,6 +1511,32 @@ export class Gateway {
 
       yield* this.startCatchUps(slots);
     });
+  }
+
+  /**
+   * Ready jobs for one poll. Held: queued jobs stay queued, and a saved reply
+   * whose channel is unreachable stays as it is, as it would behind a held
+   * job. Held polls return only saved replies, so they read them all.
+   */
+  private pollReady(base: number, hold: boolean) {
+    const rows = this.store.ready(
+      this.key,
+      Date.now(),
+      hold ? -1 : base,
+      this.backend.sessionID !== undefined,
+      hold,
+      this.backend.sessionID,
+    );
+
+    return hold
+      ? rows
+          .filter(
+            (job) =>
+              job.status !== "queued" &&
+              this.transport.reachable?.(job.channel) !== false,
+          )
+          .slice(0, base)
+      : rows;
   }
 
   /** Queue catch-up for a settled session, or every mapped thread on connect. */
@@ -2114,6 +2131,10 @@ export class Gateway {
           return;
         }
       } else if (!allowed(held)) {
+        if (this.heldUnreachable(transport, held)) {
+          return;
+        }
+
         if (held.gate === "spoken") {
           this.store.discard(held.id);
         } else if (!this.store.finish(held.id, "failed")) {
@@ -2514,6 +2535,18 @@ export class Gateway {
     return job;
   }
 
+  /**
+   * During a drain, a saved reply that cannot be delivered right now stays
+   * untouched, as it would behind a held job, instead of failing.
+   */
+  private heldUnreachable(transport: GatewayTransport, job: Job) {
+    return (
+      job.status === "responding" &&
+      transport.reachable?.(job.channel) === false &&
+      (this.drain?.held() ?? false)
+    );
+  }
+
   private accessCheck(
     transport: GatewayTransport,
     allowed: (job: Job) => boolean,
@@ -2533,6 +2566,10 @@ export class Gateway {
 
       if (result === "fresh" && allowed(job)) {
         return true;
+      }
+
+      if (result === "fresh" && this.heldUnreachable(transport, job)) {
+        return false;
       }
 
       if (result === "unavailable" && job.attempts < 7) {

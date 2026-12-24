@@ -772,6 +772,14 @@ For a run that has prepared changes requiring a restart:
 2. Gate new captain turns and crew admissions. Slack/IRC/Teams intake still
    stores accepted messages in the existing gateway queue. Crew assignments
    remain in the existing pending-task queue. Running work can finish.
+   Saved replies are still delivered, even behind held queued jobs in the
+   same conversation, and keep their order among themselves. Delivery starts
+   no new turn; the held requests are answered after the drain. While the
+   drain holds, a saved IRC reply that the client cannot deliver right now,
+   because it is not in the channel or not connected, stays saved and goes
+   out once it can. If the drain ends first, the normal delivery path takes
+   over. A waiting reply counts as running work, so it can keep the drain
+   busy until its deadline.
 3. Use the existing idle observer across live gateway participants. Queued
    jobs, cron schedules and queued report tasks do not count as running while
    admission is held. Running jobs, crew/Pi tasks, controllers, native turns
