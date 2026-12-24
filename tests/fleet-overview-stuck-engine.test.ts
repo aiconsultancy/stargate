@@ -102,10 +102,21 @@ async function engine(initiallyStuck: boolean) {
       },
     });
 
+    // A refused upstream, as during teardown, closes the front socket.
+    const refused = () => {
+      socket.destroy();
+    };
+
     socket.on("data", (chunk) => {
-      void upstream.then((peer) => peer.write(chunk));
+      upstream.then((peer) => {
+        peer.write(chunk);
+      }, refused);
     });
-    socket.on("close", () => void upstream.then((peer) => peer.end()));
+    socket.on("close", () => {
+      upstream.then((peer) => {
+        peer.end();
+      }, refused);
+    });
     socket.on("error", () => {});
   });
 
@@ -129,7 +140,7 @@ async function engine(initiallyStuck: boolean) {
 }
 
 /** A fleet of Teams captains on stub engines, the first the rear admiral. */
-async function fleet(stuck: readonly boolean[]) {
+async function fleet(stuck: readonly boolean[], broken?: number) {
   const engines = await Promise.all(stuck.map((each) => engine(each)));
 
   const ids = engines.map((_, index) =>
@@ -170,6 +181,15 @@ async function fleet(stuck: readonly boolean[]) {
     cleanup.push(() => backend.close());
     statusReads.push(spyOn(backend, "crewStatus"));
 
+    // A backend that fails before crew() can handle it, as no RPC does.
+    if (statusReads.length - 1 === broken) {
+      Object.defineProperty(backend, "crewStatus", {
+        get() {
+          throw new Error("Unexpected backend failure");
+        },
+      });
+    }
+
     return {
       bot: {
         id: entry.id,
@@ -203,11 +223,17 @@ async function fleet(stuck: readonly boolean[]) {
     fleetSignal: shutdown.signal,
   });
 
+  const warnings: unknown[][] = [];
+
   const handler = dashboardHandler({
     source: dashboardSource(ships, store, cron),
     html: "<!doctype html><title>Fleet</title>",
     signal: shutdown.signal,
-    log: { warn: () => {} },
+    log: {
+      warn: (...entry: unknown[]) => {
+        warnings.push(entry);
+      },
+    },
   });
 
   const dataDirectory = await mkdtemp(join(tmpdir(), "stargate-stuck-"));
@@ -308,6 +334,7 @@ async function fleet(stuck: readonly boolean[]) {
     updaterReady,
     handler,
     statusReads,
+    warnings,
   };
 }
 
@@ -489,4 +516,14 @@ test("a cancelled overview's engine read ends by the officer's deadline", async 
   // Deadline now ends the engine read instead of the twenty-second one.
   expect(signal?.aborted).toBe(true);
   expect(performance.now() - started).toBeLessThan(4000);
+}, 30_000);
+
+test("an unexpected error is still logged and answered 502, as on main", async () => {
+  const fixture = await fleet([false, false], 1);
+  const answer = await fixture.overview();
+
+  expect(answer.status).toBe(502);
+  expect(fixture.warnings).toEqual([
+    [{ route: "fleet" }, "Dashboard source failed"],
+  ]);
 }, 30_000);

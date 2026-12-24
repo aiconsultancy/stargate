@@ -129,6 +129,28 @@ const crewPollIntervalMs = 3000;
  */
 export const fleetOfficerReadMs = 2500;
 
+/** An /api/fleet officer read: only its own time limit means unavailable. */
+function officerRead(
+  signal: AbortSignal,
+  read: (reading: AbortSignal) => Promise<CrewRead>,
+): Promise<CrewRead> {
+  const limit = AbortSignal.timeout(fleetOfficerReadMs);
+
+  return readWithDeadline(
+    AbortSignal.any([signal, limit]),
+    undefined,
+    read,
+  ).result.catch((error: unknown): CrewRead => {
+    signal.throwIfAborted();
+
+    if (limit.aborted && error === limit.reason) {
+      return { status: null, error: crewUnavailable };
+    }
+
+    throw error;
+  });
+}
+
 /**
  * The task text a shared Fleet sample carries: `unredacted` within the
  * ordinary limits for the operator listener, or the plugin's `ordinary`
@@ -719,13 +741,7 @@ export function dashboardSource(
 
       const read = selected
         ? sampleCrew(members, signal, readCrew, view, crewDeadline)
-        : readWithDeadline(signal, fleetOfficerReadMs, readCrew).result.catch(
-            (): CrewRead => {
-              signal.throwIfAborted();
-
-              return { status: null, error: crewUnavailable };
-            },
-          );
+        : officerRead(signal, readCrew);
 
       reads.set(key, read);
 
