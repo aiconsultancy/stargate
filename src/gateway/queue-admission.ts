@@ -27,7 +27,9 @@ export class QueueAdmission {
       AND NOT EXISTS (SELECT 1 FROM jobs earlier
         WHERE earlier.conversation=j.conversation AND earlier.id < j.id
          AND earlier.status IN (${unfinishedJobs})
-         AND NOT (held.session_id IS NOT NULL AND j.status='responding' AND earlier.status='queued')
+         -- Held queued jobs cannot hold back a later saved reply.
+         AND NOT (${holdQueued ? "1" : "held.session_id IS NOT NULL"}
+           AND j.status='responding' AND earlier.status='queued')
          AND NOT (j.notification_context IS NULL AND earlier.status='queued'
            AND earlier.notification_held=1 AND (earlier.retry_at>? OR j.status='responding')))
       AND NOT (j.notification_held=1 AND EXISTS (SELECT 1 FROM jobs later

@@ -151,6 +151,8 @@ export interface GatewayTransport {
   failureText?(cause: RequestFailure): string | undefined;
   /** Leave a durable local request queued until the transport rejoins. */
   deferUntilReady?(job: Job): boolean;
+  /** False while this transport cannot deliver to the channel right now. */
+  reachable?(channel: string): boolean;
   /** Fetch current authority at each asynchronous boundary when managed. */
   refreshAccess?(
     signal: AbortSignal,

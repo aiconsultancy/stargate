@@ -303,6 +303,9 @@ function shipTransport(
       authorized(job.user, job.channel, job) &&
       !client.inChannel(job.channel) &&
       store.ircTimers.defer(member.key, job.eventId),
+    // Asked only during a drain: can this client deliver there right now?
+    reachable: (channel) =>
+      client.isChannel(channel) ? client.inChannel(channel) : client.registered,
     allowed: (user, channel, job) =>
       authorized(user, channel, job) &&
       (config.access.channelRequests !== "nick-mention" ||

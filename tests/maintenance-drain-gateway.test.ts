@@ -34,6 +34,7 @@ function fixture(path: string, held: { value: boolean }) {
   const store = openStore(path);
   cleanup.push(() => store.close());
   const prompts: string[] = [];
+  const posts: string[] = [];
   const handlers: DrainHandler[] = [];
 
   const backend: AgentBackend = {
@@ -67,7 +68,11 @@ function fixture(path: string, held: { value: boolean }) {
     identity,
     store,
     backend,
-    {} as TransportDelivery,
+    {
+      async post(_channel, _thread, text) {
+        posts.push(text);
+      },
+    } satisfies TransportDelivery,
     pino({ enabled: false }),
     undefined,
     undefined,
@@ -98,7 +103,31 @@ function fixture(path: string, held: { value: boolean }) {
     return id;
   };
 
-  return { store, gateway, prompts, notices, handlers, enqueue };
+  const saved = (eventId: string, conversation: string, reply?: string) => {
+    store.enqueue({
+      botKey: gateway.key,
+      eventId,
+      conversation,
+      channel: "C123",
+      thread: conversation,
+      user: "U123",
+      text: eventId,
+    });
+    const id = store.queuedJob(gateway.key, eventId)?.id;
+
+    if (id === undefined) {
+      throw new Error("Missing job");
+    }
+
+    if (reply !== undefined) {
+      store.running(id);
+      store.respond(id, [reply]);
+    }
+
+    return id;
+  };
+
+  return { store, gateway, prompts, posts, notices, handlers, enqueue, saved };
 }
 
 test("a drain holds new turns but keeps accepting jobs; they run FIFO after release or restart", async () => {
@@ -227,4 +256,70 @@ test("the gateway broadcast queues each mapped unpinned session once with a dete
   expect(new Set(f.notices.map((n) => n.id)).size).toBe(1);
   await handler.broadcast({ ...record, phase: "completed" }, signal);
   expect(new Set(f.notices.map((n) => n.id)).size).toBe(2);
+});
+
+test("a held queue lets a saved reply pass earlier queued jobs in its conversation", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "stargate-drain-saved-"));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const f = fixture(join(directory, "stargate.sqlite"), { value: true });
+  const queued = f.saved("early", "a");
+  const responding = f.saved("late", "a", "saved");
+
+  const ready = (hold: boolean) =>
+    f.store
+      .ready(f.gateway.key, Date.now(), 10, false, hold)
+      .map((job) => job.id);
+
+  expect(ready(false)).toEqual([queued]);
+  expect(ready(true)).toEqual([responding]);
+});
+
+test("a held queue never lets a saved reply pass an earlier running or responding job", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "stargate-drain-saved-"));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const f = fixture(join(directory, "stargate.sqlite"), { value: true });
+  const running = f.saved("running", "a");
+  f.store.running(running);
+  f.saved("after-running", "a", "blocked");
+  const first = f.saved("first-reply", "b", "first");
+  f.saved("second-reply", "b", "second");
+
+  const ready = (hold: boolean) =>
+    f.store
+      .ready(f.gateway.key, Date.now(), 10, false, hold)
+      .map((job) => job.id);
+
+  expect(ready(true)).toEqual([first]);
+  expect(ready(false)).toEqual([first]);
+});
+
+test("saved replies behind held queued jobs deliver in order; the queue runs in order after release", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "stargate-drain-saved-"));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const held = { value: true };
+  const f = fixture(join(directory, "stargate.sqlite"), held);
+
+  for (const name of ["one", "two", "three"]) {
+    f.saved(name, "a");
+  }
+
+  f.saved("four", "a", "reply four");
+  f.saved("five", "a", "reply five");
+  const stop = new AbortController();
+  const work = f.gateway.work(stop.signal);
+
+  try {
+    await until(() => f.posts.length === 2);
+    expect(f.posts).toEqual(["reply four", "reply five"]);
+    // Delivering the saved replies starts no turn and releases no queued job.
+    await delay(500);
+    expect(f.prompts).toEqual([]);
+    expect(f.store.queueCounts(f.gateway.key).queued).toBe(3);
+    held.value = false;
+    await until(() => f.prompts.length === 3);
+    expect(f.prompts).toEqual(["one", "two", "three"]);
+  } finally {
+    stop.abort();
+    await work;
+  }
 });
