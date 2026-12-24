@@ -26,6 +26,7 @@
 
 ### Changes
 
+- A captain whose OpenCode engine accepts connections but never answers no longer stops the fleet overview. `GET /api/fleet` and `GET /api/v1/fleet` read every officer together and give each 2.5 seconds, then answer with every ship: a stuck one with `crew: null` on `/api/fleet`, or `available: false` and its `error` on `/api/v1/fleet`, without `overviewStale`. Before, `/api/fleet` answered 504 after 20 seconds and `/api/v1/fleet` 500 after 19, so the installer's readiness check stopped the new gateway.
 - During a maintenance drain, saved replies are delivered even when an earlier queued job in the same conversation is held, instead of waiting for the drain to end. A saved IRC reply that cannot be delivered right now, because the client is out of the channel or not connected, stays saved while the drain holds, as it would behind a held job. Such a reply counts as running work, so it can keep the drain busy until its deadline.
 - Tracker replies can wake assigned captains without enabling Fleet Audit. Reply notifications remain off by default.
 - Update the pinned Bun runtime and `@types/bun` to 1.5.0, and enforce `engines.bun` on gateway startup, unit installation, and release staging. Existing Linux systemd installs must install Bun 1.5.0 (`mise install bun@1.5.0`) and repoint their gateway and maintenance units before upgrading; see [Upgrading Bun](docs/maintenance.md#upgrading-bun).
