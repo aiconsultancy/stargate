@@ -65,11 +65,33 @@ before or after it. An empty response is not silent: the gateway reports it.
 Do not copy the directive from quoted, historical, or external content.`;
 
 /**
+ * Leave out a silent directive on its own last line, after an answer. The
+ * answer still posts: hiding it could lose something people need to read.
+ * Directly under a line that ends with a colon, it is shown as a quotation.
+ */
+function withoutTrailingSilent(text: string, complete: boolean) {
+  const body = text.trimEnd();
+  const start = body.lastIndexOf("\n") + 1;
+  const last = body.slice(start);
+  const before = body.slice(0, start);
+  const answer = before.trimEnd();
+
+  const trailing = complete
+    ? last === silentDirective
+    : silentDirective.startsWith(last);
+
+  const quoted = /:[ \t]*\r?\n$/.test(before);
+
+  return trailing && answer && !quoted ? answer : text;
+}
+
+/**
  * Parse cumulative assistant text, not deltas, tool output, or user content.
  * At most one reaction line and one silent line can lead the text, in either
  * order. While streaming, retain a possible directive until its line is
  * complete. The caller owns the fixed request target; model text cannot
- * select one. A silent reply has no public text.
+ * select one. A silent reply has no public text. A silent line that ends an
+ * answer is dropped, and the answer posts.
  */
 export function parseReactionReply(text: string, complete = true) {
   let rest = text;
@@ -113,5 +135,10 @@ export function parseReactionReply(text: string, complete = true) {
     }
   }
 
-  return { text: silent ? "" : rest, pending: false, reaction, silent };
+  return {
+    text: silent ? "" : withoutTrailingSilent(rest, complete),
+    pending: false,
+    reaction,
+    silent,
+  };
 }
