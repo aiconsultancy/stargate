@@ -552,7 +552,10 @@ An agent posts nothing when the first line of its reply is exactly
 describes this directive. Rules:
 
 - Only the agent's own reply is read. The directive in a user message, a
-  quotation, a code block or a later line is ordinary text.
+  quotation, a code block or the middle of a reply is ordinary text.
+- If an agent ends an answer with the directive on a line of its own, Stargate
+  posts the answer and leaves that line out. It keeps the line directly under a
+  line that ends with a colon, because the agent may be showing the directive.
 - Text and file markers after the directive are not posted. They stay in the
   agent's session history.
 - One reaction line can come before or after the directive. The reaction is

@@ -141,11 +141,45 @@ test("silent combines with one reaction in either order", () => {
   expect(
     parseReactionReply("[[stargate:react:eyes]]\nText\n[[stargate:silent]]"),
   ).toEqual({
-    text: "Text\n[[stargate:silent]]",
+    text: "Text",
     pending: false,
     reaction: "eyes",
     silent: false,
   });
+});
+
+test("a silent directive that ends an answer is left out, and the answer posts", () => {
+  for (const ending of ["", "\n", "\r\n\n", "  "]) {
+    expect(
+      parseReactionReply(
+        `The build passes.\n\nNext: the docs.\r\n\n${silentDirective}${ending}`,
+      ),
+    ).toEqual({
+      text: "The build passes.\n\nNext: the docs.",
+      pending: false,
+      reaction: undefined,
+      silent: false,
+    });
+  }
+
+  // An agent can look something up, then decide that it has nothing to add.
+  expect(
+    parseReactionReply(`Let me check the thread:\n\n${silentDirective}`).text,
+  ).toBe("Let me check the thread:");
+
+  // A preview never shows the line while it is being written.
+  for (let length = 1; length <= silentDirective.length; length++) {
+    expect(
+      parseReactionReply(
+        `The build passes.\n${silentDirective.slice(0, length)}`,
+        false,
+      ).text,
+    ).toBe("The build passes.");
+  }
+
+  expect(parseReactionReply("See\n[[stargate:sil").text).toBe(
+    "See\n[[stargate:sil",
+  );
 });
 
 test("quoted, embedded, late and altered silent directives remain ordinary text", () => {
@@ -159,7 +193,11 @@ test("quoted, embedded, late and altered silent directives remain ordinary text"
     "[[stargate:silent:all]]",
     "[[STARGATE:SILENT]]",
     "[[stargate:silent",
-    "Answer first.\n[[stargate:silent]]",
+    "Answer first.\n[[stargate:silent]]\nMore of the answer.",
+    "Answer first.\n```\n[[stargate:silent]]\n```",
+    "Answer first.\n> [[stargate:silent]]",
+    "Answer first. [[stargate:silent]]",
+    "To post nothing, answer with:\n[[stargate:silent]]",
   ]) {
     expect(parseReactionReply(text)).toEqual({
       text,

@@ -734,7 +734,8 @@ thread history or trust the tag as sender identity. The authenticated
   `ACK`; a labeled error fails the delivery. A line that is still in the
   send queue at the confirmation deadline (20 seconds) is removed and never
   written later, so a delivery that already failed cannot send it twice.
-- `[[stargate:silent]]` posts nothing. `[[stargate:react:NAME]]` sends a
+- `[[stargate:silent]]` posts nothing; see
+  [silent replies](setup.md#silent-replies). `[[stargate:react:NAME]]` sends a
   `+draft/react` TAGMSG to the request's message.
 - A reply is stored before delivery. A failed delivery retries the stored
   chunk later and never reruns the agent. Stargate stores how it split each
