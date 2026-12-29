@@ -23,23 +23,56 @@ export class QueueAdmission {
           return enqueue();
         }
 
-        // A changed IRC endpoint needs a new worker key while the old job is unsubmitted.
-        return (
-          this.db
-            .query(`UPDATE OR IGNORE jobs
-          SET botKey=$botKey,channel=$channel,conversation=$conversation,user=$user,status='queued'
-          WHERE id=$id AND botKey<>$botKey AND status IN ('queued','running')
-            AND started=0 AND input IS NULL AND cancel_requested=0`)
-            .run({
-              $id: existing.id,
-              $botKey: input.botKey,
-              $channel: input.channel,
-              $conversation: input.conversation,
-              $user: input.user,
-            }).changes > 0
-        );
+        return this.routeInitialBriefing(existing.id, input);
       })
       .immediate();
+  }
+
+  public refreshInitialBriefingRoutes(
+    botKey: string,
+    channel: string,
+    user: string,
+    conversation: (eventId: string) => string,
+  ) {
+    const jobs = this.db
+      .query<
+        { id: number; eventId: string },
+        [string, string, string]
+      >(`SELECT id,eventId FROM jobs
+        WHERE botKey=? AND eventId GLOB 'stargate-initial-briefing-*'
+          AND (channel<>? OR user<>?) AND status IN ('queued','running') AND started=0`)
+      .all(botKey, channel, user);
+
+    for (const { id, eventId } of jobs) {
+      this.routeInitialBriefing(
+        id,
+        { botKey, channel, conversation: conversation(eventId), user },
+        true,
+      );
+    }
+  }
+
+  private routeInitialBriefing(
+    id: number,
+    input: Pick<Incoming, "botKey" | "channel" | "conversation" | "user">,
+    startup = false,
+  ) {
+    return (
+      this.db
+        .query(`UPDATE OR IGNORE jobs
+      SET botKey=$botKey,channel=$channel,conversation=$conversation,user=$user,status='queued'
+      WHERE id=$id AND started=0 AND input IS NULL AND cancel_requested=0
+        AND (status='queued' OR (status='running' AND ($startup=1 OR botKey<>$botKey)))
+        AND (botKey<>$botKey OR channel<>$channel OR conversation<>$conversation OR user<>$user)`)
+        .run({
+          $id: id,
+          $botKey: input.botKey,
+          $channel: input.channel,
+          $conversation: input.conversation,
+          $user: input.user,
+          $startup: startup ? 1 : 0,
+        }).changes > 0
+    );
   }
 
   public recoverInitialBriefings(botKey: string) {
@@ -150,7 +183,7 @@ export class QueueAdmission {
     id: number,
     expectedText?: string,
     pinnedSession?: string,
-    botKey?: string,
+    route?: Pick<Incoming, "botKey" | "conversation">,
   ) {
     // IRC and Teams can have different registration keys for one native pin.
     // Admit only one turn at a time so a compaction hold wins before the next.
@@ -160,6 +193,7 @@ export class QueueAdmission {
           `UPDATE jobs SET status='running',notification_held=0,pinned_session=$pin
            WHERE id=$id AND status='queued' AND cancel_requested=0
              AND ($expected IS NULL OR text=$expected) AND ($botKey IS NULL OR botKey=$botKey)
+             AND ($conversation IS NULL OR conversation=$conversation)
              AND NOT EXISTS (SELECT 1 FROM jobs active
                WHERE active.status='running' AND active.pinned_session=$pin)
              AND NOT EXISTS (SELECT 1 FROM compaction_holds h WHERE h.session_id=COALESCE(
@@ -170,7 +204,8 @@ export class QueueAdmission {
           $id: id,
           $expected: expectedText ?? null,
           $pin: pinnedSession ?? null,
-          $botKey: botKey ?? null,
+          $botKey: route?.botKey ?? null,
+          $conversation: route?.conversation ?? null,
         }).changes > 0
     );
   }

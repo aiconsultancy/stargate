@@ -24,6 +24,18 @@ export function registerInitialBriefings(
     const primary = ship?.registrations[0];
 
     if (socket && ship && primary && !targets.has(socket)) {
+      const { fleetChannels, channels } = ship.routingConfig;
+      const home = fleetChannels?.home ?? channels[0];
+
+      if (home) {
+        store.admission.refreshInitialBriefingRoutes(
+          primary.key,
+          home,
+          primary.account,
+          (eventId) => conversationKey(primary.key, home, eventId),
+        );
+      }
+
       primary.initialBriefing.enabled = true;
       targets.set(socket, ship);
     }

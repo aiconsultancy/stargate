@@ -60,6 +60,7 @@ test("recovery and routing changes can resume an unsubmitted briefing but cannot
   }
 
   expect(store.running(first.id)).toBe(true);
+  expect(enqueue({ ...input, channel: "#example-new-home" })).toBe(false);
   store.recover(input.botKey);
   expect(store.queuedJob(input.botKey, eventId)).toEqual({
     id: first.id,
@@ -69,16 +70,16 @@ test("recovery and routing changes can resume an unsubmitted briefing but cannot
   const next = { ...input, botKey: "irc-second", conversation: "second" };
   expect(enqueue(next)).toBe(true);
   expect(store.queuedJob(input.botKey, eventId)).toBeNull();
-  expect(
-    store.admission.running(first.id, input.text, undefined, input.botKey),
-  ).toBe(false);
+  expect(store.admission.running(first.id, input.text, undefined, input)).toBe(
+    false,
+  );
   expect(store.queuedJob(next.botKey, eventId)).toEqual({
     id: first.id,
     status: "queued",
   });
-  expect(
-    store.admission.running(first.id, next.text, undefined, next.botKey),
-  ).toBe(true);
+  expect(store.admission.running(first.id, next.text, undefined, next)).toBe(
+    true,
+  );
   store.started(first.id);
   store.recover(next.botKey);
   expect(store.queuedJob(next.botKey, eventId)).toEqual({
@@ -88,7 +89,25 @@ test("recovery and routing changes can resume an unsubmitted briefing but cannot
   expect(enqueue(input)).toBe(false);
 });
 
-test("the initial briefing retries a signed recheck and settles once across IRC registration changes", async () => {
+function truncatedReceipt() {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"baseRevision":'));
+    },
+    async pull(controller) {
+      await Bun.sleep(100);
+      controller.error(new Error("Fixture broke the receipt stream"));
+    },
+  });
+
+  return new Response(body, {
+    headers: { "content-type": "application/json" },
+  });
+}
+
+const scenarios = ["port change", "home change", "truncated receipt"] as const;
+
+async function checkInitialBriefing(scenario: (typeof scenarios)[number]) {
   if (ownership.lockCommand) {
     setDefaultLockCommandForTests(ownership.lockCommand);
   }
@@ -109,9 +128,12 @@ test("the initial briefing retries a signed recheck and settles once across IRC 
   };
 
   let renewals = 0;
+  const renewalRequests: string[] = [];
   let recheckFailures = 0;
+  const confirmations: string[] = [];
+  let holdRenewal: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 
-  stub.handler = (request) => {
+  stub.handler = async (request) => {
     switch (request.path) {
       case "/api/v1/agents/enrol":
         return enrolled(request);
@@ -127,7 +149,11 @@ test("the initial briefing retries a signed recheck and settles once across IRC 
           fleetId,
         });
       case `${status}?shipId=${shipId}`:
-        if (renewals > 0 && recheckFailures === 0) {
+        if (
+          scenario !== "truncated receipt" &&
+          renewals > 0 &&
+          recheckFailures === 0
+        ) {
           recheckFailures++;
 
           return new Response(null, { status: 503 });
@@ -146,6 +172,16 @@ test("the initial briefing retries a signed recheck and settles once across IRC 
 
         if (renewed) {
           renewals++;
+          renewalRequests.push(request.body);
+          await holdRenewal?.promise;
+        } else {
+          confirmations.push(request.body);
+
+          if (scenario === "truncated receipt" && confirmations.length === 1) {
+            recheckFailures++;
+
+            return truncatedReceipt();
+          }
         }
 
         return Response.json({
@@ -185,7 +221,7 @@ test("the initial briefing retries a signed recheck and settles once across IRC 
   const prompts: string[] = [];
   const directory = await privateDirectory();
 
-  const start = (port: number) =>
+  const start = (port: number, channel = "#example-ship") =>
     runGateway(
       cleanup,
       config,
@@ -197,7 +233,7 @@ test("the initial briefing retries a signed recheck and settles once across IRC 
             server: { host: "127.0.0.1", port, tls: false },
             account: "captain-a",
             passwordEnv: "EXAMPLE_IRC_PASSWORD",
-            channels: ["#example-ship"],
+            channels: [channel],
             access: {
               channelRequests: "nick-mention",
               allowedAccounts: ["member"],
@@ -262,6 +298,31 @@ test("the initial briefing retries a signed recheck and settles once across IRC 
 
   expect(pending).toMatchObject({ status: "queued", started: 0 });
   expect(prompts).toHaveLength(0);
+
+  let active = first;
+
+  if (scenario === "home change") {
+    await first.stop();
+    holdRenewal = Promise.withResolvers<void>();
+
+    try {
+      active = await start(firstIrc.port, "#example-new-home");
+      expect(active.outcome).toBe("started");
+      await until(
+        () =>
+          db
+            .query<{ channel: string }, [number]>(
+              "SELECT channel FROM jobs WHERE id=?",
+            )
+            .get(pending.id)?.channel === "#example-new-home",
+        3000,
+        "updated same-key route before the signed renewal completes",
+      );
+    } finally {
+      holdRenewal.resolve();
+    }
+  }
+
   await until(
     () => jobs()[0]?.status === "done",
     5000,
@@ -275,40 +336,52 @@ test("the initial briefing retries a signed recheck and settles once across IRC 
     "Initial channel status request from Stargate. No human approval.",
   );
   expect(prompts[0]).toContain("Publish your initial channel status");
-  expect(first.lines.join("\n")).not.toContain(
+  expect([...first.lines, ...active.lines].join("\n")).not.toContain(
     "Channel status check failed before work",
   );
-  await first.stop();
-  const second = await start(secondIrc.port);
-  expect(second.outcome).toBe("started");
-  await until(
-    () =>
-      second.lines.some((line) => line.includes("Channel status reconciled")),
-    3000,
-    "completed renewal after restart",
-  );
-  await second.stop();
+  await active.stop();
+
+  if (scenario === "port change") {
+    const second = await start(secondIrc.port);
+    expect(second.outcome).toBe("started");
+    await until(
+      () =>
+        second.lines.some((line) => line.includes("Channel status reconciled")),
+      3000,
+      "completed renewal after restart",
+    );
+    await second.stop();
+  }
 
   expect(jobs()).toHaveLength(1);
   expect(prompts).toHaveLength(1);
   expect(recheckFailures).toBe(1);
-  expect(
-    stub.requests
-      .filter(({ path }) => path === `${status}/reconcile`)
-      .map(({ body }) => JSON.parse(body)),
-  ).toEqual([
-    {
+  expect(renewals).toBe(scenario === "truncated receipt" ? 1 : 2);
+
+  for (const body of renewalRequests) {
+    expect(JSON.parse(body)).toEqual({
       expectedOfficerId: userId,
       expectedFleetId: fleetId,
       expectedShipId: shipId,
-    },
-    { ...fence, beginTurn: true, operationId: expect.any(String) },
-    {
-      expectedOfficerId: userId,
-      expectedFleetId: fleetId,
-      expectedShipId: shipId,
-    },
-  ]);
+    });
+  }
+
+  expect(JSON.parse(confirmations[0] ?? "{}")).toEqual({
+    ...fence,
+    beginTurn: true,
+    operationId: expect.any(String),
+  });
+  expect(confirmations).toHaveLength(scenario === "truncated receipt" ? 2 : 1);
+
+  if (scenario === "truncated receipt") {
+    expect(confirmations[1]).toBe(confirmations[0]);
+  }
+
   expect(lineOf(firstIrc.received("captain-a"), "PRIVMSG")).toHaveLength(0);
   expect(lineOf(secondIrc.received("captain-a"), "PRIVMSG")).toHaveLength(0);
-});
+}
+
+test.each(scenarios)(
+  "the initial briefing retries quietly and settles once through a %s",
+  checkInitialBriefing,
+);

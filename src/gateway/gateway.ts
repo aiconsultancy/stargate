@@ -2740,7 +2740,7 @@ export class Gateway {
           job.id,
           job.text,
           this.backend.sessionID,
-          job.botKey,
+          job,
         )
       ) {
         return;

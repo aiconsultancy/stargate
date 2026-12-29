@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Option, Schema } from "effect";
-import { readAll, socketRequest } from "./bridge";
+import { ResponseTooLarge, readAll, socketRequest } from "./bridge";
 import {
   type SubspaceOfficer,
   readPrivateFile,
@@ -145,6 +145,20 @@ async function exchange(
   signal?.throwIfAborted();
   const deadline = AbortSignal.timeout((timeoutMs ?? 5000) + 1000);
 
+  const unavailable = (error: unknown): never => {
+    signal?.throwIfAborted();
+
+    if (error instanceof ResponseTooLarge) {
+      throw error;
+    }
+
+    if (deadline.aborted) {
+      throw new BriefingError("Briefing request timed out.", 408);
+    }
+
+    throw new BriefingError("Briefing transport unavailable.", 503);
+  };
+
   const reply = await socketRequest(
     socket,
     input ? "POST" : "GET",
@@ -155,15 +169,7 @@ async function exchange(
     },
     input ? Buffer.from(input) : undefined,
     signal ? AbortSignal.any([signal, deadline]) : deadline,
-  ).catch(() => {
-    signal?.throwIfAborted();
-
-    if (deadline.aborted) {
-      throw new BriefingError("Briefing request timed out.", 408);
-    }
-
-    throw new BriefingError("Briefing transport unavailable.", 503);
-  });
+  ).catch(unavailable);
 
   if (reply.status !== 200) {
     reply.body.destroy();
@@ -175,7 +181,7 @@ async function exchange(
     );
   }
 
-  const bytes = await readAll(reply.body, 1024 * 1024);
+  const bytes = await readAll(reply.body, 1024 * 1024).catch(unavailable);
 
   return JSON.parse(bytes.toString("utf8")) as unknown;
 }
@@ -655,7 +661,7 @@ export class BriefingOutbox {
         return "deferred";
       }
 
-      const admitted = admittedOrdinaryTurn ?? this.track(signal);
+      const generation = this.generation;
 
       const resume =
         initialBriefing !== undefined &&
@@ -667,7 +673,13 @@ export class BriefingOutbox {
         undefined,
         target,
       );
-      admitted();
+
+      if (initialBriefing && this.generation !== generation) {
+        return "deferred";
+      }
+
+      const admit = admittedOrdinaryTurn ?? this.track(signal);
+      admit();
 
       return "ready";
     });
