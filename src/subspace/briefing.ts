@@ -114,13 +114,19 @@ const pendingTurn = Schema.Struct({
   initialReceipt: Schema.optional(Schema.Literals(["awaiting", "malformed"])),
 });
 
+const exhaustedInitialReceipt = "initial-receipt-exhausted";
+
 const stateSchema = Schema.Struct({
   assignment: Schema.optional(Schema.String),
   last: Schema.optional(Schema.Struct(fence)),
   escalation: Schema.optional(id),
   resumed: Schema.optional(id),
   audienceVersion: Schema.optional(Schema.String),
-  invalidate: Schema.Union([Schema.Boolean, pendingTurn]),
+  invalidate: Schema.Union([
+    Schema.Boolean,
+    Schema.Literal(exhaustedInitialReceipt),
+    pendingTurn,
+  ]),
   pending: Schema.optional(
     Schema.Struct({ token: id, briefing: draft, held: Schema.Boolean }),
   ),
@@ -326,7 +332,10 @@ export class BriefingOutbox {
           escalation: this.state.escalation,
           resumed: this.state.resumed,
           assignment: this.state.assignment,
-          invalidate: this.state.invalidate !== false,
+          invalidate:
+            this.state.invalidate === exhaustedInitialReceipt
+              ? exhaustedInitialReceipt
+              : this.state.invalidate !== false,
         });
       }
 
@@ -397,7 +406,7 @@ export class BriefingOutbox {
     if (
       this.state.audienceVersion &&
       this.state.audienceVersion !== audienceVersion &&
-      (this.state.pending || typeof this.state.invalidate !== "boolean")
+      (this.state.pending || typeof this.state.invalidate === "object")
     ) {
       throw new BriefingError(
         "Assignment or audience changed. Read the new briefing.",
@@ -518,7 +527,7 @@ export class BriefingOutbox {
     }
 
     if (
-      typeof intent === "boolean" ||
+      typeof intent !== "object" ||
       current.audienceVersion !== intent.audienceVersion
     ) {
       throw new BriefingError(
@@ -563,7 +572,7 @@ export class BriefingOutbox {
         }
 
         // Keep renewal fenced when the API cannot supply a compatible receipt.
-        await this.save({ ...this.state, invalidate: true });
+        await this.save({ ...this.state, invalidate: exhaustedInitialReceipt });
         throw error;
       }
 
@@ -706,11 +715,18 @@ export class BriefingOutbox {
         return "deferred";
       }
 
+      if (
+        initialBriefing &&
+        this.state.invalidate === exhaustedInitialReceipt
+      ) {
+        throw new InvalidBriefingReceipt();
+      }
+
       const generation = this.generation;
 
       const resume =
         initialBriefing !== undefined &&
-        typeof this.state.invalidate !== "boolean";
+        typeof this.state.invalidate === "object";
 
       await this.invalidate(
         resume ? undefined : randomUUID(),

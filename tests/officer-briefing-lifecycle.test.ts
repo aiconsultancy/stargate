@@ -201,11 +201,26 @@ test("an intervening 503 and restart preserve an initial operation's malformed r
   await expect(renew(restarted)).rejects.toThrow("receipt missing or invalid");
   expect(f.sent).toHaveLength(4);
   expect(f.sent[3]).toBe(f.sent[1]);
-  expect((await Bun.file(f.file).json()).invalidate).toBe(true);
+  expect((await Bun.file(f.file).json()).invalidate).toBe(
+    "initial-receipt-exhausted",
+  );
+
+  await expect(
+    restarted.turn?.("bridge")?.(AbortSignal.timeout(3000), false, placement),
+  ).rejects.toThrow("Cannot verify channel status before work");
   await expect(renew(restarted)).rejects.toThrow(
     "requires a fresh signed read",
   );
   expect(f.sent).toHaveLength(4);
+
+  f.state.posted = undefined;
+  await expect(
+    restarted.turn?.("bridge")?.(AbortSignal.timeout(3000)),
+  ).resolves.toContain("reconfirm");
+  expect(f.sent).toHaveLength(5);
+  expect(JSON.parse(f.sent[4] ?? "").operationId).not.toBe(
+    operation.operationId,
+  );
 });
 
 test("ordinary work arriving during the initial turn's signed POST can confirm its briefing", async () => {
