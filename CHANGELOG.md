@@ -6,7 +6,7 @@
 
 - New flags: `subspaceAgents.channelStatus`, `irc[].checkInRear` and the fleet plugin option `ircTimers` (all off by default), `usageGuard.snapshotFile`, `usageCollector.enabled` and `fleetControl.history.enabled`, each off by default, and `agentDispatch.readyOfferParentId` and the GitHub App registry settings `mergeTarget`, `crewCheckout` and `trustedRemoteAuthors` (all unset by default), and `irc[].engineerProbe` (off when absent).
   - `irc[].engineerProbe` answers the Chief Engineer's private round-trip probe; see [IRC](docs/irc.md#chief-engineer-probe).
-  - `subspaceAgents.channelStatus` enables [signed ship and Starbase updates](docs/subspace-agents.md#channel-status) without chat reports or additional model calls. Starbase checks for changed outcomes every four hours by default.
+  - `subspaceAgents.channelStatus` enables [signed ship and Starbase updates](docs/subspace-agents.md#channel-status) without posting in chat. When the current briefing is missing or generated, Stargate can queue one initial reporting turn through the officer’s bound IRC registration and channel. Ordinary work can supply the report first. Routine checks update the check time without another model call or a duplicate report.
   - `agentDispatch.readyOfferParentId` optionally limits Ready issue offers to
     the direct children of one tracker.
   - On Linux, `usageGuard.snapshotFile` lets the guard use verified local quota
@@ -31,7 +31,7 @@
 - During a maintenance drain, saved replies are delivered even when an earlier queued job in the same conversation is held, instead of waiting for the drain to end. A saved IRC reply that cannot be delivered right now, because the client is out of the channel or not connected, stays saved while the drain holds, as it would behind a held job. Such a reply counts as running work, so it can keep the drain busy until its deadline.
 - Tracker replies can wake assigned captains without enabling Fleet Audit. Reply notifications remain off by default.
 - Update the pinned Bun runtime and `@types/bun` to 1.5.0, and enforce `engines.bun` on gateway startup, unit installation, and release staging. Existing Linux systemd installs must install Bun 1.5.0 (`mise install bun@1.5.0`) and repoint their gateway and maintenance units before upgrading; see [Upgrading Bun](docs/maintenance.md#upgrading-bun).
-- Officers now maintain signed channel briefings in existing work turns. Unconfirmed status stays visible and interrupted submissions retry without extra reporting turns.
+- Officers can publish and maintain signed channel briefings during ordinary work. Unconfirmed status stays visible and interrupted submissions retry without extra reporting turns.
 
 - The GitHub officer tool can close unmerged pull requests opened by its App.
 - Captains can reserve crew for human-directed work and hand off staged
