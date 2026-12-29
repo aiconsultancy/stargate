@@ -149,6 +149,15 @@ Read the signed status with `stargate subspace briefing --socket PATH`.
 Before requesting help, pausing, handing off or yielding, publish or
 reconfirm it with the same command and `--input -` (JSON on stdin).
 The installer provides the shorter `subspace-request briefing` form.
+
+Write one briefing that readers can use without opening chat. Lead with the
+current situation in `headline`. Summarise progress and blockers in `body`.
+For a dependency on someone else, start `nextStep` with “Waiting on others”
+and name the person and their next step.
+Keep personal requests in `actions` without repeating the list in the prose.
+Answer a simple presence check briefly. The same turn still maintains the
+briefing.
+
 Supply the following fields in one object.
 
 - Copy `baseRevision`, `workVersion` and `audienceVersion` from the top of the read result.
@@ -163,8 +172,18 @@ Supply the following fields in one object.
   For `merge` and `review`, use `owner/repo#number` linked to a referenced
   issue. Supply `reviewerLogin` for reviews. For `approval` and `question`,
   use a referenced issue key or the literal `channel` for untracked work.
-  Decisions appear automatically. Let the API clear source-backed requests.
-  Use `resolve` only for verified manual answers. Omission never closes a request.
+  Start each title with the action needed. If a separate issue tracks a
+  rollout check, link directly to that check.
+  Reuse existing requests. Decisions appear automatically. Let the API
+  clear source-backed requests.
+  Use `resolve` only for verified manual answers or the link correction
+  below. Omission never closes a request.
+
+If a registered manual question points to the wrong issue, verify the
+correct target first. In one submission, put the old ID in `resolve`, add
+the corrected question with a new ID in `actions`, and include the target
+in `issueReferences`. Keep the same recipient. Check the receipt before
+assuming the correction succeeded.
 
 Check for a successful receipt. After a conflict, read again, reconcile
 each outstanding request and submit against the new base. If the read

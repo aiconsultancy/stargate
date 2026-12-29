@@ -49,6 +49,28 @@ test("only an unreported placement requests an initial turn, and its identity su
   expect(f.sent).toHaveLength(sent);
 });
 
+test.each([false, true])(
+  "officer reminder separates the situation from targeted requests (admiral %s)",
+  async (admiral) => {
+    const f = await fixture(admiral);
+
+    const reminder = await f.runtime.turn?.("bridge")?.(
+      AbortSignal.timeout(3000),
+    );
+
+    expect(reminder).toContain("situation in headline");
+    expect(reminder).toContain("progress and blockers in body");
+    expect(reminder).toContain("nextStep with 'Waiting on others'");
+    expect(reminder).toContain("Keep asks out of prose");
+    expect(reminder).toContain("once in actions");
+    expect(reminder).toContain("corrected question with a new ID");
+    expect(reminder).toContain("exact issue key");
+    expect(reminder).toContain("linked PR");
+    expect(reminder).toContain("presence check briefly");
+    expect(f.sent).toHaveLength(1);
+  },
+);
+
 test("a normal work turn suspends assurance and publishes one signed officer briefing", async () => {
   const f = await fixture();
   expect(f.runtime.turn?.("crew")).toBeUndefined();
