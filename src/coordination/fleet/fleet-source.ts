@@ -40,6 +40,16 @@ export function isCheckIn(event?: string) {
   return /^stargate-checkin-[a-f0-9-]{36}$/u.test(event ?? "");
 }
 
+export const initialBriefingPrefix = "stargate-initial-briefing-";
+
+export function initialBriefingPlacement(event: string | undefined) {
+  const placement = event?.startsWith(initialBriefingPrefix)
+    ? event.slice(initialBriefingPrefix.length)
+    : undefined;
+
+  return placement && /^[0-9a-f]{64}$/u.test(placement) ? placement : undefined;
+}
+
 export const morningSummaryTag = "+stargate/morning-summary";
 
 /** Local gateway work has no wire message ID or human authority. */

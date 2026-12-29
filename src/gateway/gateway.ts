@@ -31,7 +31,10 @@ import { cancellationTarget } from "./cancellation";
 import { projectChatAttachments } from "./project-chat-input";
 import type { BotConfig } from "../config";
 import { abortable, runAbortable } from "../lib/effect";
-import { fleetResultSource } from "../coordination/fleet/fleet-source";
+import {
+  fleetResultSource,
+  initialBriefingPlacement,
+} from "../coordination/fleet/fleet-source";
 import type {
   AttachmentInput,
   GatewayAccessContext,
@@ -128,6 +131,8 @@ import { botDisplayName, waitingPhrase } from "../shared/waiting";
 
 const retryAt = (job: Job) =>
   Date.now() + Math.min(60_000, 1000 * 2 ** job.attempts);
+
+class InitialBriefingUnneeded extends Error {}
 
 type Recheck = (
   job: Job,
@@ -2249,11 +2254,13 @@ export class Gateway {
   private async prepareTurnInput(input: TurnInput) {
     const prepared = await this.turnAttachmentInput(input);
     input.signal.throwIfAborted();
+    const initialBriefing = initialBriefingPlacement(input.job.eventId);
 
     const briefing = await this.backend
       .beginBriefing?.(
         AbortSignal.any([input.signal, input.briefingLifetime]),
         this.transport.escalation?.(input.job) === true,
+        initialBriefing,
       )
       .catch((error: unknown) => {
         input.signal.throwIfAborted();
@@ -2266,6 +2273,10 @@ export class Gateway {
       });
 
     input.signal.throwIfAborted();
+
+    if (initialBriefing && !briefing) {
+      throw new InitialBriefingUnneeded();
+    }
 
     return briefing
       ? { ...prepared, text: `${briefing}\n\n${prepared.text}` }
@@ -2381,6 +2392,12 @@ export class Gateway {
       activity,
       stopActivity,
     } = input;
+
+    if (error instanceof InitialBriefingUnneeded) {
+      this.store.respond(job, []);
+
+      return;
+    }
 
     if (stopActivity) {
       activity?.cancel();

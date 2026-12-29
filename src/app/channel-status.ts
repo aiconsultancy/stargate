@@ -3,6 +3,11 @@ import type { Logger } from "pino";
 import type { SubspaceAgentsConfig } from "../config/composition";
 import { abortable } from "../lib/effect";
 
+export type RequestInitialBriefing = (
+  socket: string,
+  placement: string,
+) => void;
+
 /**
  * The API owns the durable schedule, revision fence and authorised snapshot.
  * The signed request contains no briefing text, chat history or agent output.
@@ -16,7 +21,10 @@ export function channelStatus(
     socket: string,
     signal: AbortSignal,
     allowed: () => boolean,
-  ) => Promise<{ changed: boolean } | undefined>,
+  ) => Promise<
+    { changed: boolean; initialBriefing?: string | undefined } | undefined
+  >,
+  requestInitial?: RequestInitialBriefing,
 ) {
   const settings = agents.channelStatus;
 
@@ -47,6 +55,10 @@ export function channelStatus(
 
           if (!receipt) {
             return;
+          }
+
+          if (receipt.initialBriefing && allowed() && !signal.aborted) {
+            requestInitial?.(socketPath, receipt.initialBriefing);
           }
 
           if (failed || receipt.changed) {

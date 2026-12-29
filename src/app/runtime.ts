@@ -462,6 +462,7 @@ function registrationBackends(
     Effect.map((bridged) => ({
       activity,
       renew: bridged.renew,
+      statusSocket: bridged.statusSocket,
       irc: (irc: IrcConfig, store: Store) =>
         (dependencies.irc ?? IrcShip.create)(irc, store, log, {
           subspaceUpload: bridged.upload,
@@ -539,7 +540,7 @@ function subspaceAgents(
 ): Effect.Effect<
   Pick<
     SubspaceAgentsRuntime,
-    "backend" | "upload" | "turn" | "renew" | "ircGrants"
+    "backend" | "upload" | "turn" | "renew" | "ircGrants" | "statusSocket"
   >,
   never,
   Scope.Scope
@@ -1517,7 +1518,7 @@ export function serve(
       workers.push(
         ...(yield* openFleetAutomation({
           store,
-          renew: backends.renew,
+          status: backends,
           summaryDestination: morningSummaryDestination(config.agentDispatch, {
             teams: teamsRegistrations,
             slack: () => notificationView.registrations,

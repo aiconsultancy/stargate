@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Option, Schema } from "effect";
 import { readAll, socketRequest } from "./bridge";
 import {
@@ -34,11 +34,34 @@ const read = Schema.decodeUnknownOption(
     ...fence,
     confirmed: Schema.Boolean,
     current: Schema.optional(Schema.Unknown),
+    history: Schema.optional(Schema.Array(Schema.Unknown)),
     freshness: Schema.optional(Schema.String),
     issueReferences: Schema.Array(Schema.String),
     actions: Schema.Array(Schema.Unknown),
   }),
 );
+
+const authoredBriefing = Schema.is(
+  Schema.Struct({ generated: Schema.Literal(false) }),
+);
+
+const generatedBriefing = Schema.is(
+  Schema.Struct({ generated: Schema.Literal(true) }),
+);
+
+function initialBriefingPlacement(
+  current: { current?: unknown; history?: readonly unknown[] | undefined },
+  assignment: string,
+): string | undefined {
+  if (
+    (current.current === null || generatedBriefing(current.current)) &&
+    !current.history?.some(authoredBriefing)
+  ) {
+    return createHash("sha256").update(assignment).digest("hex");
+  }
+
+  return;
+}
 
 const receipt = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -384,6 +407,7 @@ export class BriefingOutbox {
     return {
       root,
       current,
+      initialBriefing: initialBriefingPlacement(current, assignment),
       owner: {
         expectedOfficerId: actor.userId,
         expectedFleetId: actor.fleetId,
@@ -454,8 +478,9 @@ export class BriefingOutbox {
     freshId?: string,
     signal?: AbortSignal,
     allowed?: () => boolean,
+    verifiedTarget?: Awaited<ReturnType<BriefingOutbox["target"]>>,
   ) {
-    const { root, current } = await this.target(signal);
+    const { root, current } = verifiedTarget ?? (await this.target(signal));
     signal?.throwIfAborted();
     let intent = this.state.invalidate;
 
@@ -610,13 +635,25 @@ export class BriefingOutbox {
     }
   }
 
-  public begin(signal: AbortSignal) {
-    const admitted = this.track(signal);
+  public begin(signal: AbortSignal, initialBriefing?: string) {
+    const admittedOrdinaryTurn = initialBriefing
+      ? undefined
+      : this.track(signal);
 
     return this.run(async () => {
       signal.throwIfAborted();
-      await this.invalidate(randomUUID(), signal);
+
+      const target = initialBriefing ? await this.target(signal) : undefined;
+
+      if (target && target.initialBriefing !== initialBriefing) {
+        return false;
+      }
+
+      const admitted = admittedOrdinaryTurn ?? this.track(signal);
+      await this.invalidate(randomUUID(), signal, undefined, target);
       admitted();
+
+      return true;
     });
   }
 
@@ -701,7 +738,7 @@ export class BriefingOutbox {
       }
 
       await this.flush(signal, allowed);
-      const { root, owner } = await this.target(signal);
+      const { root, owner, initialBriefing } = await this.target(signal);
       await this.adoptEscalation();
       signal.throwIfAborted();
 
@@ -713,7 +750,9 @@ export class BriefingOutbox {
         return;
       }
 
-      return this.post(root, owner, signal);
+      const ack = await this.post(root, owner, signal, allowed);
+
+      return { ...ack, initialBriefing };
     });
   }
 
@@ -725,8 +764,9 @@ export class BriefingOutbox {
       }
 
       const { current } = await this.target(signal);
+      const { history: _, ...briefing } = current;
 
-      return { ...current, pending: this.state.pending };
+      return { ...briefing, pending: this.state.pending };
     });
   }
 

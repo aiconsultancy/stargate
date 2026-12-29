@@ -7,6 +7,7 @@ import {
 import {
   assignmentEscalationCycle,
   fleetSourceReference,
+  initialBriefingPlacement,
   isCheckIn,
   isMorningSummaryID,
 } from "../../coordination/fleet/fleet-source";
@@ -70,6 +71,31 @@ function ircSource(
   };
 }
 
+type BriefingMember = IrcMember & { initialBriefing?: { enabled: boolean } };
+
+function initialBriefingAllowed(
+  config: IrcConfig,
+  member: BriefingMember,
+  client: IrcClient,
+  {
+    user,
+    channel,
+    stored,
+  }: { user: string; channel: string; stored: Incoming | null },
+) {
+  const home = config.fleetChannels?.home ?? config.channels[0];
+
+  return (
+    member.initialBriefing?.enabled === true &&
+    member.role === "captain" &&
+    stored?.deferDelivery === true &&
+    user === member.account &&
+    home !== undefined &&
+    client.fold(home) === client.fold(channel) &&
+    !ircDenied(config.access, user, channel, client.fold)
+  );
+}
+
 /**
  * Access rules and notes of one config version, never a later one. An
  * all-call note lists the channel lines that `said` returns: those after
@@ -77,7 +103,7 @@ function ircSource(
  */
 function shipTransport(
   config: IrcConfig,
-  member: IrcMember & {
+  member: BriefingMember & {
     morningSummary?: { channel?: string };
     assignmentEscalation?: {
       channel?: string;
@@ -97,6 +123,14 @@ function shipTransport(
     const stored = job?.eventId
       ? store.jobByEvent(member.key, job.eventId)
       : null;
+
+    if (initialBriefingPlacement(job?.eventId)) {
+      return initialBriefingAllowed(config, member, client, {
+        user,
+        channel,
+        stored,
+      });
+    }
 
     if (job?.eventId && isCheckIn(job.eventId)) {
       return (
@@ -308,7 +342,8 @@ function shipTransport(
       client.isChannel(channel) ? client.inChannel(channel) : client.registered,
     allowed: (user, channel, job) =>
       authorized(user, channel, job) &&
-      (config.access.channelRequests !== "nick-mention" ||
+      (initialBriefingPlacement(job?.eventId) !== undefined ||
+        config.access.channelRequests !== "nick-mention" ||
         !client.isChannel(channel) ||
         client.inChannel(channel)),
     escalation: (job) =>

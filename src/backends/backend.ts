@@ -300,7 +300,11 @@ export interface AgentBackend {
     signal: AbortSignal,
   ): Promise<boolean>;
   /** Bound by the host for officer registrations. Never starts a turn. */
-  beginBriefing?(signal: AbortSignal, escalation?: boolean): Promise<string>;
+  beginBriefing?(
+    signal: AbortSignal,
+    escalation?: boolean,
+    initialBriefing?: string,
+  ): Promise<string | null>;
   /** Read native state before the gateway submits a new turn. */
   checkPromptAdmission?(sessionId: string, signal: AbortSignal): Promise<void>;
   prompt(

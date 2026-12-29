@@ -86,6 +86,7 @@ import { ircLines } from "./text";
 
 /** Everything the runtime needs to run one IRC connection's gateway. */
 export type IrcRegistration = IrcMember & {
+  initialBriefing: { enabled: boolean };
   /** The runtime binds this local source only when the daily job is enabled. */
   morningSummary: { channel?: string };
   assignmentEscalation: {
@@ -764,13 +765,17 @@ export class IrcShip {
       : undefined;
 
     const identity: IrcMember &
-      Pick<IrcRegistration, "morningSummary" | "assignmentEscalation"> = {
+      Pick<
+        IrcRegistration,
+        "initialBriefing" | "morningSummary" | "assignmentEscalation"
+      > = {
       id: member.id,
       role: member.role,
       account: member.account,
       nick: member.nick,
       channels: member.channels,
       key,
+      initialBriefing: { enabled: false },
       morningSummary: {},
       assignmentEscalation: {},
     };

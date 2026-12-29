@@ -106,6 +106,7 @@ async function runGateway(
   subspaceAgents: ReturnType<typeof section> | undefined,
   dataDirectory?: string,
   more: Partial<Parameters<typeof serve>[0]> = {},
+  overrides?: Pick<RuntimeDependencies, "backend" | "irc">,
 ) {
   const directory = dataDirectory ?? (await privateDirectory());
   const backends: BackendConfig[] = [];
@@ -159,6 +160,7 @@ async function runGateway(
         return fetch(...args);
       }) as typeof fetch,
     },
+    ...overrides,
   };
 
   const controller = new AbortController();
@@ -652,6 +654,150 @@ test("runtime: the channel status worker uses the captain's own signed socket", 
   );
 
   expect(verified.payload.sub).toBe(key.fingerprint);
+});
+
+test("runtime: an initial channel status turn stays silent and is deduplicated across restart", async () => {
+  const stub = stubApi();
+  const socketPath = await officerSocket();
+  const userId = crypto.randomUUID();
+  const fleetId = crypto.randomUUID();
+  const shipId = crypto.randomUUID();
+  const status = `/api/v1/fleets/${fleetId}/channel-status`;
+
+  const fence = {
+    baseRevision: 1,
+    audienceVersion: "fixture",
+    workVersion: "one",
+  };
+
+  stub.handler = (request) => {
+    switch (request.path) {
+      case enrol:
+        return enrolled(request);
+      case "/api/v1/me":
+        return Response.json({
+          kind: "agent",
+          agentRank: "captain",
+          userId,
+          shipId,
+          ship: "captain-a-ship",
+          fleet: "aurora",
+          agentName: "captain-a",
+          fleetId,
+        });
+      case `${status}?shipId=${shipId}`:
+        return Response.json({
+          ...fence,
+          confirmed: false,
+          current: { generated: true },
+          issueReferences: [],
+          actions: [],
+        });
+      case `${status}/reconcile`:
+        return Response.json({
+          ...fence,
+          changed: false,
+          revision: 1,
+          nextDueAt: null,
+        });
+      default:
+        return new Response(null, { status: 404 });
+    }
+  };
+
+  const fake = new FakeIrcServer({
+    accounts: { "captain-a": "test-password" },
+  }).start();
+
+  cleanup.push(() => fake.stop());
+
+  const irc = Schema.decodeUnknownSync(ircSchema)({
+    id: "example-ship",
+    server: { host: "127.0.0.1", port: fake.port, tls: false },
+    account: "captain-a",
+    passwordEnv: "EXAMPLE_IRC_PASSWORD",
+    channels: ["#example-ship"],
+    access: { channelRequests: "nick-mention", allowedAccounts: ["member"] },
+    backend: {
+      type: "opencode",
+      url: "http://localhost:4096",
+      directory: "/workspace",
+      sessionID: "ses_example",
+    },
+  });
+
+  const config = section(
+    stub.url,
+    [captain("captain-a", { registration: "captain-a", socketPath })],
+    { channelStatus: {} },
+  );
+
+  const prompts: string[] = [];
+  const directory = await privateDirectory();
+
+  const start = () =>
+    runGateway(
+      config,
+      directory,
+      { irc: [irc] },
+      {
+        async backend() {
+          return {
+            sessionID: "ses_example",
+            async createSession() {
+              return "ses_example";
+            },
+            async prompt(_session, text) {
+              prompts.push(text);
+
+              return "This output must remain private.";
+            },
+            async close() {},
+          };
+        },
+        irc: (config, store, log, options) =>
+          IrcShip.create(config, store, log, {
+            ...options,
+            env: { EXAMPLE_IRC_PASSWORD: "test-password" },
+          }),
+      },
+    );
+
+  const first = await start();
+  expect(first.outcome).toBe("started");
+  await until(() => prompts.length === 1, 3000, "initial briefing prompt", {
+    state: () => first.lines.slice(-8),
+  });
+  expect(prompts[0]).toContain("Publish your initial channel status");
+  await first.stop();
+  const second = await start();
+  expect(second.outcome).toBe("started");
+
+  const reconciles = () =>
+    stub.requests.filter(({ path }) => path === `${status}/reconcile`);
+
+  await until(
+    () => reconciles().length >= 3,
+    3000,
+    "renewed status after restart",
+  );
+  await second.stop();
+
+  expect(prompts).toHaveLength(1);
+  expect(reconciles().map(({ body }) => JSON.parse(body))).toEqual([
+    {
+      expectedOfficerId: userId,
+      expectedFleetId: fleetId,
+      expectedShipId: shipId,
+    },
+    { ...fence, beginTurn: true, operationId: expect.any(String) },
+    {
+      expectedOfficerId: userId,
+      expectedFleetId: fleetId,
+      expectedShipId: shipId,
+    },
+  ]);
+  expect(lineOf(fake.received("captain-a"), "PRIVMSG")).toHaveLength(0);
 });
 
 test("runtime: enabled, keys are made, the socket signs, enrolment runs in the background and a Claude officer gets the bridge", async () => {

@@ -78,6 +78,11 @@ export async function fixture(admiral = false) {
     baseRevision: 1,
     workVersion: "initial",
     audienceVersion: "fixture",
+    current: undefined as { generated: boolean } | null | undefined,
+    history: [{ headline: "previous" }] as {
+      headline?: string;
+      generated?: boolean;
+    }[],
   };
 
   const sent: string[] = [];
@@ -104,7 +109,8 @@ export async function fixture(admiral = false) {
         workVersion: state.workVersion,
         audienceVersion: state.audienceVersion,
         confirmed: false,
-        history: [{ headline: "previous" }],
+        current: state.current,
+        history: state.history,
         issueReferences: [],
         actions: state.actions,
       });
