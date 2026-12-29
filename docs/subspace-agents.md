@@ -134,12 +134,14 @@ and ship settings and restart to pin the new identity.
 A failed turn-start blocks normal work. Existing urgent escalation routes remain
 available. A missing update stays unverified.
 
-If the signed API read has no officer-authored briefing, Stargate queues one
+If the signed API read has a missing or generated current briefing, Stargate queues one
 initial reporting turn on that officer's bound IRC registration. The signed
 briefing is the channel update. The turn itself is silent in IRC. Stargate
 checks again before starting the turn, and the same placement uses one queued
-request across worker ticks and restarts. Ordinary work still reminds the
-officer to publish if the initial turn cannot complete. Subsequent scheduled
+request across worker ticks, restarts and IRC registration changes. A busy
+officer or a transient signed preflight failure defers the request with
+backoff. Ordinary work still reminds the officer to publish if the initial
+turn cannot complete. Subsequent scheduled
 checks use the signed API and update the check time without prompting the
 officer or adding a history entry when there is no material change.
 

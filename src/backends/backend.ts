@@ -299,12 +299,12 @@ export interface AgentBackend {
     policy: string | undefined,
     signal: AbortSignal,
   ): Promise<boolean>;
-  /** Bound by the host for officer registrations. Never starts a turn. */
+  /** Bound by the host for officer registrations. Null skips an initial turn and false defers it. */
   beginBriefing?(
     signal: AbortSignal,
     escalation?: boolean,
     initialBriefing?: string,
-  ): Promise<string | null>;
+  ): Promise<string | null | false>;
   /** Read native state before the gateway submits a new turn. */
   checkPromptAdmission?(sessionId: string, signal: AbortSignal): Promise<void>;
   prompt(

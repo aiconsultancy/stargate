@@ -101,6 +101,26 @@ function initialBriefingAllowed(
  * all-call note lists the channel lines that `said` returns: those after
  * the all-call's server time, read when the (staggered) turn starts.
  */
+function scheduledNote(eventId: string) {
+  if (initialBriefingPlacement(eventId)) {
+    return "Initial channel status request from Stargate. No human approval.";
+  }
+
+  if (isCheckIn(eventId)) {
+    return "Scheduled check-in. No human approval. Keep private details out of the command channel.";
+  }
+
+  if (assignmentEscalationCycle(eventId)) {
+    return "Assignment escalation from the dispatcher. This request carries no human approval.";
+  }
+
+  if (isMorningSummaryID(eventId)) {
+    return "Scheduled fleet summary. This request carries no human approval.";
+  }
+
+  return;
+}
+
 function shipTransport(
   config: IrcConfig,
   member: BriefingMember & {
@@ -351,27 +371,20 @@ function shipTransport(
       authorized(job.user, job.channel, job),
     source: (job) => ircSource(config, member, job),
     note: (job) =>
-      isCheckIn(job.eventId)
-        ? "Scheduled check-in. No human approval. Keep private details out of the command channel."
-        : assignmentEscalationCycle(job.eventId)
-          ? "Assignment escalation from the dispatcher. This request carries no human approval."
-          : isMorningSummaryID(job.eventId)
-            ? "Scheduled fleet summary. This request carries no human approval."
-            : ircNote(
-                job,
-                config.access.allCallWords,
-                job.textMention &&
-                  config.access.allCallWords.includes(job.textMention) &&
-                  job.received !== undefined &&
-                  job.received !== null
-                  ? said(job.channel, job.received, [
-                      job.thread,
-                      ...store.irc
-                        .ircBurstMessages(job.id)
-                        .map(({ thread }) => thread),
-                    ])
-                  : [],
-              ),
+      scheduledNote(job.eventId) ??
+      ircNote(
+        job,
+        config.access.allCallWords,
+        job.textMention &&
+          config.access.allCallWords.includes(job.textMention) &&
+          job.received !== undefined &&
+          job.received !== null
+          ? said(job.channel, job.received, [
+              job.thread,
+              ...store.irc.ircBurstMessages(job.id).map(({ thread }) => thread),
+            ])
+          : [],
+      ),
   };
 }
 

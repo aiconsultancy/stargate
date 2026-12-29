@@ -921,8 +921,8 @@ export class Store {
     botKey: string,
     retainedQuestionInputs: readonly string[] = [],
   ) {
-    // Greybeard: unknown tool outcomes are never retried automatically.
-    // Reconciliation requires a backend-specific execution identifier.
+    this.admission.recoverInitialBriefings(botKey);
+    // Unknown tool outcomes require a backend-specific execution identifier for reconciliation.
     this.db
       .query(`UPDATE jobs SET status='responding',response=CASE WHEN cancel_requested=1 THEN ? ELSE ? END,sent=0,
       failure=CASE WHEN cancel_requested=1 THEN 'cancelled' ELSE 'interrupted' END

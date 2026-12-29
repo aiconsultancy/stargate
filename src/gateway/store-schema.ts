@@ -218,6 +218,8 @@ export function initializeStoreSchema(db: Database) {
   db.run(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_fleet_assignment
     ON jobs(botKey,json_extract(fleet_context,'$.dispatchID'))
     WHERE json_extract(fleet_context,'$.kind')='assignment'`);
+  db.run(`CREATE INDEX IF NOT EXISTS jobs_initial_briefing
+    ON jobs(eventId) WHERE eventId GLOB 'stargate-initial-briefing-*'`);
   db.run(
     "CREATE INDEX IF NOT EXISTS jobs_received ON jobs(sender,received) WHERE received IS NOT NULL",
   );

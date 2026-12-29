@@ -18,6 +18,7 @@ test("only an unreported placement requests an initial turn, and its identity su
 
   expect((await renew())?.initialBriefing).toBeUndefined();
   f.state.current = null;
+  f.state.history = [{ generated: false }];
   const first = (await renew())?.initialBriefing;
   expect(first).toMatch(/^[0-9a-f]{64}$/u);
   f.state.current = { generated: true };
@@ -31,20 +32,21 @@ test("only an unreported placement requests an initial turn, and its identity su
   ).toBe(first);
 
   const begin = runtime.turn?.("bridge");
-  expect(await begin?.(AbortSignal.timeout(3000), false, first)).toContain(
-    "reconfirm",
-  );
+  const turn = new AbortController();
+  expect(await begin?.(turn.signal, false, first)).toContain("reconfirm");
 
-  f.state.history = [{ generated: false }];
-  const sent = f.sent.length;
-  expect(await begin?.(AbortSignal.timeout(3000), false, first)).toBeNull();
-  expect(f.sent).toHaveLength(sent);
   expect(JSON.parse((await f.read()).body)).not.toHaveProperty("history");
   expect((await f.write(draft)).status).toBe(200);
   expect(JSON.parse(f.sent.at(-1) ?? "{}")).toHaveProperty(
     "briefing.confirmed",
     true,
   );
+  turn.abort();
+
+  f.state.current = { generated: false };
+  const sent = f.sent.length;
+  expect(await begin?.(AbortSignal.timeout(3000), false, first)).toBeNull();
+  expect(f.sent).toHaveLength(sent);
 });
 
 test("a normal work turn suspends assurance and publishes one signed officer briefing", async () => {

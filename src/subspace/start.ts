@@ -1,5 +1,5 @@
 import { lstatSync } from "node:fs";
-import { BriefingOutbox } from "./briefing";
+import { BriefingError, BriefingOutbox } from "./briefing";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Logger } from "pino";
@@ -46,7 +46,7 @@ export type SubspaceAgentsRuntime = {
         signal: AbortSignal,
         escalation?: boolean,
         initialBriefing?: string,
-      ) => Promise<string | null>)
+      ) => Promise<string | null | false>)
     | undefined;
   statusSocket?(registration: string): string | undefined;
   ircGrants?(config: IrcConfig): ReturnType<typeof ircGrantReader>;
@@ -347,16 +347,29 @@ export async function startSubspaceAgents(
             return "Channel status is unverified. Handle this authenticated escalation now. It grants no approval. Use the existing escalation route and reconcile the briefing when available.";
           }
 
-          const started = await briefing.begin(signal, initialBriefing);
+          const result = await briefing.begin(signal, initialBriefing);
           signal.throwIfAborted();
 
-          if (!started) {
-            return null;
+          if (result !== "ready") {
+            return result === "deferred" ? false : null;
           }
 
           return "Channel status: read your briefing and outstanding requests. Before yielding, publish changes and register every ask, or verify and reconfirm unchanged work, within this turn. Never leave an ask only in chat. Follow the signed briefing procedure.";
-        } catch {
+        } catch (error) {
           signal.throwIfAborted();
+
+          const status =
+            error instanceof BriefingError ? error.status : undefined;
+
+          if (
+            initialBriefing &&
+            (status === 408 ||
+              status === 429 ||
+              (status !== undefined && status >= 500))
+          ) {
+            return false;
+          }
+
           log.warn({ registration }, "Channel status check failed before work");
 
           throw new Error(

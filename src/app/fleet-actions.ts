@@ -9,7 +9,7 @@ import type { RequestInitialBriefing } from "./channel-status";
 import type { AgentDispatchHost } from "../coordination/fleet/dispatch/start";
 
 export function registerInitialBriefings(
-  store: Pick<Store, "enqueue" | "queuedJob">,
+  store: Pick<Store, "admission" | "enqueue">,
   dispatch: Pick<AgentDispatchHost, "irc" | "ship">,
   statusSocket: (registration: string) => string | undefined,
 ): RequestInitialBriefing {
@@ -36,11 +36,11 @@ export function registerInitialBriefings(
     const config = ship?.routingConfig;
     const channel = config?.fleetChannels?.home ?? config?.channels[0];
 
-    if (!primary || !channel || store.queuedJob(primary.key, eventId)) {
+    if (!primary || !channel) {
       return;
     }
 
-    store.enqueue({
+    const request = {
       eventId,
       botKey: primary.key,
       conversation: conversationKey(primary.key, channel, eventId),
@@ -49,7 +49,11 @@ export function registerInitialBriefings(
       user: primary.account,
       text: "Publish your initial channel status with the signed briefing procedure. Report current work, outstanding requests and your next step, even if you are idle. Keep this turn to the briefing and do not send a separate chat message.",
       deferDelivery: true,
-    });
+    };
+
+    store.admission.enqueueInitialBriefing(request, () =>
+      store.enqueue(request),
+    );
   };
 }
 

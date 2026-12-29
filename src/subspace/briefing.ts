@@ -34,29 +34,18 @@ const read = Schema.decodeUnknownOption(
     ...fence,
     confirmed: Schema.Boolean,
     current: Schema.optional(Schema.Unknown),
-    history: Schema.optional(Schema.Array(Schema.Unknown)),
     freshness: Schema.optional(Schema.String),
     issueReferences: Schema.Array(Schema.String),
     actions: Schema.Array(Schema.Unknown),
   }),
 );
 
-const authoredBriefing = Schema.is(
-  Schema.Struct({ generated: Schema.Literal(false) }),
-);
-
 const generatedBriefing = Schema.is(
   Schema.Struct({ generated: Schema.Literal(true) }),
 );
 
-function initialBriefingPlacement(
-  current: { current?: unknown; history?: readonly unknown[] | undefined },
-  assignment: string,
-): string | undefined {
-  if (
-    (current.current === null || generatedBriefing(current.current)) &&
-    !current.history?.some(authoredBriefing)
-  ) {
+function initialBriefingPlacement(current: unknown, assignment: string) {
+  if (current === null || generatedBriefing(current)) {
     return createHash("sha256").update(assignment).digest("hex");
   }
 
@@ -166,7 +155,15 @@ async function exchange(
     },
     input ? Buffer.from(input) : undefined,
     signal ? AbortSignal.any([signal, deadline]) : deadline,
-  );
+  ).catch(() => {
+    signal?.throwIfAborted();
+
+    if (deadline.aborted) {
+      throw new BriefingError("Briefing request timed out.", 408);
+    }
+
+    throw new BriefingError("Briefing transport unavailable.", 503);
+  });
 
   if (reply.status !== 200) {
     reply.body.destroy();
@@ -407,7 +404,7 @@ export class BriefingOutbox {
     return {
       root,
       current,
-      initialBriefing: initialBriefingPlacement(current, assignment),
+      initialBriefing: initialBriefingPlacement(current.current, assignment),
       owner: {
         expectedOfficerId: actor.userId,
         expectedFleetId: actor.fleetId,
@@ -643,17 +640,36 @@ export class BriefingOutbox {
     return this.run(async () => {
       signal.throwIfAborted();
 
+      if (initialBriefing && this.active > 0) {
+        return "deferred";
+      }
+
       const target = initialBriefing ? await this.target(signal) : undefined;
 
       if (target && target.initialBriefing !== initialBriefing) {
-        return false;
+        return "unneeded";
+      }
+
+      // An ordinary turn records its intake before joining the outbox queue.
+      if (initialBriefing && this.active > 0) {
+        return "deferred";
       }
 
       const admitted = admittedOrdinaryTurn ?? this.track(signal);
-      await this.invalidate(randomUUID(), signal, undefined, target);
+
+      const resume =
+        initialBriefing !== undefined &&
+        typeof this.state.invalidate !== "boolean";
+
+      await this.invalidate(
+        resume ? undefined : randomUUID(),
+        signal,
+        undefined,
+        target,
+      );
       admitted();
 
-      return true;
+      return "ready";
     });
   }
 
@@ -764,9 +780,8 @@ export class BriefingOutbox {
       }
 
       const { current } = await this.target(signal);
-      const { history: _, ...briefing } = current;
 
-      return { ...briefing, pending: this.state.pending };
+      return { ...current, pending: this.state.pending };
     });
   }
 

@@ -134,6 +134,8 @@ const retryAt = (job: Job) =>
 
 class InitialBriefingUnneeded extends Error {}
 
+class InitialBriefingDeferred extends PromptNotSubmitted {}
+
 type Recheck = (
   job: Job,
   signal: AbortSignal,
@@ -2274,6 +2276,10 @@ export class Gateway {
 
     input.signal.throwIfAborted();
 
+    if (initialBriefing && briefing === false) {
+      throw new InitialBriefingDeferred();
+    }
+
     if (initialBriefing && !briefing) {
       throw new InitialBriefingUnneeded();
     }
@@ -2371,9 +2377,10 @@ export class Gateway {
   }
 
   private resolveTurnFailure(input: {
-    job: number;
+    job: Job;
     session: string | undefined;
     error: unknown;
+    aborted: boolean;
     cancelled: boolean;
     interrupted: boolean;
     timedOut: boolean;
@@ -2382,9 +2389,10 @@ export class Gateway {
     stopActivity: boolean;
   }) {
     const {
-      job,
+      job: { id: job, eventId },
       session,
       error,
+      aborted,
       cancelled,
       interrupted,
       timedOut,
@@ -2392,6 +2400,22 @@ export class Gateway {
       activity,
       stopActivity,
     } = input;
+
+    const deferBriefing =
+      (error instanceof InitialBriefingDeferred && !aborted) ||
+      (interrupted && initialBriefingPlacement(eventId) !== undefined);
+
+    if (
+      deferBriefing &&
+      this.store.admission.deferUnsubmitted(
+        job,
+        interrupted ? Date.now() : retryAt(input.job),
+        "running",
+        null,
+      )
+    ) {
+      return;
+    }
 
     if (error instanceof InitialBriefingUnneeded) {
       this.store.respond(job, []);
@@ -2711,7 +2735,14 @@ export class Gateway {
         return;
       }
 
-      if (!this.store.running(job.id, job.text, this.backend.sessionID)) {
+      if (
+        !this.store.admission.running(
+          job.id,
+          job.text,
+          this.backend.sessionID,
+          job.botKey,
+        )
+      ) {
         return;
       }
 
@@ -3111,9 +3142,10 @@ export class Gateway {
           feedback.stopNotice();
 
           const result = this.resolveTurnFailure({
-            job: job.id,
+            job,
             session,
             error,
+            aborted: signal.aborted,
             cancelled: cancellation.signal.aborted,
             interrupted: shutdown.aborted,
             timedOut: budget.controller.signal.aborted,

@@ -81,6 +81,60 @@ test("overlapping work cannot confirm another registration's unfinished turn", a
   expect(JSON.parse(f.sent.at(-1) ?? "").briefing.confirmed).toBe(true);
 });
 
+test("an initial turn waits for ordinary work without invalidating its confirmation", async () => {
+  const f = await fixture();
+  f.state.current = null;
+
+  const placement = (
+    await f.runtime.renew?.(f.socketPath, AbortSignal.timeout(3000), () => true)
+  )?.initialBriefing;
+
+  expect(placement).toMatch(/^[0-9a-f]{64}$/u);
+
+  const ordinary = new AbortController();
+  await f.runtime.turn?.("stakeholder")?.(ordinary.signal);
+
+  const probe = () =>
+    f.runtime.turn?.("bridge")?.(AbortSignal.timeout(3000), false, placement);
+
+  expect(await probe()).toBe(false);
+  expect(f.sent).toHaveLength(2);
+  await f.read();
+  await f.write(draft);
+  expect(JSON.parse(f.sent.at(-1) ?? "").briefing.confirmed).toBe(true);
+  ordinary.abort();
+  f.state.current = { generated: false };
+
+  expect(await probe()).toBeNull();
+  expect(f.sent).toHaveLength(3);
+});
+
+test("retrying an uncertain initial preflight sends the same signed invalidation", async () => {
+  const f = await fixture();
+  f.state.current = null;
+
+  const placement = (
+    await f.runtime.renew?.(f.socketPath, AbortSignal.timeout(3000), () => true)
+  )?.initialBriefing;
+
+  expect(placement).toMatch(/^[0-9a-f]{64}$/u);
+
+  const first = new AbortController();
+  const begin = f.runtime.turn?.("bridge");
+  f.state.status = 503;
+  expect(await begin?.(first.signal, false, placement)).toBe(false);
+  first.abort();
+  const unsettled = f.sent.at(-1);
+  expect(JSON.parse(unsettled ?? "").beginTurn).toBe(true);
+
+  f.state.status = 200;
+  expect(await begin?.(AbortSignal.timeout(3000), false, placement)).toContain(
+    "reconfirm",
+  );
+  expect(f.sent).toHaveLength(3);
+  expect(f.sent.at(-1)).toBe(unsettled);
+});
+
 test("a renewal cannot replay a queued publication after intake closes", async () => {
   const f = await fixture();
   await f.read();
