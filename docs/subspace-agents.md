@@ -176,7 +176,8 @@ Supply the following fields in one object.
   rollout check, link directly to that check.
   Reuse existing requests. Decisions appear automatically. Let the API
   clear source-backed requests.
-  Use `resolve` for verified manual answers. Omission never closes a request.
+  Use `resolve` only for verified manual answers or the link correction
+  below. Omission never closes a request.
 
 If a registered manual question points to the wrong issue, verify the
 correct target first. In one submission, put the old ID in `resolve`, add

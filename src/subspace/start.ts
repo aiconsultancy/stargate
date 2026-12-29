@@ -355,10 +355,10 @@ export async function startSubspaceAgents(
           }
 
           return (
-            "Read your briefing and outstanding requests. Before yielding this turn, follow the signed briefing procedure to publish changes or verify and reconfirm unchanged work. " +
+            "Channel status: Read your briefing and outstanding requests. Before yielding this turn, follow the signed briefing procedure to publish changes or verify and reconfirm unchanged work. " +
             "Put the situation in headline. Summarise progress and blockers in body. For dependencies, start nextStep with 'Waiting on others' and name who does what. " +
-            "Keep asks out of prose. Register each once in actions with a short action title and the exact issue or PR needing action. Use channel only for untracked work. Decisions appear automatically. " +
-            "If a registered manual question cites the wrong issue, verify the target. In one submission, resolve the old ID and add the corrected question with a new ID. " +
+            "Keep asks out of prose. Register each once in actions with a short instruction. For questions and approvals reference the exact issue key or the literal 'channel' for untracked work. For merges and reviews reference the linked PR. Decisions appear automatically. " +
+            "If a registered manual question cites the wrong issue, verify the target. In one submission, cite it in issueReferences, resolve the old ID and add the corrected question with a new ID for the same recipient. Check the receipt. " +
             "Never leave an ask only in chat. Answer a presence check briefly without repeating the briefing."
           );
         } catch (error) {

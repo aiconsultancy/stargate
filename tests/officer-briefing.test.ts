@@ -64,7 +64,8 @@ test.each([false, true])(
     expect(reminder).toContain("Keep asks out of prose");
     expect(reminder).toContain("once in actions");
     expect(reminder).toContain("corrected question with a new ID");
-    expect(reminder).toContain("exact issue or PR needing action");
+    expect(reminder).toContain("exact issue key");
+    expect(reminder).toContain("linked PR");
     expect(reminder).toContain("presence check briefly");
     expect(f.sent).toHaveLength(1);
   },
