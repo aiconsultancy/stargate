@@ -357,7 +357,10 @@ test("private database and sidecars precede SQLite WAL, even with permissive uma
   const old = process.umask(0);
 
   try {
-    const { path } = fixture();
+    const directory = mkdtempSync(join(root, "notify-permissions-"));
+    directories.push(directory);
+    const path = join(directory, "notify.sqlite");
+    stores.push(new NotifyStore(path));
     expect(lstatSync(path).mode & 0o777).toBe(0o600);
     expect(lstatSync(`${path}-wal`).mode & 0o777).toBe(0o600);
     expect(lstatSync(`${path}-shm`).mode & 0o777).toBe(0o600);
