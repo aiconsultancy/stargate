@@ -28,7 +28,7 @@ export async function closeFixtures() {
   await removeDirectories();
 }
 
-export async function fixture(admiral = false) {
+export async function fixture(admiral = false, fleet?: string) {
   const stub = new StubApi();
   cleanup.push(() => stub.stop());
   const socketPath = join(await privateDirectory("sg-"), "a.sock");
@@ -52,7 +52,7 @@ export async function fixture(admiral = false) {
             statusRegistrations: ["stakeholder", "own-slack"],
           }),
     ],
-    { channelStatus: { intervalMinutes: 180 } },
+    { channelStatus: { intervalMinutes: 180, fleet } },
   );
 
   const actor = {

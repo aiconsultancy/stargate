@@ -105,7 +105,12 @@ function truncatedReceipt() {
   });
 }
 
-const scenarios = ["port change", "home change", "truncated receipt"] as const;
+const scenarios = [
+  "port change",
+  "home change",
+  "truncated receipt",
+  "clean partial receipt",
+] as const;
 
 async function checkInitialBriefing(scenario: (typeof scenarios)[number]) {
   if (ownership.lockCommand) {
@@ -116,6 +121,8 @@ async function checkInitialBriefing(scenario: (typeof scenarios)[number]) {
   cleanup.push(() => stub.stop());
 
   const socketPath = await officerSocket();
+  const cleanPartial = scenario === "clean partial receipt";
+  const brokenReceipt = cleanPartial || scenario === "truncated receipt";
   const userId = crypto.randomUUID();
   const fleetId = crypto.randomUUID();
   const shipId = crypto.randomUUID();
@@ -149,11 +156,7 @@ async function checkInitialBriefing(scenario: (typeof scenarios)[number]) {
           fleetId,
         });
       case `${status}?shipId=${shipId}`:
-        if (
-          scenario !== "truncated receipt" &&
-          renewals > 0 &&
-          recheckFailures === 0
-        ) {
+        if (!brokenReceipt && renewals > 0 && recheckFailures === 0) {
           recheckFailures++;
 
           return new Response(null, { status: 503 });
@@ -177,10 +180,14 @@ async function checkInitialBriefing(scenario: (typeof scenarios)[number]) {
         } else {
           confirmations.push(request.body);
 
-          if (scenario === "truncated receipt" && confirmations.length === 1) {
+          if (brokenReceipt && confirmations.length === 1) {
             recheckFailures++;
 
-            return truncatedReceipt();
+            return cleanPartial
+              ? new Response('{"baseRevision":', {
+                  headers: { "content-type": "application/json" },
+                })
+              : truncatedReceipt();
           }
         }
 
@@ -289,15 +296,22 @@ async function checkInitialBriefing(scenario: (typeof scenarios)[number]) {
       )
       .all();
 
-  await until(() => jobs()[0]?.attempts === 1, 3000, "deferred signed recheck");
+  await until(
+    () =>
+      cleanPartial ? jobs()[0]?.status === "done" : jobs()[0]?.attempts === 1,
+    3000,
+    "retried briefing preflight",
+  );
   const pending = jobs()[0];
 
   if (!pending) {
     throw new Error("Missing deferred initial briefing");
   }
 
-  expect(pending).toMatchObject({ status: "queued", started: 0 });
-  expect(prompts).toHaveLength(0);
+  if (!cleanPartial) {
+    expect(pending).toMatchObject({ status: "queued", started: 0 });
+    expect(prompts).toHaveLength(0);
+  }
 
   let active = first;
 
@@ -329,7 +343,12 @@ async function checkInitialBriefing(scenario: (typeof scenarios)[number]) {
     "durable initial briefing settlement",
   );
   expect(jobs()).toEqual([
-    { id: pending.id, status: "done", attempts: 1, started: 1 },
+    {
+      id: pending.id,
+      status: "done",
+      attempts: cleanPartial ? 0 : 1,
+      started: 1,
+    },
   ]);
   expect(prompts).toHaveLength(1);
   expect(prompts[0]).toContain(
@@ -356,7 +375,7 @@ async function checkInitialBriefing(scenario: (typeof scenarios)[number]) {
   expect(jobs()).toHaveLength(1);
   expect(prompts).toHaveLength(1);
   expect(recheckFailures).toBe(1);
-  expect(renewals).toBe(scenario === "truncated receipt" ? 1 : 2);
+  expect(renewals).toBe(brokenReceipt ? 1 : 2);
 
   for (const body of renewalRequests) {
     expect(JSON.parse(body)).toEqual({
@@ -371,9 +390,9 @@ async function checkInitialBriefing(scenario: (typeof scenarios)[number]) {
     beginTurn: true,
     operationId: expect.any(String),
   });
-  expect(confirmations).toHaveLength(scenario === "truncated receipt" ? 2 : 1);
+  expect(confirmations).toHaveLength(brokenReceipt ? 2 : 1);
 
-  if (scenario === "truncated receipt") {
+  if (brokenReceipt) {
     expect(confirmations[1]).toBe(confirmations[0]);
   }
 

@@ -134,6 +134,12 @@ export class BriefingError extends Error {
   }
 }
 
+class InvalidBriefingReceipt extends BriefingError {
+  public constructor() {
+    super("Briefing receipt missing or invalid.");
+  }
+}
+
 /** The local operation never accepts a path, identity, deadline or refresh override. */
 async function exchange(
   socket: string,
@@ -338,7 +344,8 @@ export class BriefingOutbox {
       !identity(actor) ||
       actor.agentName !== officer.name ||
       (this.options.fleet !== undefined &&
-        actor.fleet !== this.options.fleet) ||
+        actor.fleet !== this.options.fleet &&
+        actor.fleetId !== this.options.fleet) ||
       actor.ship !== (officer.ship ?? null) ||
       actor.agentRank !== officer.rank ||
       (officer.rank === "captain") !== Boolean(actor.shipId)
@@ -453,12 +460,18 @@ export class BriefingOutbox {
         ...update,
       }),
       signal,
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof SyntaxError) {
+        throw new InvalidBriefingReceipt();
+      }
+
+      throw error;
+    });
 
     const ack = Option.getOrUndefined(receipt(result));
 
     if (!ack) {
-      throw new BriefingError("Briefing receipt missing.");
+      throw new InvalidBriefingReceipt();
     }
 
     const { baseRevision, audienceVersion, workVersion } = ack;
@@ -667,12 +680,24 @@ export class BriefingOutbox {
         initialBriefing !== undefined &&
         typeof this.state.invalidate !== "boolean";
 
-      await this.invalidate(
-        resume ? undefined : randomUUID(),
-        signal,
-        undefined,
-        target,
-      );
+      try {
+        await this.invalidate(
+          resume ? undefined : randomUUID(),
+          signal,
+          undefined,
+          target,
+        );
+      } catch (error) {
+        if (!target || !(error instanceof InvalidBriefingReceipt)) {
+          throw error;
+        }
+
+        if (this.generation !== generation) {
+          return "deferred";
+        }
+
+        await this.retryInitialReceipt(target, signal);
+      }
 
       if (initialBriefing && this.generation !== generation) {
         return "deferred";
@@ -683,6 +708,22 @@ export class BriefingOutbox {
 
       return "ready";
     });
+  }
+
+  private async retryInitialReceipt(
+    target: Awaited<ReturnType<BriefingOutbox["target"]>>,
+    signal: AbortSignal,
+  ) {
+    try {
+      await this.invalidate(undefined, signal, undefined, target);
+    } catch (error) {
+      if (error instanceof InvalidBriefingReceipt) {
+        // Keep renewal fenced when the API cannot supply a compatible receipt.
+        await this.save({ ...this.state, invalidate: true });
+      }
+
+      throw error;
+    }
   }
 
   // Authenticated dispatch work must not queue behind a stalled signing exchange.

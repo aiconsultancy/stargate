@@ -77,6 +77,34 @@ test("a normal work turn suspends assurance and publishes one signed officer bri
   expect(f.lines.join("")).not.toContain(draft.headline);
 });
 
+test("briefing renewal accepts the signed fleet UUID or slug and refuses a mismatch", async () => {
+  for (const fleet of [fleetId, "aurora"]) {
+    const f = await fixture(false, fleet);
+    await f.runtime.renew?.(
+      f.socketPath,
+      AbortSignal.timeout(3000),
+      () => true,
+    );
+    expect(f.sent.map((body) => JSON.parse(body))).toEqual([
+      {
+        expectedOfficerId: f.actor.userId,
+        expectedFleetId: fleetId,
+        expectedShipId: shipId,
+      },
+    ]);
+  }
+
+  const mismatch = await fixture(false, crypto.randomUUID());
+  await expect(
+    mismatch.runtime.renew?.(
+      mismatch.socketPath,
+      AbortSignal.timeout(3000),
+      () => true,
+    ),
+  ).rejects.toThrow("Unexpected officer identity.");
+  expect(mismatch.sent).toHaveLength(0);
+});
+
 test("a pending request survives restart and cannot cross assignments or be silently dropped", async () => {
   const f = await fixture();
   await f.read();

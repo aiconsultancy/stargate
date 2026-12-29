@@ -135,6 +135,35 @@ test("retrying an uncertain initial preflight sends the same signed invalidation
   expect(f.sent.at(-1)).toBe(unsettled);
 });
 
+test("incompatible initial receipts get one replay and leave renewal fenced after restart", async () => {
+  const f = await fixture();
+  f.state.current = null;
+
+  const renew = (runtime = f.runtime) =>
+    runtime.renew?.(f.socketPath, AbortSignal.timeout(3000), () => true);
+
+  const placement = (await renew())?.initialBriefing;
+  expect(placement).toMatch(/^[0-9a-f]{64}$/u);
+
+  f.state.malformed = true;
+  await expect(
+    f.runtime.turn?.("bridge")?.(AbortSignal.timeout(3000), false, placement),
+  ).rejects.toThrow("Cannot verify channel status before work");
+  expect(f.sent).toHaveLength(3);
+  expect(f.sent[2]).toBe(f.sent[1]);
+  expect(JSON.parse(f.sent[1] ?? "").beginTurn).toBe(true);
+
+  await f.runtime.close();
+  const restarted = await f.start();
+  await expect(renew(restarted)).rejects.toThrow(
+    "requires a fresh signed read",
+  );
+  await expect(renew(restarted)).rejects.toThrow(
+    "requires a fresh signed read",
+  );
+  expect(f.sent).toHaveLength(3);
+});
+
 test("ordinary work arriving during the initial turn's signed POST can confirm its briefing", async () => {
   const f = await fixture();
   f.state.current = null;
