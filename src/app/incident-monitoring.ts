@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { channelStatus } from "./channel-status";
+import { registerInitialBriefings } from "./fleet-actions";
 import type { Config } from "../config/composition";
 import {
   type AgentDispatchHost,
@@ -147,14 +148,17 @@ export const openFleetAutomation = ({
   dispatch,
   store,
   summaryDestination,
-  renew,
+  status,
   config: { subspaceAgents: agents, incidentMonitoring: watches = [] },
   supervise,
 }: {
   dispatch: AgentDispatchHost;
   store: Store;
   summaryDestination?: MorningSummaryDestination | undefined;
-  renew?: Parameters<typeof channelStatus>[3];
+  status: {
+    renew?: Parameters<typeof channelStatus>[3];
+    statusSocket?: ((registration: string) => string | undefined) | undefined;
+  };
   config: Pick<Config, "subspaceAgents" | "incidentMonitoring">;
   supervise: (
     log: Logger,
@@ -167,12 +171,23 @@ export const openFleetAutomation = ({
 
     if (agents?.channelStatus) {
       const log = dispatch.log.child({ channelStatus: true });
+
+      const requestInitialBriefing = status.statusSocket
+        ? registerInitialBriefings(store, dispatch, status.statusSocket)
+        : undefined;
+
       workers.push({
         key: "channel-status:reconcile",
         work: supervise(
           log,
           "gateway",
-          channelStatus(agents, dispatch.allowed, log, renew),
+          channelStatus(
+            agents,
+            dispatch.allowed,
+            log,
+            status.renew,
+            requestInitialBriefing,
+          ),
         ),
       });
     }

@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Option, Schema } from "effect";
-import { readAll, socketRequest } from "./bridge";
+import { ResponseTooLarge, readAll, socketRequest } from "./bridge";
 import {
   type SubspaceOfficer,
   readPrivateFile,
@@ -39,6 +39,18 @@ const read = Schema.decodeUnknownOption(
     actions: Schema.Array(Schema.Unknown),
   }),
 );
+
+const generatedBriefing = Schema.is(
+  Schema.Struct({ generated: Schema.Literal(true) }),
+);
+
+function initialBriefingPlacement(current: unknown, assignment: string) {
+  if (current === null || generatedBriefing(current)) {
+    return createHash("sha256").update(assignment).digest("hex");
+  }
+
+  return;
+}
 
 const receipt = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -97,13 +109,24 @@ const turn = Schema.Struct({
   operationId: id,
 });
 
+const pendingTurn = Schema.Struct({
+  ...turn.fields,
+  initialReceipt: Schema.optional(Schema.Literals(["awaiting", "malformed"])),
+});
+
+const exhaustedInitialReceipt = "initial-receipt-exhausted";
+
 const stateSchema = Schema.Struct({
   assignment: Schema.optional(Schema.String),
   last: Schema.optional(Schema.Struct(fence)),
   escalation: Schema.optional(id),
   resumed: Schema.optional(id),
   audienceVersion: Schema.optional(Schema.String),
-  invalidate: Schema.Union([Schema.Boolean, turn]),
+  invalidate: Schema.Union([
+    Schema.Boolean,
+    Schema.Literal(exhaustedInitialReceipt),
+    pendingTurn,
+  ]),
   pending: Schema.optional(
     Schema.Struct({ token: id, briefing: draft, held: Schema.Boolean }),
   ),
@@ -122,6 +145,12 @@ export class BriefingError extends Error {
   }
 }
 
+class InvalidBriefingReceipt extends BriefingError {
+  public constructor() {
+    super("Briefing receipt missing or invalid.");
+  }
+}
+
 /** The local operation never accepts a path, identity, deadline or refresh override. */
 async function exchange(
   socket: string,
@@ -133,6 +162,20 @@ async function exchange(
   signal?.throwIfAborted();
   const deadline = AbortSignal.timeout((timeoutMs ?? 5000) + 1000);
 
+  const unavailable = (error: unknown): never => {
+    signal?.throwIfAborted();
+
+    if (error instanceof ResponseTooLarge) {
+      throw error;
+    }
+
+    if (deadline.aborted) {
+      throw new BriefingError("Briefing request timed out.", 408);
+    }
+
+    throw new BriefingError("Briefing transport unavailable.", 503);
+  };
+
   const reply = await socketRequest(
     socket,
     input ? "POST" : "GET",
@@ -143,7 +186,7 @@ async function exchange(
     },
     input ? Buffer.from(input) : undefined,
     signal ? AbortSignal.any([signal, deadline]) : deadline,
-  );
+  ).catch(unavailable);
 
   if (reply.status !== 200) {
     reply.body.destroy();
@@ -155,7 +198,7 @@ async function exchange(
     );
   }
 
-  const bytes = await readAll(reply.body, 1024 * 1024);
+  const bytes = await readAll(reply.body, 1024 * 1024).catch(unavailable);
 
   return JSON.parse(bytes.toString("utf8")) as unknown;
 }
@@ -289,7 +332,10 @@ export class BriefingOutbox {
           escalation: this.state.escalation,
           resumed: this.state.resumed,
           assignment: this.state.assignment,
-          invalidate: this.state.invalidate !== false,
+          invalidate:
+            this.state.invalidate === exhaustedInitialReceipt
+              ? exhaustedInitialReceipt
+              : this.state.invalidate !== false,
         });
       }
 
@@ -312,7 +358,8 @@ export class BriefingOutbox {
       !identity(actor) ||
       actor.agentName !== officer.name ||
       (this.options.fleet !== undefined &&
-        actor.fleet !== this.options.fleet) ||
+        actor.fleet !== this.options.fleet &&
+        actor.fleetId !== this.options.fleet) ||
       actor.ship !== (officer.ship ?? null) ||
       actor.agentRank !== officer.rank ||
       (officer.rank === "captain") !== Boolean(actor.shipId)
@@ -359,7 +406,7 @@ export class BriefingOutbox {
     if (
       this.state.audienceVersion &&
       this.state.audienceVersion !== audienceVersion &&
-      (this.state.pending || typeof this.state.invalidate !== "boolean")
+      (this.state.pending || typeof this.state.invalidate === "object")
     ) {
       throw new BriefingError(
         "Assignment or audience changed. Read the new briefing.",
@@ -384,6 +431,7 @@ export class BriefingOutbox {
     return {
       root,
       current,
+      initialBriefing: initialBriefingPlacement(current.current, assignment),
       owner: {
         expectedOfficerId: actor.userId,
         expectedFleetId: actor.fleetId,
@@ -426,12 +474,18 @@ export class BriefingOutbox {
         ...update,
       }),
       signal,
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof SyntaxError) {
+        throw new InvalidBriefingReceipt();
+      }
+
+      throw error;
+    });
 
     const ack = Option.getOrUndefined(receipt(result));
 
     if (!ack) {
-      throw new BriefingError("Briefing receipt missing.");
+      throw new InvalidBriefingReceipt();
     }
 
     const { baseRevision, audienceVersion, workVersion } = ack;
@@ -454,8 +508,10 @@ export class BriefingOutbox {
     freshId?: string,
     signal?: AbortSignal,
     allowed?: () => boolean,
-  ) {
-    const { root, current } = await this.target(signal);
+    verifiedTarget?: Awaited<ReturnType<BriefingOutbox["target"]>>,
+  ): Promise<void> {
+    const generation = this.generation;
+    const { root, current } = verifiedTarget ?? (await this.target(signal));
     signal?.throwIfAborted();
     let intent = this.state.invalidate;
 
@@ -466,11 +522,12 @@ export class BriefingOutbox {
         baseRevision: current.baseRevision,
         workVersion: current.workVersion,
         audienceVersion: current.audienceVersion,
+        ...(verifiedTarget && { initialReceipt: "awaiting" as const }),
       };
     }
 
     if (
-      typeof intent === "boolean" ||
+      typeof intent !== "object" ||
       current.audienceVersion !== intent.audienceVersion
     ) {
       throw new BriefingError(
@@ -491,9 +548,34 @@ export class BriefingOutbox {
 
     // Only the server can recognise an acknowledgement lost after commit.
     // Always use the original operation ID and conditions, even when the version advanced.
+    const { initialReceipt, ...operation } = intent;
+
     try {
-      await this.post(root, intent, signal, allowed);
+      await this.post(root, operation, signal, allowed);
     } catch (error) {
+      if (
+        error instanceof InvalidBriefingReceipt &&
+        (initialReceipt || verifiedTarget)
+      ) {
+        if (initialReceipt !== "malformed") {
+          // A transient failure during replay must leave the malformed receipt recorded.
+          await this.save({
+            ...this.state,
+            invalidate: { ...operation, initialReceipt: "malformed" },
+          });
+
+          if (verifiedTarget && this.generation !== generation) {
+            return;
+          }
+
+          return this.invalidate(undefined, signal, allowed, verifiedTarget);
+        }
+
+        // Keep renewal fenced when the API cannot supply a compatible receipt.
+        await this.save({ ...this.state, invalidate: exhaustedInitialReceipt });
+        throw error;
+      }
+
       // An escalation may have raced the acknowledgement. Keep its exact
       // Intent retryable while the signed lookup still matches the receipt.
       // Never rebase a conflicting operation onto different work.
@@ -610,13 +692,57 @@ export class BriefingOutbox {
     }
   }
 
-  public begin(signal: AbortSignal) {
-    const admitted = this.track(signal);
+  public begin(signal: AbortSignal, initialBriefing?: string) {
+    const admittedOrdinaryTurn = initialBriefing
+      ? undefined
+      : this.track(signal);
 
     return this.run(async () => {
       signal.throwIfAborted();
-      await this.invalidate(randomUUID(), signal);
-      admitted();
+
+      if (initialBriefing && this.active > 0) {
+        return "deferred";
+      }
+
+      const target = initialBriefing ? await this.target(signal) : undefined;
+
+      if (target && target.initialBriefing !== initialBriefing) {
+        return "unneeded";
+      }
+
+      // An ordinary turn records its intake before joining the outbox queue.
+      if (initialBriefing && this.active > 0) {
+        return "deferred";
+      }
+
+      if (
+        initialBriefing &&
+        this.state.invalidate === exhaustedInitialReceipt
+      ) {
+        throw new InvalidBriefingReceipt();
+      }
+
+      const generation = this.generation;
+
+      const resume =
+        initialBriefing !== undefined &&
+        typeof this.state.invalidate === "object";
+
+      await this.invalidate(
+        resume ? undefined : randomUUID(),
+        signal,
+        undefined,
+        target,
+      );
+
+      if (initialBriefing && this.generation !== generation) {
+        return "deferred";
+      }
+
+      const admit = admittedOrdinaryTurn ?? this.track(signal);
+      admit();
+
+      return "ready";
     });
   }
 
@@ -701,7 +827,7 @@ export class BriefingOutbox {
       }
 
       await this.flush(signal, allowed);
-      const { root, owner } = await this.target(signal);
+      const { root, owner, initialBriefing } = await this.target(signal);
       await this.adoptEscalation();
       signal.throwIfAborted();
 
@@ -713,7 +839,9 @@ export class BriefingOutbox {
         return;
       }
 
-      return this.post(root, owner, signal);
+      const ack = await this.post(root, owner, signal, allowed);
+
+      return { ...ack, initialBriefing };
     });
   }
 

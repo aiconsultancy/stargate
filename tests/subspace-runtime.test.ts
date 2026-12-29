@@ -4,22 +4,12 @@ import { existsSync } from "node:fs";
 import { chmod, chown, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Effect, Schema } from "effect";
-import type { AgentBackend } from "../src/backends/backend";
 import {
   type Attachment,
   maxAttachmentBytes,
 } from "../src/chat/attachments/attachments";
-import {
-  type BackendConfig,
-  type BotConfig,
-  botSchema,
-  ircSchema,
-} from "../src/config";
-import {
-  type RuntimeDependencies,
-  type SlackApp,
-  serve,
-} from "../src/app/runtime";
+import { type BackendConfig, ircSchema } from "../src/config";
+import { serve } from "../src/app/runtime";
 import { subspaceAgentsSection } from "../src/config/composition";
 import {
   flockCommand,
@@ -28,7 +18,6 @@ import {
 import { parseBundle } from "../src/subspace/certificate";
 import { startSubspaceAgents } from "../src/subspace/start";
 import { IrcShip } from "../src/transports/irc/ship";
-import { identity } from "./fixtures";
 import { FakeIrcServer, lineOf, until } from "./irc-fixture";
 import {
   ENROLMENT_TOKEN,
@@ -45,6 +34,13 @@ import {
   section,
   verifyAgentToken,
 } from "./subspace-fixture";
+
+import {
+  claude,
+  officerSocket,
+  runGateway,
+  slackBot,
+} from "./subspace-runtime-fixture";
 
 const cleanup: (() => unknown)[] = [];
 
@@ -78,135 +74,6 @@ function stubApi() {
     request.path === enrol ? enrolled(request) : Response.json({ ok: true });
 
   return stub;
-}
-
-/** A Slack bot registration for runtime tests; its backend is never started. */
-function slackBot(backend: Record<string, unknown>): BotConfig {
-  return Schema.decodeUnknownSync(botSchema)({
-    id: "captain-a",
-    slack: {
-      appId: "A123",
-      appTokenEnv: "APP_TOKEN",
-      botTokenEnv: "BOT_TOKEN",
-    },
-    access: { users: ["U123"], channels: ["C123"] },
-    backend,
-  });
-}
-
-const claude = {
-  type: "claude",
-  directory: "/workspace",
-  model: "claude-example",
-  provider: { baseURL: "http://127.0.0.1:8317/v1", apiKeyEnv: "PROXY_KEY" },
-};
-
-/** The gateway, served for real with fake Slack and backends; returns how it went. */
-async function runGateway(
-  subspaceAgents: ReturnType<typeof section> | undefined,
-  dataDirectory?: string,
-  more: Partial<Parameters<typeof serve>[0]> = {},
-) {
-  const directory = dataDirectory ?? (await privateDirectory());
-  const backends: BackendConfig[] = [];
-  const fetches = { calls: 0 };
-  const started = Promise.withResolvers<void>();
-  const { log, lines } = capturedLog();
-
-  const dependencies: RuntimeDependencies = {
-    slack: () =>
-      ({
-        async identity() {
-          return identity;
-        },
-        async start() {
-          started.resolve();
-        },
-        async close() {},
-        async post() {
-          return "9.000";
-        },
-        async announce() {
-          return "9.000";
-        },
-        cronUI: { async open() {}, async push() {}, async update() {} },
-        crewUI: {
-          async open() {
-            return "V1";
-          },
-          async update() {},
-        },
-      }) satisfies SlackApp,
-    backend: async (config) => {
-      backends.push(config);
-
-      return {
-        async createSession() {
-          return "session";
-        },
-        async prompt() {
-          return "Answer.";
-        },
-        async close() {},
-      } satisfies AgentBackend;
-    },
-    subspaceAgents: {
-      env,
-      ownership,
-      fetch: (async (...args: Parameters<typeof fetch>) => {
-        fetches.calls++;
-
-        return fetch(...args);
-      }) as typeof fetch,
-    },
-  };
-
-  const controller = new AbortController();
-
-  const running = Effect.runPromise(
-    serve(
-      {
-        dataDirectory: directory,
-        bots: [slackBot(claude)],
-        ...(subspaceAgents && { subspaceAgents }),
-        ...more,
-      },
-      log,
-      controller.signal,
-      dependencies,
-    ),
-  );
-
-  const outcome = await Promise.race([
-    started.promise.then(() => "started" as const),
-    running.then(
-      () => "stopped" as const,
-      () => "failed" as const,
-    ),
-  ]);
-
-  const stop = async () => {
-    controller.abort();
-    await running.catch(() => {});
-  };
-
-  cleanup.push(stop);
-
-  return {
-    outcome,
-    running,
-    dataDirectory: directory,
-    backends,
-    fetches,
-    lines,
-    stop,
-  };
-}
-
-async function officerSocket(name = "captain-a") {
-  const sockets = await privateDirectory("sg-");
-
-  return join(await childDirectory(sockets, name, 0o700), "a.sock");
 }
 
 test("chat upload account matching skips duplicate IRC accounts and accepts a parallel Slack binding", async () => {
@@ -534,6 +401,7 @@ for (const variant of ["absent", "enabled: false"] as const) {
 
     // Decoded as configuration is: a switched-off section is no section.
     const gateway = await runGateway(
+      cleanup,
       variant === "absent"
         ? undefined
         : Schema.decodeUnknownSync(subspaceAgentsSection)({
@@ -608,6 +476,7 @@ test("runtime: the channel status worker uses the captain's own signed socket", 
   };
 
   const gateway = await runGateway(
+    cleanup,
     section(stub.url, [captain("captain-a", { socketPath })], {
       channelStatus: {},
     }),
@@ -659,6 +528,7 @@ test("runtime: enabled, keys are made, the socket signs, enrolment runs in the b
   const socketPath = await officerSocket();
 
   const gateway = await runGateway(
+    cleanup,
     section(stub.url, [
       captain("captain-a", { registration: "captain-a", socketPath }),
     ]),
@@ -750,6 +620,7 @@ test("runtime: another socket at an officer's Fleet API socket stops start-up, n
   const fleetSocket = join(directory, "fleet-api.sock");
 
   const gateway = await runGateway(
+    cleanup,
     section(stub.url, [
       captain("captain-a", {
         registration: "captain-a",
@@ -782,7 +653,11 @@ test("runtime: another socket at an officer's Fleet API socket stops start-up, n
 
 test("runtime: a bundle others can read stops start-up and says why", async () => {
   const stub = stubApi();
-  const first = await runGateway(section(stub.url, [captain("captain-a")]));
+
+  const first = await runGateway(
+    cleanup,
+    section(stub.url, [captain("captain-a")]),
+  );
 
   expect(first.outcome).toBe("started");
   await first.stop();
@@ -791,6 +666,7 @@ test("runtime: a bundle others can read stops start-up and says why", async () =
   await chmod(bundle, 0o644);
 
   const second = await runGateway(
+    cleanup,
     section(stub.url, [captain("captain-a")]),
     first.dataDirectory,
   );

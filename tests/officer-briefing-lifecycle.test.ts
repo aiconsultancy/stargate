@@ -81,6 +81,198 @@ test("overlapping work cannot confirm another registration's unfinished turn", a
   expect(JSON.parse(f.sent.at(-1) ?? "").briefing.confirmed).toBe(true);
 });
 
+test("an initial turn waits for ordinary work without invalidating its confirmation", async () => {
+  const f = await fixture();
+  f.state.current = null;
+
+  const placement = (
+    await f.runtime.renew?.(f.socketPath, AbortSignal.timeout(3000), () => true)
+  )?.initialBriefing;
+
+  expect(placement).toMatch(/^[0-9a-f]{64}$/u);
+
+  const ordinary = new AbortController();
+  await f.runtime.turn?.("stakeholder")?.(ordinary.signal);
+
+  const probe = () =>
+    f.runtime.turn?.("bridge")?.(AbortSignal.timeout(3000), false, placement);
+
+  expect(await probe()).toBe(false);
+  expect(f.sent).toHaveLength(2);
+  await f.read();
+  await f.write(draft);
+  expect(JSON.parse(f.sent.at(-1) ?? "").briefing.confirmed).toBe(true);
+  ordinary.abort();
+  f.state.current = { generated: false };
+
+  expect(await probe()).toBeNull();
+  expect(f.sent).toHaveLength(3);
+});
+
+test("retrying an uncertain initial preflight sends the same signed invalidation", async () => {
+  const f = await fixture();
+  f.state.current = null;
+
+  const placement = (
+    await f.runtime.renew?.(f.socketPath, AbortSignal.timeout(3000), () => true)
+  )?.initialBriefing;
+
+  expect(placement).toMatch(/^[0-9a-f]{64}$/u);
+
+  const first = new AbortController();
+  const begin = f.runtime.turn?.("bridge");
+  f.state.status = 503;
+  expect(await begin?.(first.signal, false, placement)).toBe(false);
+  first.abort();
+  const unsettled = f.sent.at(-1);
+  expect(JSON.parse(unsettled ?? "").beginTurn).toBe(true);
+
+  f.state.status = 200;
+  expect(await begin?.(AbortSignal.timeout(3000), false, placement)).toContain(
+    "reconfirm",
+  );
+  expect(f.sent).toHaveLength(3);
+  expect(f.sent.at(-1)).toBe(unsettled);
+});
+
+test("incompatible initial receipts get one replay and leave renewal fenced after restart", async () => {
+  const f = await fixture();
+  f.state.current = null;
+
+  const renew = (runtime = f.runtime) =>
+    runtime.renew?.(f.socketPath, AbortSignal.timeout(3000), () => true);
+
+  const placement = (await renew())?.initialBriefing;
+  expect(placement).toMatch(/^[0-9a-f]{64}$/u);
+
+  f.state.malformed = true;
+  await expect(
+    f.runtime.turn?.("bridge")?.(AbortSignal.timeout(3000), false, placement),
+  ).rejects.toThrow("Cannot verify channel status before work");
+  expect(f.sent).toHaveLength(3);
+  expect(f.sent[2]).toBe(f.sent[1]);
+  expect(JSON.parse(f.sent[1] ?? "").beginTurn).toBe(true);
+
+  await f.runtime.close();
+  const restarted = await f.start();
+  await expect(renew(restarted)).rejects.toThrow(
+    "requires a fresh signed read",
+  );
+  await expect(renew(restarted)).rejects.toThrow(
+    "requires a fresh signed read",
+  );
+  expect(f.sent).toHaveLength(3);
+});
+
+test("an intervening 503 and restart preserve an initial operation's malformed receipt limit", async () => {
+  const f = await fixture();
+  f.state.current = null;
+
+  const renew = (runtime = f.runtime) =>
+    runtime.renew?.(f.socketPath, AbortSignal.timeout(3000), () => true);
+
+  const placement = (await renew())?.initialBriefing;
+  expect(placement).toMatch(/^[0-9a-f]{64}$/u);
+
+  f.state.posted = async () =>
+    f.sent.length === 3
+      ? new Response(null, { status: 503 })
+      : Response.json({});
+
+  expect(
+    await f.runtime.turn?.("bridge")?.(
+      AbortSignal.timeout(3000),
+      false,
+      placement,
+    ),
+  ).toBe(false);
+  expect(f.sent).toHaveLength(3);
+  expect(f.sent[2]).toBe(f.sent[1]);
+  const operation = JSON.parse(f.sent[1] ?? "");
+  expect(operation.beginTurn).toBe(true);
+  expect(operation).not.toHaveProperty("initialReceipt");
+  expect((await Bun.file(f.file).json()).invalidate).toEqual({
+    ...operation,
+    initialReceipt: "malformed",
+  });
+
+  await f.runtime.close();
+  const restarted = await f.start();
+  await expect(renew(restarted)).rejects.toThrow("receipt missing or invalid");
+  expect(f.sent).toHaveLength(4);
+  expect(f.sent[3]).toBe(f.sent[1]);
+  expect((await Bun.file(f.file).json()).invalidate).toBe(
+    "initial-receipt-exhausted",
+  );
+
+  await expect(
+    restarted.turn?.("bridge")?.(AbortSignal.timeout(3000), false, placement),
+  ).rejects.toThrow("Cannot verify channel status before work");
+  await expect(renew(restarted)).rejects.toThrow(
+    "requires a fresh signed read",
+  );
+  expect(f.sent).toHaveLength(4);
+
+  f.state.posted = undefined;
+  await expect(
+    restarted.turn?.("bridge")?.(AbortSignal.timeout(3000)),
+  ).resolves.toContain("reconfirm");
+  expect(f.sent).toHaveLength(5);
+  expect(JSON.parse(f.sent[4] ?? "").operationId).not.toBe(
+    operation.operationId,
+  );
+});
+
+test("ordinary work arriving during the initial turn's signed POST can confirm its briefing", async () => {
+  const f = await fixture();
+  f.state.current = null;
+
+  const placement = (
+    await f.runtime.renew?.(f.socketPath, AbortSignal.timeout(3000), () => true)
+  )?.initialBriefing;
+
+  expect(placement).toMatch(/^[0-9a-f]{64}$/u);
+
+  const posted = Promise.withResolvers<void>();
+  const receipt = Promise.withResolvers<Response>();
+  f.state.posted = () => {
+    posted.resolve();
+
+    return receipt.promise;
+  };
+
+  const initial = f.runtime.turn?.("bridge")?.(
+    AbortSignal.timeout(3000),
+    false,
+    placement,
+  );
+
+  await posted.promise;
+  const active = new AbortController();
+  const ordinary = f.runtime.turn?.("stakeholder")?.(active.signal);
+
+  try {
+    f.state.posted = undefined;
+    receipt.resolve(
+      Response.json({
+        baseRevision: f.state.baseRevision,
+        workVersion: f.state.workVersion,
+        audienceVersion: f.state.audienceVersion,
+        revision: 1,
+        changed: false,
+        nextDueAt: null,
+      }),
+    );
+    expect(await initial).toBe(false);
+    expect(await ordinary).toContain("reconfirm");
+    await f.read();
+    await f.write(draft);
+    expect(JSON.parse(f.sent.at(-1) ?? "").briefing.confirmed).toBe(true);
+  } finally {
+    active.abort();
+  }
+});
+
 test("a renewal cannot replay a queued publication after intake closes", async () => {
   const f = await fixture();
   await f.read();

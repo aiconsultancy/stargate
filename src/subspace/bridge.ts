@@ -58,6 +58,12 @@ export function socketRequest(
   });
 }
 
+export class ResponseTooLarge extends Error {
+  public constructor() {
+    super("Response too large");
+  }
+}
+
 export async function readAll(body: Readable, limit: number) {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -68,7 +74,7 @@ export async function readAll(body: Readable, limit: number) {
 
     if (size > limit) {
       body.destroy();
-      throw new Error("Response too large");
+      throw new ResponseTooLarge();
     }
 
     chunks.push(buffer);

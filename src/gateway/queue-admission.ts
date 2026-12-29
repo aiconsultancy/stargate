@@ -1,10 +1,88 @@
 import type { Database } from "bun:sqlite";
 import { pendingJobs, unfinishedJobs } from "./job-status";
 import { type StoredJob, decodeStoredJob } from "./row-codec";
-import type { Job } from "./store-types";
+import type { Incoming, Job } from "./store-types";
 
 export class QueueAdmission {
   public constructor(private readonly db: Database) {}
+
+  /** One initial briefing per placement, across changes to its routing registration. */
+  public enqueueInitialBriefing(
+    input: Incoming,
+    enqueue: () => boolean,
+  ): boolean {
+    return this.db
+      .transaction(() => {
+        const existing = this.db
+          .query<{ id: number }, [string]>(
+            "SELECT id FROM jobs WHERE eventId=? AND eventId GLOB 'stargate-initial-briefing-*' ORDER BY id LIMIT 1",
+          )
+          .get(input.eventId);
+
+        if (!existing) {
+          return enqueue();
+        }
+
+        return this.routeInitialBriefing(existing.id, input);
+      })
+      .immediate();
+  }
+
+  public refreshInitialBriefingRoutes(
+    botKey: string,
+    channel: string,
+    user: string,
+    conversation: (eventId: string) => string,
+  ) {
+    const jobs = this.db
+      .query<
+        { id: number; eventId: string },
+        [string, string, string]
+      >(`SELECT id,eventId FROM jobs
+        WHERE botKey=? AND eventId GLOB 'stargate-initial-briefing-*'
+          AND (channel<>? OR user<>?) AND status IN ('queued','running') AND started=0`)
+      .all(botKey, channel, user);
+
+    for (const { id, eventId } of jobs) {
+      this.routeInitialBriefing(
+        id,
+        { botKey, channel, conversation: conversation(eventId), user },
+        true,
+      );
+    }
+  }
+
+  private routeInitialBriefing(
+    id: number,
+    input: Pick<Incoming, "botKey" | "channel" | "conversation" | "user">,
+    startup = false,
+  ) {
+    return (
+      this.db
+        .query(`UPDATE OR IGNORE jobs
+      SET botKey=$botKey,channel=$channel,conversation=$conversation,user=$user,status='queued'
+      WHERE id=$id AND started=0 AND input IS NULL AND cancel_requested=0
+        AND (status='queued' OR (status='running' AND ($startup=1 OR botKey<>$botKey)))
+        AND (botKey<>$botKey OR channel<>$channel OR conversation<>$conversation OR user<>$user)`)
+        .run({
+          $id: id,
+          $botKey: input.botKey,
+          $channel: input.channel,
+          $conversation: input.conversation,
+          $user: input.user,
+          $startup: startup ? 1 : 0,
+        }).changes > 0
+    );
+  }
+
+  public recoverInitialBriefings(botKey: string) {
+    // The durable start marker is written before any initial prompt submission.
+    this.db
+      .query(`UPDATE jobs SET status='queued'
+      WHERE botKey=? AND eventId GLOB 'stargate-initial-briefing-*' AND status='running'
+        AND started=0 AND input IS NULL AND cancel_requested=0`)
+      .run(botKey);
+  }
 
   public ready(
     botKey: string,
@@ -41,7 +119,8 @@ export class QueueAdmission {
         (SELECT 1 FROM jobs pending WHERE pending.botKey=j.botKey
         AND pending.id<j.id AND pending.status IN (${pendingJobs})
         AND NOT (j.notification_context IS NULL AND pending.status='queued'
-          AND (pending.notification_held=1 OR pending.eventId GLOB 'stargate-checkin-*')
+          AND (pending.notification_held=1 OR pending.eventId GLOB 'stargate-checkin-*'
+            OR pending.eventId GLOB 'stargate-initial-briefing-*')
           AND pending.retry_at>?)))`
           : ""
       }
@@ -79,22 +158,33 @@ export class QueueAdmission {
     })();
   }
 
-  /** A failed access read cannot requeue submitted input or rewind a reply. */
+  /** A failed preflight cannot requeue submitted input or rewind a reply. */
   public deferUnsubmitted(
     id: number,
     now: number,
     expected: "queued" | "running",
+    maxAttempts: number | null = 7,
   ) {
     return (
       this.db
-        .query(`UPDATE jobs SET status='queued',attempts=attempts+1,retry_at=?
-      WHERE id=? AND status=? AND started=0
-        AND input IS NULL AND cancel_requested=0 AND attempts<7`)
-        .run(now, id, expected).changes > 0
+        .query(`UPDATE jobs SET status='queued',attempts=attempts+1,retry_at=$now
+      WHERE id=$id AND status=$expected AND started=0 AND input IS NULL AND cancel_requested=0
+        AND ($maxAttempts IS NULL OR attempts<$maxAttempts)`)
+        .run({
+          $now: now,
+          $id: id,
+          $expected: expected,
+          $maxAttempts: maxAttempts,
+        }).changes > 0
     );
   }
 
-  public running(id: number, expectedText?: string, pinnedSession?: string) {
+  public running(
+    id: number,
+    expectedText?: string,
+    pinnedSession?: string,
+    route?: Pick<Incoming, "botKey" | "conversation">,
+  ) {
     // IRC and Teams can have different registration keys for one native pin.
     // Admit only one turn at a time so a compaction hold wins before the next.
     return (
@@ -102,7 +192,8 @@ export class QueueAdmission {
         .query(
           `UPDATE jobs SET status='running',notification_held=0,pinned_session=$pin
            WHERE id=$id AND status='queued' AND cancel_requested=0
-             AND ($expected IS NULL OR text=$expected)
+             AND ($expected IS NULL OR text=$expected) AND ($botKey IS NULL OR botKey=$botKey)
+             AND ($conversation IS NULL OR conversation=$conversation)
              AND NOT EXISTS (SELECT 1 FROM jobs active
                WHERE active.status='running' AND active.pinned_session=$pin)
              AND NOT EXISTS (SELECT 1 FROM compaction_holds h WHERE h.session_id=COALESCE(
@@ -113,6 +204,8 @@ export class QueueAdmission {
           $id: id,
           $expected: expectedText ?? null,
           $pin: pinnedSession ?? null,
+          $botKey: route?.botKey ?? null,
+          $conversation: route?.conversation ?? null,
         }).changes > 0
     );
   }

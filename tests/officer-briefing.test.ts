@@ -10,6 +10,45 @@ import {
 
 afterEach(closeFixtures);
 
+test("only an unreported placement requests an initial turn, and its identity survives retries", async () => {
+  const f = await fixture();
+
+  const renew = () =>
+    f.runtime.renew?.(f.socketPath, AbortSignal.timeout(3000), () => true);
+
+  expect((await renew())?.initialBriefing).toBeUndefined();
+  f.state.current = null;
+  f.state.history = [{ generated: false }];
+  const first = (await renew())?.initialBriefing;
+  expect(first).toMatch(/^[0-9a-f]{64}$/u);
+  f.state.current = { generated: true };
+  expect((await renew())?.initialBriefing).toBe(first);
+
+  await f.runtime.close();
+  const runtime = await f.start();
+  expect(
+    (await runtime.renew?.(f.socketPath, AbortSignal.timeout(3000), () => true))
+      ?.initialBriefing,
+  ).toBe(first);
+
+  const begin = runtime.turn?.("bridge");
+  const turn = new AbortController();
+  expect(await begin?.(turn.signal, false, first)).toContain("reconfirm");
+
+  expect(JSON.parse((await f.read()).body)).not.toHaveProperty("history");
+  expect((await f.write(draft)).status).toBe(200);
+  expect(JSON.parse(f.sent.at(-1) ?? "{}")).toHaveProperty(
+    "briefing.confirmed",
+    true,
+  );
+  turn.abort();
+
+  f.state.current = { generated: false };
+  const sent = f.sent.length;
+  expect(await begin?.(AbortSignal.timeout(3000), false, first)).toBeNull();
+  expect(f.sent).toHaveLength(sent);
+});
+
 test("a normal work turn suspends assurance and publishes one signed officer briefing", async () => {
   const f = await fixture();
   expect(f.runtime.turn?.("crew")).toBeUndefined();
@@ -36,6 +75,34 @@ test("a normal work turn suspends assurance and publishes one signed officer bri
   ]);
   expect((await stat(f.file)).mode & 0o777).toBe(0o600);
   expect(f.lines.join("")).not.toContain(draft.headline);
+});
+
+test("briefing renewal accepts the signed fleet UUID or slug and refuses a mismatch", async () => {
+  for (const fleet of [fleetId, "aurora"]) {
+    const f = await fixture(false, fleet);
+    await f.runtime.renew?.(
+      f.socketPath,
+      AbortSignal.timeout(3000),
+      () => true,
+    );
+    expect(f.sent.map((body) => JSON.parse(body))).toEqual([
+      {
+        expectedOfficerId: f.actor.userId,
+        expectedFleetId: fleetId,
+        expectedShipId: shipId,
+      },
+    ]);
+  }
+
+  const mismatch = await fixture(false, crypto.randomUUID());
+  await expect(
+    mismatch.runtime.renew?.(
+      mismatch.socketPath,
+      AbortSignal.timeout(3000),
+      () => true,
+    ),
+  ).rejects.toThrow("Unexpected officer identity.");
+  expect(mismatch.sent).toHaveLength(0);
 });
 
 test("a pending request survives restart and cannot cross assignments or be silently dropped", async () => {

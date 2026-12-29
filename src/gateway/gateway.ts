@@ -31,7 +31,10 @@ import { cancellationTarget } from "./cancellation";
 import { projectChatAttachments } from "./project-chat-input";
 import type { BotConfig } from "../config";
 import { abortable, runAbortable } from "../lib/effect";
-import { fleetResultSource } from "../coordination/fleet/fleet-source";
+import {
+  fleetResultSource,
+  initialBriefingPlacement,
+} from "../coordination/fleet/fleet-source";
 import type {
   AttachmentInput,
   GatewayAccessContext,
@@ -128,6 +131,10 @@ import { botDisplayName, waitingPhrase } from "../shared/waiting";
 
 const retryAt = (job: Job) =>
   Date.now() + Math.min(60_000, 1000 * 2 ** job.attempts);
+
+class InitialBriefingUnneeded extends Error {}
+
+class InitialBriefingDeferred extends PromptNotSubmitted {}
 
 type Recheck = (
   job: Job,
@@ -2249,11 +2256,13 @@ export class Gateway {
   private async prepareTurnInput(input: TurnInput) {
     const prepared = await this.turnAttachmentInput(input);
     input.signal.throwIfAborted();
+    const initialBriefing = initialBriefingPlacement(input.job.eventId);
 
     const briefing = await this.backend
       .beginBriefing?.(
         AbortSignal.any([input.signal, input.briefingLifetime]),
         this.transport.escalation?.(input.job) === true,
+        initialBriefing,
       )
       .catch((error: unknown) => {
         input.signal.throwIfAborted();
@@ -2266,6 +2275,14 @@ export class Gateway {
       });
 
     input.signal.throwIfAborted();
+
+    if (initialBriefing && briefing === false) {
+      throw new InitialBriefingDeferred();
+    }
+
+    if (initialBriefing && !briefing) {
+      throw new InitialBriefingUnneeded();
+    }
 
     return briefing
       ? { ...prepared, text: `${briefing}\n\n${prepared.text}` }
@@ -2360,9 +2377,10 @@ export class Gateway {
   }
 
   private resolveTurnFailure(input: {
-    job: number;
+    job: Job;
     session: string | undefined;
     error: unknown;
+    aborted: boolean;
     cancelled: boolean;
     interrupted: boolean;
     timedOut: boolean;
@@ -2371,9 +2389,10 @@ export class Gateway {
     stopActivity: boolean;
   }) {
     const {
-      job,
+      job: { id: job, eventId },
       session,
       error,
+      aborted,
       cancelled,
       interrupted,
       timedOut,
@@ -2381,6 +2400,28 @@ export class Gateway {
       activity,
       stopActivity,
     } = input;
+
+    const deferBriefing =
+      (error instanceof InitialBriefingDeferred && !aborted) ||
+      (interrupted && initialBriefingPlacement(eventId) !== undefined);
+
+    if (
+      deferBriefing &&
+      this.store.admission.deferUnsubmitted(
+        job,
+        interrupted ? Date.now() : retryAt(input.job),
+        "running",
+        null,
+      )
+    ) {
+      return;
+    }
+
+    if (error instanceof InitialBriefingUnneeded) {
+      this.store.respond(job, []);
+
+      return;
+    }
 
     if (stopActivity) {
       activity?.cancel();
@@ -2694,7 +2735,14 @@ export class Gateway {
         return;
       }
 
-      if (!this.store.running(job.id, job.text, this.backend.sessionID)) {
+      if (
+        !this.store.admission.running(
+          job.id,
+          job.text,
+          this.backend.sessionID,
+          job,
+        )
+      ) {
         return;
       }
 
@@ -3094,9 +3142,10 @@ export class Gateway {
           feedback.stopNotice();
 
           const result = this.resolveTurnFailure({
-            job: job.id,
+            job,
             session,
             error,
+            aborted: signal.aborted,
             cancelled: cancellation.signal.aborted,
             interrupted: shutdown.aborted,
             timedOut: budget.controller.signal.aborted,

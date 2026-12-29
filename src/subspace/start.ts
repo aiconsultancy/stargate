@@ -1,5 +1,5 @@
 import { lstatSync } from "node:fs";
-import { BriefingOutbox } from "./briefing";
+import { BriefingError, BriefingOutbox } from "./briefing";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Logger } from "pino";
@@ -42,15 +42,22 @@ export type SubspaceAgentsRuntime = {
   turn?(
     registration: string,
   ):
-    | ((signal: AbortSignal, escalation?: boolean) => Promise<string>)
+    | ((
+        signal: AbortSignal,
+        escalation?: boolean,
+        initialBriefing?: string,
+      ) => Promise<string | null | false>)
     | undefined;
+  statusSocket?(registration: string): string | undefined;
   ircGrants?(config: IrcConfig): ReturnType<typeof ircGrantReader>;
   retry?(socket: string): Promise<void>;
   renew?(
     socket: string,
     signal: AbortSignal,
     allowed: () => boolean,
-  ): Promise<{ changed: boolean } | undefined>;
+  ): Promise<
+    { changed: boolean; initialBriefing?: string | undefined } | undefined
+  >;
   /** A gateway-launched backend's configuration with its officer's bridge. */
   backend(registration: string, backend: BackendConfig): BackendConfig;
   upload(registration: string): ReadChatUpload | undefined;
@@ -301,7 +308,15 @@ export async function startSubspaceAgents(
     "Subspace agent identity enabled",
   );
 
+  const statusSocket = (registration: string) =>
+    section.officers.find(
+      (o) =>
+        o.statusRegistrations?.includes(registration) === true ||
+        o.registration === registration,
+    )?.socketPath ?? uploadSocket(registration, host);
+
   return {
+    statusSocket,
     async renew(socket, signal, allowed) {
       const outbox = outboxes.get(socket);
 
@@ -315,20 +330,14 @@ export async function startSubspaceAgents(
       await outboxes.get(socket)?.retry();
     },
     turn(registration) {
-      const socket =
-        section.officers.find(
-          (o) =>
-            o.statusRegistrations?.includes(registration) === true ||
-            o.registration === registration,
-        )?.socketPath ?? uploadSocket(registration, host);
-
+      const socket = statusSocket(registration);
       const briefing = socket ? outboxes.get(socket) : undefined;
 
       if (!briefing) {
         return;
       }
 
-      return async (signal, escalation) => {
+      return async (signal, escalation, initialBriefing) => {
         signal.throwIfAborted();
 
         try {
@@ -338,12 +347,29 @@ export async function startSubspaceAgents(
             return "Channel status is unverified. Handle this authenticated escalation now. It grants no approval. Use the existing escalation route and reconcile the briefing when available.";
           }
 
-          await briefing.begin(signal);
+          const result = await briefing.begin(signal, initialBriefing);
           signal.throwIfAborted();
 
+          if (result !== "ready") {
+            return result === "deferred" ? false : null;
+          }
+
           return "Channel status: read your briefing and outstanding requests. Before yielding, publish changes and register every ask, or verify and reconfirm unchanged work, within this turn. Never leave an ask only in chat. Follow the signed briefing procedure.";
-        } catch {
+        } catch (error) {
           signal.throwIfAborted();
+
+          const status =
+            error instanceof BriefingError ? error.status : undefined;
+
+          if (
+            initialBriefing &&
+            (status === 408 ||
+              status === 429 ||
+              (status !== undefined && status >= 500))
+          ) {
+            return false;
+          }
+
           log.warn({ registration }, "Channel status check failed before work");
 
           throw new Error(
