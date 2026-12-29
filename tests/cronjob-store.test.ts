@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { fixtureRoot } from "./fixture-root";
 import { join } from "node:path";
 import { CronStore } from "../src/automation/cron/store";
 
@@ -27,7 +27,7 @@ function open(path = ":memory:") {
 }
 
 function databasePath() {
-  const directory = mkdtempSync(join(tmpdir(), "stargate-cronjob-"));
+  const directory = mkdtempSync(join(fixtureRoot(), "stargate-cronjob-"));
   directories.push(directory);
 
   return join(directory, "cron.sqlite");

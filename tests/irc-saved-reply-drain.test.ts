@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
@@ -12,6 +11,7 @@ import { Gateway } from "../src/gateway/gateway";
 import { IrcShip } from "../src/transports/irc/ship";
 import { openStore } from "../src/app/open-store";
 import { FakeIrcServer, until } from "./irc-fixture";
+import { fixtureRoot } from "./fixture-root";
 
 const cleanup: (() => unknown)[] = [];
 const timeout = { timeout: 20_000 };
@@ -51,7 +51,7 @@ async function world(hold?: { value: boolean }, options: Options = {}) {
   }).start();
 
   cleanup.push(() => fake.stop());
-  const directory = await mkdtemp(join(tmpdir(), "stargate-drain-irc-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-drain-irc-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const store = openStore(join(directory, "stargate.sqlite"));
   cleanup.push(() => store.close());

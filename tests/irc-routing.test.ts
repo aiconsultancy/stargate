@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { fixtureRoot } from "./fixture-root";
 import { join } from "node:path";
 import { Result, Schema } from "effect";
 import pino from "pino";
@@ -616,7 +617,7 @@ test("irc routing: ship and peer senders are marked; access rechecks", () => {
 });
 
 test("irc limits: peers per conversation, ship messages per channel", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-irc-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-irc-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const store = openStore(join(directory, "stargate.sqlite"));
   cleanup.push(() => store.close());
@@ -882,7 +883,7 @@ test("irc casemapping: rfc1459 by default, ascii and strict per ISUPPORT", () =>
 });
 
 test("irc casemapping: one folded channel key for caps, routing and denies", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-irc-fold-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-irc-fold-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const store = openStore(join(directory, "stargate.sqlite"));
   cleanup.push(() => store.close());
@@ -1080,7 +1081,7 @@ test("irc crew confinement: runtime checks use the negotiated CASEMAPPING", () =
 });
 
 test("irc ship cap: per agent, times the ship agents configured in the channel", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-irc-cap-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-irc-cap-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const store = openStore(join(directory, "stargate.sqlite"));
   cleanup.push(() => store.close());
@@ -1183,7 +1184,7 @@ test("irc ship cap: per agent, times the ship agents configured in the channel",
 });
 
 test("irc ship cap: a crew → captain DM is capped at per agent × 2", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-irc-dm-cap-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-irc-dm-cap-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const store = openStore(join(directory, "stargate.sqlite"));
   cleanup.push(() => store.close());
@@ -1374,7 +1375,7 @@ test("irc all-call: reaches every ship agent in the channel, word-bounded", asyn
 });
 
 test("irc all-call: ship senders count against the channel cap, people do not", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-irc-allcall-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-irc-allcall-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const store = openStore(join(directory, "stargate.sqlite"));
   cleanup.push(() => store.close());

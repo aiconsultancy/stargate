@@ -1,11 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentBackend } from "../src/backends/backend";
 import { Questions } from "../src/chat/questions/questions";
 import { type NativeQuestion } from "../src/chat/questions/native-question";
 import { openStore } from "../src/app/open-store";
+import { fixtureRoot } from "./fixture-root";
 
 const q: NativeQuestion = {
   id: "form_1",
@@ -21,7 +21,7 @@ const q: NativeQuestion = {
 };
 
 test("background question retains its case across expiry, ownership changes and an ambiguous write", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "stargate-background-"));
+  const dir = await mkdtemp(join(fixtureRoot(), "stargate-background-"));
   const path = join(dir, "gateway.sqlite");
   let store = openStore(path);
   let now = Date.now();

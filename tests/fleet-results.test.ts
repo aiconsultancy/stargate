@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmod, mkdtemp, realpath, rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
-import { tmpdir } from "node:os";
+import { fixtureRoot } from "./fixture-root";
 import { join } from "node:path";
 import { Schema } from "effect";
 import pino from "pino";
@@ -249,7 +249,7 @@ async function world(
   peerTurnsPerHour?: number,
 ) {
   const directory = await realpath(
-    await mkdtemp(join(tmpdir(), "sg-fleet-result-")),
+    await mkdtemp(join(fixtureRoot(), "sg-fleet-result-")),
   );
 
   await chmod(directory, 0o700);

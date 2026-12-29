@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { fixtureRoot } from "./fixture-root";
 import { join } from "node:path";
 import pino from "pino";
 import {
@@ -27,7 +27,10 @@ const directories: string[] = [];
 const signal = new AbortController().signal;
 
 function fixture() {
-  const directory = mkdtempSync(join(tmpdir(), "stargate-cron-scheduler-"));
+  const directory = mkdtempSync(
+    join(fixtureRoot(), "stargate-cron-scheduler-"),
+  );
+
   directories.push(directory);
   const path = join(directory, "cron.sqlite");
   const config = bot();

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema } from "effect";
@@ -23,10 +23,66 @@ import type { OpenCodeControl } from "../src/automation/maintenance/nightly/upda
 import { bounds } from "../src/automation/maintenance/nightly/run";
 import { openStore } from "../src/app/open-store";
 import { jobStatuses } from "../src/gateway/store";
+import {
+  copyCrewDatabase,
+  nightlyStoreFixture,
+} from "./fixtures/database-reuse";
 
 const root = await mkdtemp(join(tmpdir(), "stargate-idle-"));
 
 afterAll(() => rm(root, { recursive: true, force: true }));
+
+const templates = join(root, "templates");
+const stargateTemplate = join(templates, "stargate.sqlite");
+const queuedTemplate = join(templates, "queued.sqlite");
+const cronTemplate = join(templates, "cron.sqlite");
+const crewTemplate = join(templates, "crew.sqlite");
+const piTemplate = join(templates, "pi.sqlite");
+
+await mkdir(templates, { recursive: true });
+
+await copyFile(nightlyStoreFixture, stargateTemplate);
+
+await copyFile(nightlyStoreFixture, queuedTemplate);
+
+const queuedStore = openStore(queuedTemplate);
+
+queuedStore.enqueue({
+  eventId: "E1",
+  botKey: "key",
+  conversation: '["key","C1","1.0"]',
+  channel: "C1",
+  thread: "1.0",
+  user: "U1",
+  text: "hello",
+});
+
+queuedStore.close();
+
+new CronStore(cronTemplate).close();
+
+const crewDb = new Database(crewTemplate, { create: true });
+
+crewDb.exec(`
+  CREATE TABLE peers (crewID TEXT PRIMARY KEY, sessionID TEXT, status TEXT);
+  CREATE TABLE pi_peers (sessionID TEXT PRIMARY KEY);
+  CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT);
+  CREATE TABLE pending_tasks (id TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'queued', released INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE worker_controls (crewID TEXT PRIMARY KEY);
+  CREATE TABLE activity_report_tasks (taskID TEXT PRIMARY KEY, captureID TEXT NOT NULL UNIQUE);
+  INSERT INTO peers VALUES ('chief','ses_chief','ready');
+  INSERT INTO tasks VALUES ('t1','completed');`);
+
+crewDb.close();
+
+const piDb = new Database(piTemplate, { create: true });
+
+piDb.exec(
+  "CREATE TABLE tasks (id TEXT, status TEXT); INSERT INTO tasks VALUES ('a','terminal');",
+);
+
+piDb.close();
 
 const opencode = {
   active: [] as string[],
@@ -72,10 +128,8 @@ beforeEach(async () => {
   opencode.fail = false;
   data = join(root, `case-${count++}`);
   await mkdir(data, { recursive: true });
-  const store = openStore(join(data, "stargate.sqlite"));
-  store.saveSession('["key","C1","1.0"]', "ses_captain");
-  store.close();
-  new CronStore(join(data, "cron.sqlite")).close();
+  await copyFile(stargateTemplate, join(data, "stargate.sqlite"));
+  await copyFile(cronTemplate, join(data, "cron.sqlite"));
   crew = {
     namespace: "ship",
     captainDirectory: join(data, "captain"),
@@ -84,25 +138,10 @@ beforeEach(async () => {
     piMembers: ["twiki"],
   };
   await mkdir(join(crew.stateDirectory, "pi", "x"), { recursive: true });
-  const db = new Database(crewDatabase(crew), { create: true });
-  db.exec(`
-    CREATE TABLE peers (crewID TEXT PRIMARY KEY, sessionID TEXT, status TEXT);
-    CREATE TABLE pi_peers (sessionID TEXT PRIMARY KEY);
-    CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT);
-    CREATE TABLE pending_tasks (id TEXT PRIMARY KEY,
-      status TEXT NOT NULL DEFAULT 'queued', released INTEGER NOT NULL DEFAULT 0);
-    CREATE TABLE worker_controls (crewID TEXT PRIMARY KEY);
-    CREATE TABLE activity_report_tasks (taskID TEXT PRIMARY KEY, captureID TEXT NOT NULL UNIQUE);
-    INSERT INTO peers VALUES ('chief','ses_chief','ready');
-    INSERT INTO tasks VALUES ('t1','completed');`);
-  db.close();
+  await copyFile(crewTemplate, crewDatabase(crew));
   const pi = piDatabase(crew, "twiki");
   await mkdir(join(pi, ".."), { recursive: true });
-  const piDb = new Database(pi, { create: true });
-  piDb.exec(
-    "CREATE TABLE tasks (id TEXT, status TEXT); INSERT INTO tasks VALUES ('a','terminal');",
-  );
-  piDb.close();
+  await copyFile(piTemplate, pi);
 });
 
 const input = (scope: IdleInput["scope"] = "stargate"): IdleInput => ({
@@ -141,17 +180,7 @@ describe("idle gate", () => {
     ]);
   });
   test("drain holds queued gateway and cron work without treating it as running", async () => {
-    const store = openStore(join(data, "stargate.sqlite"));
-    store.enqueue({
-      eventId: "drain-queued",
-      botKey: "key",
-      conversation: '["key","C1","1.0"]',
-      channel: "C1",
-      thread: "1.0",
-      user: "U1",
-      text: "after restart",
-    });
-    store.close();
+    await copyFile(queuedTemplate, join(data, "stargate.sqlite"));
     exec(
       join(data, "cron.sqlite"),
       `INSERT INTO cron_schedules (id,botKey,channel,user,name,expression,timezone,prompt,nextAt,createdAt)
@@ -192,17 +221,7 @@ describe("idle gate", () => {
   });
 
   test("gateway jobs block", async () => {
-    const store = openStore(join(data, "stargate.sqlite"));
-    store.enqueue({
-      eventId: "E1",
-      botKey: "key",
-      conversation: '["key","C1","1.0"]',
-      channel: "C1",
-      thread: "1.0",
-      user: "U1",
-      text: "hello",
-    });
-    store.close();
+    await copyFile(queuedTemplate, join(data, "stargate.sqlite"));
     expect(await checkIdle(input())).toEqual({
       idle: false,
       reason: "busy-gateway",
@@ -210,17 +229,7 @@ describe("idle gate", () => {
   });
 
   test("every unfinished job status blocks; finished ones do not", async () => {
-    const store = openStore(join(data, "stargate.sqlite"));
-    store.enqueue({
-      eventId: "E1",
-      botKey: "key",
-      conversation: '["key","C1","1.0"]',
-      channel: "C1",
-      thread: "1.0",
-      user: "U1",
-      text: "hello",
-    });
-    store.close();
+    await copyFile(queuedTemplate, join(data, "stargate.sqlite"));
 
     for (const status of jobStatuses) {
       exec(join(data, "stargate.sqlite"), `UPDATE jobs SET status='${status}'`);
@@ -390,6 +399,8 @@ describe("idle gate", () => {
       piMembers: [],
     };
 
+    await copyCrewDatabase(real.stateDirectory, real.namespace);
+
     const state = await CrewState.open(
       real.stateDirectory,
       real.namespace,
@@ -422,6 +433,8 @@ describe("idle gate", () => {
       piMembers: [],
       captainSessionID: "ses_pinned",
     };
+
+    await copyCrewDatabase(real.stateDirectory, real.namespace);
 
     const state = await CrewState.open(
       real.stateDirectory,
@@ -491,6 +504,8 @@ describe("idle gate", () => {
       roots: [],
       piMembers: ["twiki"],
     };
+
+    await copyCrewDatabase(real.stateDirectory, real.namespace);
 
     const state = await CrewState.open(
       real.stateDirectory,
@@ -706,17 +721,7 @@ describe("idle gate", () => {
       reason: "busy-cron",
     });
     exec(join(data, "cron.sqlite"), "DELETE FROM cron_schedules");
-    const store = openStore(join(data, "stargate.sqlite"));
-    store.enqueue({
-      eventId: "E1",
-      botKey: "key",
-      conversation: '["key","C1","1.0"]',
-      channel: "C1",
-      thread: "1.0",
-      user: "U1",
-      text: "hello",
-    });
-    store.close();
+    await copyFile(queuedTemplate, join(data, "stargate.sqlite"));
     expect(await checkIdle(input("gateway"))).toEqual({
       idle: false,
       reason: "busy-gateway",

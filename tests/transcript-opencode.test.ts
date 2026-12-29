@@ -9,7 +9,6 @@ import {
   symlink,
   unlink,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema } from "effect";
 import { latestInput, TranscriptUnavailable } from "../src/backends/backend";
@@ -17,6 +16,7 @@ import { OpenCodeBackend } from "../src/backends/opencode/opencode";
 import { backendSchema, loadConfig } from "../src/config";
 import { botKey, conversationKey } from "../src/gateway/routing";
 import { openStore } from "../src/app/open-store";
+import { fixtureRoot } from "./fixture-root";
 import { repairThread } from "../src/ops/transcript";
 import { bot, identity } from "./fixtures";
 
@@ -291,7 +291,7 @@ test("OpenCode watch reports settled sessions and reconnects", async () => {
 });
 
 test("repairThread resolves the namespace and protects existing state", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-repair-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-repair-"));
   const state = join(directory, "state");
   const database = join(state, "stargate.sqlite");
   const modes: number[] = [];

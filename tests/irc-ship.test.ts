@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Effect, Schema } from "effect";
@@ -16,6 +15,7 @@ import { IrcShip } from "../src/transports/irc/ship";
 import { serve } from "../src/app/runtime";
 import { openStore } from "../src/app/open-store";
 import { FakeIrcServer, lineOf, until } from "./irc-fixture";
+import { fixtureRoot } from "./fixture-root";
 
 const cleanup: (() => unknown)[] = [];
 
@@ -80,7 +80,7 @@ async function setup(
   cleanup.push(() => fake.stop());
   // The founder is never refused: grant the captain up front.
   fake.invited.add("galactica:#galactica");
-  const directory = await mkdtemp(join(tmpdir(), "stargate-irc-ship-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-irc-ship-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const store = openStore(join(directory, "stargate.sqlite"));
   cleanup.push(() => store.close());
@@ -357,7 +357,11 @@ test("irc runtime: an IRC-only config serves, answers and QUITs on shutdown", as
   }).start();
 
   cleanup.push(() => fake.stop());
-  const dataDirectory = await mkdtemp(join(tmpdir(), "stargate-irc-runtime-"));
+
+  const dataDirectory = await mkdtemp(
+    join(fixtureRoot(), "stargate-irc-runtime-"),
+  );
+
   cleanup.push(() => rm(dataDirectory, { recursive: true, force: true }));
 
   const config = Schema.decodeUnknownSync(ircSchema)({

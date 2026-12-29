@@ -67,6 +67,11 @@ async function fixture(
     join(options.repository ? tmpdir() : fixtureRoot(), "stargate-admin-"),
   );
 
+  // Git trees stay on tmpdir; small SQLite state uses RAM-backed storage.
+  const storage = options.repository
+    ? await mkdtemp(join(fixtureRoot(), "stargate-admin-state-"))
+    : base;
+
   const project = join(base, "project");
 
   const worktrees = Object.fromEntries(
@@ -94,10 +99,10 @@ async function fixture(
 
   const config = {
     namespace: "admin",
-    ...(options.usageGuard && { usageGuardFile: join(base, "quota.json") }),
+    ...(options.usageGuard && { usageGuardFile: join(storage, "quota.json") }),
     exclusiveWorkerInput: options.exclusiveWorkerInput ?? true,
-    stateDirectory: join(base, "state"),
-    captainDirectory: join(base, "captain"),
+    stateDirectory: join(storage, "state"),
+    captainDirectory: join(storage, "captain"),
     projectDirectory: project,
     worktrees,
     mesijCommand: "/usr/bin/mesij",
@@ -443,6 +448,10 @@ async function fixture(
     async close() {
       await engine.close();
       await rm(base, { recursive: true, force: true });
+
+      if (storage !== base) {
+        await rm(storage, { recursive: true, force: true });
+      }
     },
   };
 }

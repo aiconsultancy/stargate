@@ -1,7 +1,8 @@
 import { Database } from "bun:sqlite";
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import {
   chmodSync,
+  copyFileSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -10,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
   Destination,
@@ -18,14 +20,21 @@ import type {
 } from "../src/notifications/ingest/model";
 import { NotifyStore } from "../src/notifications/ingest/store";
 
-const root = process.env["TMPDIR"] ?? "/home/jack/.cache/tmp/opencode";
+const root = tmpdir();
 const directories: string[] = [];
 const stores: NotifyStore[] = [];
+const templateDirectory = mkdtempSync(join(root, "notify-store-template-"));
+const templatePath = join(templateDirectory, "notify.sqlite");
+
+new NotifyStore(templatePath).close();
+
+afterAll(() => rmSync(templateDirectory, { recursive: true, force: true }));
 
 function fixture(limits: ConstructorParameters<typeof NotifyStore>[1] = {}) {
   const directory = mkdtempSync(join(root, "notify-store-"));
   directories.push(directory);
   const path = join(directory, "notify.sqlite");
+  copyFileSync(templatePath, path);
   const store = new NotifyStore(path, limits);
   stores.push(store);
 
@@ -348,7 +357,10 @@ test("private database and sidecars precede SQLite WAL, even with permissive uma
   const old = process.umask(0);
 
   try {
-    const { path } = fixture();
+    const directory = mkdtempSync(join(root, "notify-permissions-"));
+    directories.push(directory);
+    const path = join(directory, "notify.sqlite");
+    stores.push(new NotifyStore(path));
     expect(lstatSync(path).mode & 0o777).toBe(0o600);
     expect(lstatSync(`${path}-wal`).mode & 0o777).toBe(0o600);
     expect(lstatSync(`${path}-shm`).mode & 0o777).toBe(0o600);

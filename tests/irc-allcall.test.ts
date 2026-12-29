@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { fixtureRoot } from "./fixture-root";
 import { join } from "node:path";
 import { Result, Schema } from "effect";
 import pino from "pino";
@@ -56,7 +56,7 @@ async function setup(
   }).start();
 
   cleanup.push(() => fake.stop());
-  const directory = await mkdtemp(join(tmpdir(), "stargate-irc-allcall-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-irc-allcall-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const store = openStore(join(directory, "stargate.sqlite"));
   cleanup.push(() => store.close());

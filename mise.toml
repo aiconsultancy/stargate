@@ -98,10 +98,14 @@ run = "bun x --no-install strobe bench perf/smoke.bench.ts --base origin/main --
 
 [tasks.test-tear]
 description = "Run Tear model tests on fixed seeds and replay pinned failures"
-run = [
-  'PATH="$(dirname "$(mise which bun)"):$PATH" bunx --no-install tear test tests/tear/*.tear.ts --fixed --seed 1 --runs 50 --max-steps 20',
-  'PATH="$(dirname "$(mise which bun)"):$PATH" bun scripts/tear-pins.ts',
-]
+run = '''
+set -e
+export PATH="$(dirname "$(mise which bun)"):$PATH"
+# Tear reopens real SQLite files across generations, but does not test disk durability.
+if [ -d /dev/shm ] && [ -w /dev/shm ]; then export TMPDIR=/dev/shm; fi
+bunx --no-install tear test tests/tear/*.tear.ts --fixed --seed 1 --runs 50 --max-steps 20
+bun scripts/tear-pins.ts
+'''
 
 [tasks.test-tear-deep]
 description = "Explore Tear model tests with a time budget and PCT schedule (nightly)"

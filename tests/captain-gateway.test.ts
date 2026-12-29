@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -29,6 +28,7 @@ import { openStore } from "../src/app/open-store";
 import { type Store } from "../src/gateway/store";
 import { repairTranscript } from "../src/ops/transcript";
 import { bot, event, identity } from "./fixtures";
+import { fixtureRoot } from "./fixture-root";
 
 const cleanup: (() => unknown)[] = [];
 
@@ -687,7 +687,7 @@ test("conversation eval: production parser preserves a crew origin across cursor
 });
 
 test("conversation eval: crew origin survives restart and ordinary shell completion", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-origin-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-origin-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "stargate.sqlite");
   const initial = openStore(path);
@@ -1661,7 +1661,7 @@ test("lost captain cursor re-anchors current ownership, not the previous source"
 });
 
 test("restart preserves source jobs, input ownership and the one delivery cursor", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-captain-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-captain-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "stargate.sqlite");
   const first = openStore(path);

@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
 import type { AgentBackend } from "../src/backends/backend";
@@ -9,6 +8,7 @@ import type { TransportDelivery } from "../src/gateway/ports";
 import { saveQuestionSettings } from "../src/chat/questions/question-settings";
 import type { NativeQuestion } from "../src/chat/questions/native-question";
 import { openStore } from "../src/app/open-store";
+import { fixtureRoot } from "./fixture-root";
 import { bot, event, identity } from "./fixtures";
 
 const cleanup: (() => Promise<void> | void)[] = [];
@@ -22,7 +22,10 @@ afterEach(async () => {
 test.each([false, true])(
   "Slack questions bypass held conversation without submitting another captain prompt (multi-field=%s)",
   async (multiple) => {
-    const directory = await mkdtemp(join(tmpdir(), "slack-question-gateway-"));
+    const directory = await mkdtemp(
+      join(fixtureRoot(), "slack-question-gateway-"),
+    );
+
     cleanup.push(() => rm(directory, { recursive: true, force: true }));
     const config = bot();
 

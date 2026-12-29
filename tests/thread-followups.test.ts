@@ -1,6 +1,5 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
 import type { AgentBackend, SteerResult } from "../src/backends/backend";
@@ -8,6 +7,7 @@ import { Gateway } from "../src/gateway/gateway";
 import type { TransportDelivery } from "../src/gateway/ports";
 import type { DrainControl } from "../src/automation/maintenance/maintenance-drain";
 import { openStore } from "../src/app/open-store";
+import { fixtureRoot } from "./fixture-root";
 import { type Store } from "../src/gateway/store";
 import { bot, event, identity } from "./fixtures";
 
@@ -419,7 +419,7 @@ test("writing receipt recovery reads evidence only, without resubmitting or queu
 });
 
 test("accepted-event receipt and deterministic native identity survive SQLite reopen", () => {
-  const directory = mkdtempSync(join(tmpdir(), "stargate-followup-"));
+  const directory = mkdtempSync(join(fixtureRoot(), "stargate-followup-"));
   const path = join(directory, "store.sqlite");
   let store = openStore(path);
 

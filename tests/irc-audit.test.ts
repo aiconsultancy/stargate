@@ -6,7 +6,7 @@ import {
   test,
 } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { fixtureRoot } from "./fixture-root";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -143,7 +143,7 @@ async function world(
     fake.invited.add(`${captainAccount}:#agent-dms`);
   }
 
-  const directory = await mkdtemp(join(tmpdir(), "stargate-irc-audit-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-irc-audit-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const store = openStore(join(directory, "stargate.sqlite"));
   cleanup.push(() => store.close());

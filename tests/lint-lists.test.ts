@@ -8,8 +8,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fixtureRoot } from "./fixture-root";
 
 const script = join(import.meta.dir, "../scripts/check-lint-lists.ts");
 const modules = join(import.meta.dir, "../node_modules");
@@ -17,7 +17,7 @@ const modules = join(import.meta.dir, "../node_modules");
 let cwd = "";
 
 beforeEach(() => {
-  cwd = mkdtempSync(join(tmpdir(), "stargate-lint-lists-"));
+  cwd = mkdtempSync(join(fixtureRoot(), "stargate-lint-lists-"));
   // Type-aware Oxlint finds its linter through the working directory.
   symlinkSync(modules, join(cwd, "node_modules"));
   mkdirSync(join(cwd, "src"));

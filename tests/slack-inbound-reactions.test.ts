@@ -1,6 +1,5 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
 import {
@@ -18,6 +17,7 @@ import {
   SlackConnection,
 } from "../src/transports/slack/slack";
 import { openStore } from "../src/app/open-store";
+import { fixtureRoot } from "./fixture-root";
 import { type Store } from "../src/gateway/store";
 import { bot, event, identity } from "./fixtures";
 
@@ -136,7 +136,7 @@ function fixture(
 }
 
 test("confirmed final replies route after restart and Socket Mode retries do not duplicate either action", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "stargate-reaction-"));
+  const dir = mkdtempSync(join(fixtureRoot(), "stargate-reaction-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "gateway.sqlite");
   const writer = openStore(path);

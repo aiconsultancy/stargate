@@ -143,7 +143,7 @@ async function open(extra: Record<string, unknown> = {}, root?: string) {
   const executable = join(root, "fake-codex");
   await writeFile(
     executable,
-    `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`,
+    `#!${process.execPath}\n${await readFile(fixture, "utf8")}`,
     { mode: 0o755 },
   );
   const dataDirectory = join(root, "data");
@@ -356,8 +356,6 @@ test("Codex child receives only a minimal, explicit environment", async () => {
     "STARGATE_CODEX_TURN",
     // Added by the SDK itself; it carries no credential.
     "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-    // Set by the fixture's wrapper shell, not by Stargate.
-    "PWD",
   ]);
 
   expect(Object.keys(env).filter((name) => !allowed.has(name))).toEqual([]);
@@ -656,7 +654,7 @@ test("Codex app-server streams deltas, records reasoning/failed tools, filters f
   const executable = join(root, "fake-codex");
   await writeFile(
     executable,
-    `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`,
+    `#!${process.execPath}\n${await readFile(fixture, "utf8")}`,
     { mode: 0o755 },
   );
   const dataDirectory = join(root, "data");
@@ -1013,7 +1011,7 @@ test("without a root-controlled system directory, start-up fails clearly", async
   const executable = join(root, "fake-codex");
   await writeFile(
     executable,
-    `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`,
+    `#!${process.execPath}\n${await readFile(fixture, "utf8")}`,
     { mode: 0o755 },
   );
   const runtime = { executable, graceMs: 200, searchDirectories: [system] };
@@ -1159,7 +1157,7 @@ test("a program link chain through the workspace is never followed", async () =>
   const executable = join(root, "fake-codex");
   await writeFile(
     executable,
-    `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`,
+    `#!${process.execPath}\n${await readFile(fixture, "utf8")}`,
     { mode: 0o755 },
   );
 
@@ -1206,7 +1204,7 @@ test("a PATH link retargeted during a turn is never followed", async () => {
   const executable = join(root, "fake-codex");
   await writeFile(
     executable,
-    `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`,
+    `#!${process.execPath}\n${await readFile(fixture, "utf8")}`,
     { mode: 0o755 },
   );
   const dataDirectory = join(root, "data");

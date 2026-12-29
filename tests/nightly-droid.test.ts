@@ -45,7 +45,10 @@ import { updateState } from "../src/automation/maintenance/nightly/state";
 import { buildDroidUnits } from "../src/automation/maintenance/nightly/schedule/timer";
 import { stableJitter } from "../src/automation/maintenance/nightly/schedule/window";
 import { openStore } from "../src/app/open-store";
-import { nightlyStoreFixture } from "./fixtures/database-reuse";
+import {
+  copyCrewDatabase,
+  nightlyStoreFixture,
+} from "./fixtures/database-reuse";
 
 const base = await mkdtemp(join(tmpdir(), "stargate-droid-"));
 
@@ -53,6 +56,14 @@ afterAll(async () => {
   void server.stop(true);
   await rm(base, { recursive: true, force: true });
 });
+
+const storeTemplate = join(base, "store-template.sqlite");
+
+await copyFile(nightlyStoreFixture, storeTemplate);
+
+const storeTemplateDb = openStore(storeTemplate);
+
+storeTemplateDb.close();
 
 // Fixture secrets: none may reach a prompt, a tool result, a post or the log.
 const secrets = {
@@ -294,10 +305,7 @@ const healthyUnits = (): Units => ({
   "cpa.service": { LoadState: "loaded", ActiveState: "active" },
 });
 
-async function install(
-  droid: Record<string, unknown> = {},
-  seededStore = true,
-) {
+async function install(droid: Record<string, unknown> = {}) {
   const dir = await mkdtemp(join(base, "case-"));
   host.dir = dir;
   host.units = healthyUnits();
@@ -376,19 +384,7 @@ async function install(
   const config: Config = Schema.decodeUnknownSync(configSchema)(raw);
   await ready();
   // One Stargate-owned OpenCode session: the gateway's mapping of a thread.
-  const storePath = join(config.dataDirectory, "stargate.sqlite");
-
-  if (seededStore) {
-    await copyFile(nightlyStoreFixture, storePath);
-  }
-
-  const store = openStore(storePath);
-
-  if (!seededStore) {
-    store.saveSession('["k","C123","1.0"]', "ses_captain");
-  }
-
-  store.close();
+  await copyFile(storeTemplate, join(config.dataDirectory, "stargate.sqlite"));
 
   return { config, path: join(dir, "stargate.json") };
 }
@@ -651,7 +647,7 @@ describe("maintenance droid", () => {
     ];
 
     for (const [code, setup] of cases) {
-      const { config, path } = await install({}, true);
+      const { config, path } = await install({});
       await setup(config);
       const result = await check(config, path);
       expect(result.findings).toEqual([code]);
@@ -1556,6 +1552,7 @@ describe("droid crew queue notes", () => {
         ],
       })}\n`,
     );
+    await copyCrewDatabase(stateDirectory, "ship");
     const state = await CrewState.open(stateDirectory, "ship", "fingerprint");
     let id = "";
 
@@ -1625,6 +1622,7 @@ describe("droid post length after redaction", () => {
         ],
       })}\n`,
     );
+    await copyCrewDatabase(stateDirectory, "ship");
     const state = await CrewState.open(stateDirectory, "ship", "fingerprint");
 
     try {

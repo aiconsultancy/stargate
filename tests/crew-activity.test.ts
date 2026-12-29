@@ -2484,6 +2484,7 @@ test("a placed message stays known past the waiting messages' bound", async () =
   const { turns, stream, delta, text } = ordered(
     { a0: "in-1", ...Object.fromEntries(bs.map((id) => [id, "in-2"])) },
     [],
+    { bufferMs: 50 },
   );
 
   await until(() => stream.subscribers() === 1);
@@ -2599,7 +2600,10 @@ test("past 1,024 placed messages, a retry joins its turn during a lookup outage"
 
 test("a message whose step start fell in a reconnect gap keeps its text", async () => {
   const ms = ids("m", 1025);
-  const { turns, stream, delta, text } = ordered(owning(ms, "in-1"), []);
+
+  const { turns, stream, delta, text } = ordered(owning(ms, "in-1"), [], {
+    bufferMs: 50,
+  });
 
   await until(() => stream.subscribers() === 1);
 

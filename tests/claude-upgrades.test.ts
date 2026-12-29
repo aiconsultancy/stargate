@@ -39,7 +39,7 @@ async function openFixtureBackend() {
   const executable = join(root, "fake-claude");
   await writeFile(
     executable,
-    `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`,
+    `#!${process.execPath}\n${await readFile(fixture, "utf8")}`,
     { mode: 0o755 },
   );
 

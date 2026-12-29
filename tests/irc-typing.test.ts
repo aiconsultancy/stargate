@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema } from "effect";
 import pino from "pino";
@@ -15,6 +14,7 @@ import { BackendFailure } from "../src/shared/request-failure";
 import { openStore } from "../src/app/open-store";
 import type { TurnProgress } from "../src/shared/turn-progress";
 import { FakeIrcServer, lineOf, until } from "./irc-fixture";
+import { fixtureRoot } from "./fixture-root";
 
 const cleanup: (() => unknown)[] = [];
 
@@ -42,7 +42,7 @@ async function setup(
   }).start();
 
   cleanup.push(() => fake.stop());
-  const directory = await mkdtemp(join(tmpdir(), "stargate-irc-typing-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-irc-typing-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "stargate.sqlite");
   const store = openStore(path);

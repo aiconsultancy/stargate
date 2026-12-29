@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmod, mkdtemp, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { fixtureRoot } from "./fixture-root";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { Effect, Result, Schema } from "effect";
@@ -38,7 +38,7 @@ const lock = (path: string) => ({
 
 async function runtime(transports: "irc" | "teams" | "both") {
   const directory = await realpath(
-    await mkdtemp(join(tmpdir(), "stargate-dashboard-transports-")),
+    await mkdtemp(join(fixtureRoot(), "stargate-dashboard-transports-")),
   );
 
   await chmod(directory, 0o700);
@@ -376,7 +376,7 @@ test("shared dashboard configuration is explicit, normalised and requires dashbo
 
 test("shared dashboard cannot expose its private gateway data directory", async () => {
   const directory = await realpath(
-    await mkdtemp(join(tmpdir(), "stargate-dashboard-isolation-")),
+    await mkdtemp(join(fixtureRoot(), "stargate-dashboard-isolation-")),
   );
 
   cleanup.push(() => rm(directory, { recursive: true, force: true }));

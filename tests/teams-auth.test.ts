@@ -19,15 +19,36 @@ import {
   mockFetch,
   SERVICE_URL,
   signToken,
+  type SigningKeyPair,
   unsignedToken,
 } from "./teams-support";
 
 const activity = { serviceUrl: SERVICE_URL, channelId: "msteams" };
 
+// Signing keys are immutable fixtures; keygen dominates otherwise-identical
+// Token validation cases. Separate slots keep the forged-key case distinct.
+const signingKeys = new Map<string, Promise<SigningKeyPair>>();
+
+function cachedSigningKey(
+  kid = "key-1",
+  endorsements = ["msteams"],
+  slot = "",
+) {
+  const id = `${slot}:${kid}:${endorsements.join(",")}`;
+  let key = signingKeys.get(id);
+
+  if (!key) {
+    key = makeSigningKey(kid, endorsements);
+    signingKeys.set(id, key);
+  }
+
+  return key;
+}
+
 async function setup() {
-  const key = await makeSigningKey("key-1");
-  const outsider = await makeSigningKey("key-1");
-  const unendorsed = await makeSigningKey("key-2", ["webchat"]);
+  const key = await cachedSigningKey("key-1");
+  const outsider = await cachedSigningKey("key-1", ["msteams"], "outsider");
+  const unendorsed = await cachedSigningKey("key-2", ["webchat"]);
   const http = mockFetch(botFrameworkKeys([key.jwk, unendorsed.jwk]));
   const keyStore = new BotFrameworkKeyStore({ fetch: http.fetch });
 
@@ -167,7 +188,7 @@ describe("Bot Framework token validation", () => {
 
   test("rejects an unknown key ID after one refresh, and does not look it up again", async () => {
     let now = 1_000_000;
-    const key = await makeSigningKey("key-1");
+    const key = await cachedSigningKey("key-1");
     const http = mockFetch(botFrameworkKeys([key.jwk]));
 
     const keyStore = new BotFrameworkKeyStore({
@@ -197,7 +218,7 @@ describe("Bot Framework token validation", () => {
 
   test("random key IDs cannot starve a real key rotation", async () => {
     let now = 1_000_000;
-    const key = await makeSigningKey("key-1");
+    const key = await cachedSigningKey("key-1");
     const rotated = await makeSigningKey("key-new");
     const published = [key.jwk];
 
@@ -233,7 +254,7 @@ describe("Bot Framework token validation", () => {
 
   test("refreshes the key set after twelve hours", async () => {
     let now = 1_000_000;
-    const key = await makeSigningKey("key-1");
+    const key = await cachedSigningKey("key-1");
     const http = mockFetch(botFrameworkKeys([key.jwk]));
 
     const keyStore = new BotFrameworkKeyStore({
@@ -317,7 +338,7 @@ describe("Bot Framework token validation", () => {
     const http = mockFetch(
       botFrameworkKeys([
         { ...encryption.jwk, use: "enc" },
-        (await makeSigningKey("key-1")).jwk,
+        (await cachedSigningKey("key-1")).jwk,
       ]),
     );
 
@@ -342,7 +363,7 @@ describe("Bot Framework token validation", () => {
 
 describe("Bot Framework OpenID metadata", () => {
   async function refuses(metadata: Record<string, unknown>, pattern: RegExp) {
-    const key = await makeSigningKey("key-1");
+    const key = await cachedSigningKey("key-1");
 
     const http = mockFetch((url) => {
       if (url.href === BOT_FRAMEWORK_OPENID_URL) {

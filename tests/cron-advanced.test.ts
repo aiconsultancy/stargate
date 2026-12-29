@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { fixtureRoot } from "./fixture-root";
 import { join } from "node:path";
 import { Schema } from "effect";
 import pino from "pino";
@@ -42,7 +42,10 @@ afterEach(async () => {
 });
 
 async function fixture(advanced = true) {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-advanced-cron-"));
+  const directory = await mkdtemp(
+    join(fixtureRoot(), "stargate-advanced-cron-"),
+  );
+
   paths.push(directory);
 
   const config = Schema.decodeUnknownSync(botSchema)({

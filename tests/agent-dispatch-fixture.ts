@@ -1,5 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { fixtureRoot } from "./fixture-root";
 import { join } from "node:path";
 import pino, { type Logger } from "pino";
 import {
@@ -989,7 +989,7 @@ export async function removeDirectories() {
 }
 
 export async function tempDirectory() {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-dispatch-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-dispatch-"));
   directories.push(directory);
 
   return directory;

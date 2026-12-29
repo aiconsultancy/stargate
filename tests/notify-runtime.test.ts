@@ -23,7 +23,7 @@ import {
 
 const log = pino({ enabled: false });
 
-test("production start preserves companion credentials overlapping disabled sources without exporting active producer-only secrets", async () => {
+test.concurrent("production start preserves companion credentials overlapping disabled sources without exporting active producer-only secrets", async () => {
   const environmentBefore = { ...process.env };
 
   for (const activeProducer of [false, true]) {
@@ -112,7 +112,7 @@ for (const reference of [
   "APP_TOKEN",
   "DECLARED_HEADER",
 ] as const) {
-  test(`production start preserves enabled shared ${reference} and excludes producer-only credentials`, async () => {
+  test.concurrent(`production start preserves enabled shared ${reference} and excludes producer-only credentials`, async () => {
     const environmentBefore = { ...process.env };
     const directory = await temporary();
     const config = runtimeConfig(directory);
@@ -195,7 +195,7 @@ for (const reference of [
   });
 }
 
-test("runtime composes Unix producer/core/fake Slack without any notification-origin agent input", async () => {
+test.concurrent("runtime composes Unix producer/core/fake Slack without any notification-origin agent input", async () => {
   const directory = await temporary();
   const delivered = Promise.withResolvers<URLSearchParams>();
 
@@ -270,7 +270,7 @@ test("runtime composes Unix producer/core/fake Slack without any notification-or
   lock.close();
 });
 
-test("disabled notify leaves no store, mount, worker or Slack call; Fleet remains active", async () => {
+test.concurrent("disabled notify leaves no store, mount, worker or Slack call; Fleet remains active", async () => {
   const directory = await temporary();
   let sends = 0;
 
@@ -323,7 +323,7 @@ test("disabled notify leaves no store, mount, worker or Slack call; Fleet remain
   }
 });
 
-test("startup connection failure starts no notification store/send and releases instance lock", async () => {
+test.concurrent("startup connection failure starts no notification store/send and releases instance lock", async () => {
   const directory = await temporary();
   const f = runtimeDependencies("http://127.0.0.1:1/", { fail: true });
   await expect(
@@ -342,7 +342,7 @@ test("startup connection failure starts no notification store/send and releases 
   expect(f.calls).toEqual([]);
 });
 
-test("core failure is supervised into runtime shutdown, not a detached log", async () => {
+test.concurrent("core failure is supervised into runtime shutdown, not a detached log", async () => {
   const directory = await temporary();
   const f = runtimeDependencies("http://127.0.0.1:1/");
   const controller = new AbortController();
@@ -368,7 +368,7 @@ test("core failure is supervised into runtime shutdown, not a detached log", asy
   }
 });
 
-test("live reload revokes a retained row; failed candidate cannot advance CURRENT bindings", async () => {
+test.concurrent("live reload revokes a retained row; failed candidate cannot advance CURRENT bindings", async () => {
   const directory = await temporary();
   const path = join(directory, "stargate.json");
   const config = runtimeConfig(directory);
@@ -453,7 +453,7 @@ test("live reload revokes a retained row; failed candidate cannot advance CURREN
   }
 });
 
-test("shutdown aborts underlying Slack HTTP and retains store/lock until actual local settlement", async () => {
+test.concurrent("shutdown aborts underlying Slack HTTP and retains store/lock until actual local settlement", async () => {
   const directory = await temporary();
   const started = Promise.withResolvers<void>();
   const aborted = Promise.withResolvers<void>();
@@ -570,7 +570,7 @@ test("shutdown aborts underlying Slack HTTP and retains store/lock until actual 
   }
 });
 
-test("nonsettling real child holds instance lock until referenced hard exit; retained attempt reopens", async () => {
+test.concurrent("nonsettling real child holds instance lock until referenced hard exit; retained attempt reopens", async () => {
   const directory = await temporary();
 
   const child = Bun.spawn(
