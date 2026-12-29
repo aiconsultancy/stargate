@@ -164,6 +164,50 @@ test("incompatible initial receipts get one replay and leave renewal fenced afte
   expect(f.sent).toHaveLength(3);
 });
 
+test("an intervening 503 and restart preserve an initial operation's malformed receipt limit", async () => {
+  const f = await fixture();
+  f.state.current = null;
+
+  const renew = (runtime = f.runtime) =>
+    runtime.renew?.(f.socketPath, AbortSignal.timeout(3000), () => true);
+
+  const placement = (await renew())?.initialBriefing;
+  expect(placement).toMatch(/^[0-9a-f]{64}$/u);
+
+  f.state.posted = async () =>
+    f.sent.length === 3
+      ? new Response(null, { status: 503 })
+      : Response.json({});
+
+  expect(
+    await f.runtime.turn?.("bridge")?.(
+      AbortSignal.timeout(3000),
+      false,
+      placement,
+    ),
+  ).toBe(false);
+  expect(f.sent).toHaveLength(3);
+  expect(f.sent[2]).toBe(f.sent[1]);
+  const operation = JSON.parse(f.sent[1] ?? "");
+  expect(operation.beginTurn).toBe(true);
+  expect(operation).not.toHaveProperty("initialReceipt");
+  expect((await Bun.file(f.file).json()).invalidate).toEqual({
+    ...operation,
+    initialReceipt: "malformed",
+  });
+
+  await f.runtime.close();
+  const restarted = await f.start();
+  await expect(renew(restarted)).rejects.toThrow("receipt missing or invalid");
+  expect(f.sent).toHaveLength(4);
+  expect(f.sent[3]).toBe(f.sent[1]);
+  expect((await Bun.file(f.file).json()).invalidate).toBe(true);
+  await expect(renew(restarted)).rejects.toThrow(
+    "requires a fresh signed read",
+  );
+  expect(f.sent).toHaveLength(4);
+});
+
 test("ordinary work arriving during the initial turn's signed POST can confirm its briefing", async () => {
   const f = await fixture();
   f.state.current = null;

@@ -109,13 +109,18 @@ const turn = Schema.Struct({
   operationId: id,
 });
 
+const pendingTurn = Schema.Struct({
+  ...turn.fields,
+  initialReceipt: Schema.optional(Schema.Literals(["awaiting", "malformed"])),
+});
+
 const stateSchema = Schema.Struct({
   assignment: Schema.optional(Schema.String),
   last: Schema.optional(Schema.Struct(fence)),
   escalation: Schema.optional(id),
   resumed: Schema.optional(id),
   audienceVersion: Schema.optional(Schema.String),
-  invalidate: Schema.Union([Schema.Boolean, turn]),
+  invalidate: Schema.Union([Schema.Boolean, pendingTurn]),
   pending: Schema.optional(
     Schema.Struct({ token: id, briefing: draft, held: Schema.Boolean }),
   ),
@@ -495,7 +500,8 @@ export class BriefingOutbox {
     signal?: AbortSignal,
     allowed?: () => boolean,
     verifiedTarget?: Awaited<ReturnType<BriefingOutbox["target"]>>,
-  ) {
+  ): Promise<void> {
+    const generation = this.generation;
     const { root, current } = verifiedTarget ?? (await this.target(signal));
     signal?.throwIfAborted();
     let intent = this.state.invalidate;
@@ -507,6 +513,7 @@ export class BriefingOutbox {
         baseRevision: current.baseRevision,
         workVersion: current.workVersion,
         audienceVersion: current.audienceVersion,
+        ...(verifiedTarget && { initialReceipt: "awaiting" as const }),
       };
     }
 
@@ -532,9 +539,34 @@ export class BriefingOutbox {
 
     // Only the server can recognise an acknowledgement lost after commit.
     // Always use the original operation ID and conditions, even when the version advanced.
+    const { initialReceipt, ...operation } = intent;
+
     try {
-      await this.post(root, intent, signal, allowed);
+      await this.post(root, operation, signal, allowed);
     } catch (error) {
+      if (
+        error instanceof InvalidBriefingReceipt &&
+        (initialReceipt || verifiedTarget)
+      ) {
+        if (initialReceipt !== "malformed") {
+          // A transient failure during replay must leave the malformed receipt recorded.
+          await this.save({
+            ...this.state,
+            invalidate: { ...operation, initialReceipt: "malformed" },
+          });
+
+          if (verifiedTarget && this.generation !== generation) {
+            return;
+          }
+
+          return this.invalidate(undefined, signal, allowed, verifiedTarget);
+        }
+
+        // Keep renewal fenced when the API cannot supply a compatible receipt.
+        await this.save({ ...this.state, invalidate: true });
+        throw error;
+      }
+
       // An escalation may have raced the acknowledgement. Keep its exact
       // Intent retryable while the signed lookup still matches the receipt.
       // Never rebase a conflicting operation onto different work.
@@ -680,24 +712,12 @@ export class BriefingOutbox {
         initialBriefing !== undefined &&
         typeof this.state.invalidate !== "boolean";
 
-      try {
-        await this.invalidate(
-          resume ? undefined : randomUUID(),
-          signal,
-          undefined,
-          target,
-        );
-      } catch (error) {
-        if (!target || !(error instanceof InvalidBriefingReceipt)) {
-          throw error;
-        }
-
-        if (this.generation !== generation) {
-          return "deferred";
-        }
-
-        await this.retryInitialReceipt(target, signal);
-      }
+      await this.invalidate(
+        resume ? undefined : randomUUID(),
+        signal,
+        undefined,
+        target,
+      );
 
       if (initialBriefing && this.generation !== generation) {
         return "deferred";
@@ -708,22 +728,6 @@ export class BriefingOutbox {
 
       return "ready";
     });
-  }
-
-  private async retryInitialReceipt(
-    target: Awaited<ReturnType<BriefingOutbox["target"]>>,
-    signal: AbortSignal,
-  ) {
-    try {
-      await this.invalidate(undefined, signal, undefined, target);
-    } catch (error) {
-      if (error instanceof InvalidBriefingReceipt) {
-        // Keep renewal fenced when the API cannot supply a compatible receipt.
-        await this.save({ ...this.state, invalidate: true });
-      }
-
-      throw error;
-    }
   }
 
   // Authenticated dispatch work must not queue behind a stalled signing exchange.
