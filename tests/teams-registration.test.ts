@@ -948,7 +948,7 @@ test("a Teams connector that declines informative updates still gets typing and 
 
     const presence = new (
       await import("../src/transports/teams/presence")
-    ).TeamsPresence(5);
+    ).TeamsPresence(1);
 
     const abort = new AbortController();
 
@@ -1010,7 +1010,7 @@ describe("Teams waiting phrases", () => {
         throw new Error("Presence sent too few updates");
       }
 
-      await Bun.sleep(5);
+      await Bun.sleep(1);
     }
   }
 
@@ -1027,7 +1027,7 @@ describe("Teams waiting phrases", () => {
     const sent: Outgoing[] = [];
     const abort = new AbortController();
 
-    const work = new TeamsPresence(5).working(
+    const work = new TeamsPresence(1).working(
       "conversation",
       "anchor",
       abort.signal,
@@ -1063,7 +1063,7 @@ describe("Teams waiting phrases", () => {
     const sent: Outgoing[] = [];
     const abort = new AbortController();
 
-    const work = new TeamsPresence(5).working(
+    const work = new TeamsPresence(1).working(
       "conversation",
       "anchor",
       abort.signal,

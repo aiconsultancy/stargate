@@ -1,6 +1,13 @@
 import { Database } from "bun:sqlite";
-import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { afterAll, afterEach, expect, test } from "bun:test";
+import {
+  appendFileSync,
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Deferred, Effect, Exit, Result, Scope } from "effect";
 import type {
@@ -90,25 +97,30 @@ class TestClock implements NotificationTiming {
 
 const directories: string[] = [];
 const owned: { scope: Scope.Closeable; core: NotificationCore }[] = [];
+const tmp = tmpdir();
+const templateDirectory = mkdtempSync(join(tmp, "notify-core-template-"));
+const templatePath = join(templateDirectory, "notify.sqlite");
+
+new NotifyStore(templatePath).close();
+
+afterAll(() => rmSync(templateDirectory, { recursive: true, force: true }));
 
 async function open(
   options: Partial<Omit<NotificationOptions, "path">> = {},
   path?: string,
 ) {
-  const directory = path
-    ? undefined
-    : mkdtempSync(
-        join(
-          process.env["TMPDIR"] ?? "/home/jack/.cache/tmp/opencode",
-          "notify-core-",
-        ),
-      );
+  const directory = path ? undefined : mkdtempSync(join(tmp, "notify-core-"));
 
   if (directory) {
     directories.push(directory);
   }
 
   const databasePath = path ?? join(directory ?? "", "notify.sqlite");
+
+  if (!path) {
+    copyFileSync(templatePath, databasePath);
+  }
+
   const clock = new TestClock();
   const scope = Effect.runSync(Scope.make());
 
@@ -253,12 +265,7 @@ test("cancelling an offered caller detaches its wait, not admission ownership", 
 });
 
 test("interrupted acquisition still registers and runs ordered core cleanup", async () => {
-  const directory = mkdtempSync(
-    join(
-      process.env["TMPDIR"] ?? "/home/jack/.cache/tmp/opencode",
-      "notify-acquire-",
-    ),
-  );
+  const directory = mkdtempSync(join(tmp, "notify-acquire-"));
 
   directories.push(directory);
   const path = join(directory, "notify.sqlite");
@@ -616,12 +623,7 @@ test("nonsettling sink remains owned after deadline, expired lease, and unresolv
 test.each(["before-commit", "after-commit", "after-claim", "after-acceptance"])(
   "process kill %s preserves actual row/attempt state on same-file reopen",
   async (point) => {
-    const directory = mkdtempSync(
-      join(
-        process.env["TMPDIR"] ?? "/home/jack/.cache/tmp/opencode",
-        "notify-crash-",
-      ),
-    );
+    const directory = mkdtempSync(join(tmp, "notify-crash-"));
 
     directories.push(directory);
     const path = join(directory, "notify.sqlite");

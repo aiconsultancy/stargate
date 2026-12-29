@@ -122,7 +122,7 @@ export function claudeBackendFixture() {
     await writeFile(join(root, "fixture-version"), version);
     await writeFile(
       executable,
-      `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`,
+      `#!${process.execPath}\n${await readFile(fixture, "utf8")}`,
       { mode: 0o755 },
     );
     const dataDirectory = join(root, "data");

@@ -1,13 +1,13 @@
 import { X509Certificate } from "node:crypto";
 import { chmod, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { request } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema } from "effect";
 import { jwtVerify } from "jose";
 import pino, { type Logger } from "pino";
 import { subspaceAgentsSchema } from "../src/config/composition";
 import type { Ownership } from "../src/lib/unix-socket";
+import { fixtureRoot } from "./fixture-root";
 
 /** A synthetic one-time token: never a real credential. */
 export const ENROLMENT_TOKEN = "senr1.example-enrolment-token";
@@ -22,7 +22,7 @@ export async function removeDirectories() {
 
 /** A private (0700) directory with a resolved path, as the gateway needs. */
 export async function privateDirectory(prefix = "stargate-subspace-") {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), prefix)));
+  const directory = await realpath(await mkdtemp(join(fixtureRoot(), prefix)));
   await chmod(directory, 0o700);
   directories.push(directory);
 

@@ -16,6 +16,7 @@ import type { CrewTask } from "../src/coordination/crew/execution/state";
 import { crewTaskTextLimit } from "../src/shared/crew-status";
 import { tmpdir } from "node:os";
 import { fixtureRoot } from "./fixture-root";
+import { copyCrewDatabase } from "./fixtures/database-reuse";
 
 const diskIntegrationTimeoutMs = 30_000;
 
@@ -170,6 +171,8 @@ async function fixture(root = fixtureRoot()) {
 
     return api;
   };
+
+  await copyCrewDatabase(options.stateDirectory, options.namespace);
 
   const engine = await CrewEngine.open(
     options,

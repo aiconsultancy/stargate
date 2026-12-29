@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lockInstance } from "../src/app/runtime";
 import { openStore } from "../src/app/open-store";
+import { fixtureRoot } from "./fixture-root";
 import {
   JobTransitionRefused,
   type Store,
@@ -12,7 +12,7 @@ import {
 } from "../src/gateway/store";
 
 test("state survives reopening and exclusive lock prevents two owners", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-test-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-test-"));
 
   try {
     const path = join(directory, "stargate.sqlite");
@@ -55,7 +55,7 @@ test("state survives reopening and exclusive lock prevents two owners", async ()
 });
 
 test("migration preserves old jobs and accepted Stop survives database reopen", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-cancel-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-cancel-"));
   const path = join(directory, "stargate.sqlite");
 
   try {
@@ -130,7 +130,7 @@ function queued(store: Store, eventId = "event") {
 }
 
 test("captain reply waits migrate, survive restart and expire without blocking later work", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-reply-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-reply-"));
   const path = join(directory, "state.sqlite");
 
   try {

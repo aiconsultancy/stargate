@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema } from "effect";
 import pino from "pino";
@@ -21,6 +20,7 @@ import {
   waitingSettingsPath,
 } from "../src/config/waiting-overrides";
 import { bot, event, identity } from "./fixtures";
+import { fixtureRoot } from "./fixture-root";
 
 const cleanups: (() => Promise<void>)[] = [];
 
@@ -33,7 +33,7 @@ afterEach(async () => {
 const now = Date.parse("2026-11-17T12:00:00Z");
 
 async function fixture(options: MetaOptions = {}) {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-meta-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-meta-"));
   const config = bot();
 
   if (config.backend.type !== "opencode") {

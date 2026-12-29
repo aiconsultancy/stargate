@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { fixtureRoot } from "./fixture-root";
 import { join } from "node:path";
 import { Schema } from "effect";
 import { exportJWK, generateKeyPair, type JWK, SignJWT } from "jose";
@@ -114,7 +114,7 @@ export function registrationFixture(
     displayName?: string;
   } = {},
 ) {
-  const directory = mkdtempSync(join(tmpdir(), "sg-teams-"));
+  const directory = mkdtempSync(join(fixtureRoot(), "sg-teams-"));
   const storePath = join(directory, "queue.sqlite");
   const path = join(directory, "teams.sqlite");
 

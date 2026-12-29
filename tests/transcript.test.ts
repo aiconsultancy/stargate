@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
 import {
@@ -19,6 +18,7 @@ import type { RequestFailure } from "../src/shared/request-failure";
 import { conversationKey } from "../src/gateway/routing";
 import { prepareSlackReply } from "../src/shared/slack-format";
 import { openStore } from "../src/app/open-store";
+import { fixtureRoot } from "./fixture-root";
 import { type Job, type Store } from "../src/gateway/store";
 import { repairTranscript } from "../src/ops/transcript";
 import { bot, event, identity } from "./fixtures";
@@ -377,7 +377,7 @@ test("Stop keeps settled public text and later results without rerunning", async
 });
 
 test("restart resumes from the durable cursor without reposting", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-transcript-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-transcript-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "stargate.sqlite");
   const native = nativeSession();
@@ -406,7 +406,7 @@ test("restart resumes from the durable cursor without reposting", async () => {
 });
 
 test("upgrade baselines existing threads without backfill, then follows them", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-transcript-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-transcript-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "stargate.sqlite");
   const legacy = openStore(path);
@@ -905,7 +905,7 @@ test("an unsettled legacy reply shows delayed status after its input is anchored
 });
 
 test("a cursor moved by another writer rolls back the reply and defers instead of duplicating", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-transcript-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-transcript-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "stargate.sqlite");
   const store = openStore(path);

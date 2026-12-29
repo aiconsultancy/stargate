@@ -65,6 +65,7 @@ import { CronStore } from "../src/automation/cron/store";
 import { dashboardSource } from "../src/observability/dashboard/dashboard-source";
 import { openStore } from "../src/app/open-store";
 import { bot, identity as dashboardIdentity } from "./fixtures";
+import { copyCrewDatabase } from "./fixtures/database-reuse";
 
 const diskIntegrationTimeoutMs = 30_000;
 
@@ -162,9 +163,16 @@ async function fixture(crewCount = 1, inspection?: InspectionConnector) {
     });
   }
 
+  const stateDirectory = join(root, "state");
+  await copyCrewDatabase(stateDirectory, "project-test");
+  await copyCrewDatabase(
+    join(stateDirectory, "projects", "stargate"),
+    "project-test:project:stargate",
+  );
+
   const base: CrewOptions = {
     namespace: "project-test",
-    stateDirectory: join(root, "state"),
+    stateDirectory,
     captainDirectory,
     projectDirectory: locations.get("default")?.projectDirectory ?? "",
     worktrees: locations.get("default")?.worktrees ?? {},
@@ -2040,6 +2048,11 @@ test("feedback persists redacted original and binds review to the ship across pr
     };
 
     f.native.set(other.id, other);
+    await copyCrewDatabase(f.base.stateDirectory, "other-ship");
+    await copyCrewDatabase(
+      join(f.base.stateDirectory, "projects", "stargate"),
+      "other-ship:project:stargate",
+    );
 
     const foreign = await nativeHost(f, {
       ...options,
@@ -2151,27 +2164,35 @@ function busy(engine: CrewEngine) {
   const db = new Database(engine.state.path, { strict: true });
 
   try {
-    for (const { id } of engine.options.team.crew) {
+    const peers = engine.options.team.crew.map(({ id }) => {
       const { sessionID } = engine.state.reservePeer(id);
       engine.state.readyPeer(id);
 
-      for (let index = 0; index <= settledTasksPerMember; index++) {
-        const status = index ? "completed" : "running";
-        const task = `${engine.options.namespace}-${id}-${index}`;
-        db.query(
-          `INSERT INTO tasks (id,crewID,workerSessionID,originCaptainID,inputID,status,released)
-          VALUES (?,?,?,?,?,?,?)`,
-        ).run(
-          task,
-          id,
-          sessionID,
-          "ses_captain",
-          `in-${task}`,
-          status,
-          index ? 1 : 0,
-        );
+      return { id, sessionID };
+    });
+
+    const insert = db.query(
+      `INSERT INTO tasks (id,crewID,workerSessionID,originCaptainID,inputID,status,released)
+      VALUES (?,?,?,?,?,?,?)`,
+    );
+
+    db.transaction(() => {
+      for (const { id, sessionID } of peers) {
+        for (let index = 0; index <= settledTasksPerMember; index++) {
+          const status = index ? "completed" : "running";
+          const task = `${engine.options.namespace}-${id}-${index}`;
+          insert.run(
+            task,
+            id,
+            sessionID,
+            "ses_captain",
+            `in-${task}`,
+            status,
+            index ? 1 : 0,
+          );
+        }
       }
-    }
+    })();
   } finally {
     db.close();
   }

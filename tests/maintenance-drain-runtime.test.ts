@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import pino from "pino";
@@ -17,6 +16,7 @@ import {
   serve,
 } from "../src/app/runtime";
 import { bot, identity } from "./fixtures";
+import { fixtureRoot } from "./fixture-root";
 
 async function until(check: () => boolean) {
   for (let i = 0; i < 200 && !check(); i++) {
@@ -27,7 +27,7 @@ async function until(check: () => boolean) {
 }
 
 test("a runtime registers before work, observes the marker through its poll, acknowledges, then resumes", async () => {
-  const root = await mkdtemp(join(tmpdir(), "stargate-drain-runtime-"));
+  const root = await mkdtemp(join(fixtureRoot(), "stargate-drain-runtime-"));
   const directory = join(root, "drain");
   const started = Promise.withResolvers<void>();
   const phases: string[] = [];

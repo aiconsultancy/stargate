@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import pino from "pino";
@@ -13,6 +12,7 @@ import type {
 } from "../src/automation/maintenance/maintenance-drain";
 import { openStore } from "../src/app/open-store";
 import { bot, identity } from "./fixtures";
+import { fixtureRoot } from "./fixture-root";
 
 const cleanup: (() => unknown)[] = [];
 
@@ -131,7 +131,10 @@ function fixture(path: string, held: { value: boolean }) {
 }
 
 test("a drain holds new turns but keeps accepting jobs; they run FIFO after release or restart", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-drain-gateway-"));
+  const directory = await mkdtemp(
+    join(fixtureRoot(), "stargate-drain-gateway-"),
+  );
+
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "stargate.sqlite");
   const held = { value: true };
@@ -171,7 +174,10 @@ test("a drain holds new turns but keeps accepting jobs; they run FIFO after rele
 });
 
 test("releasing the hold in one process starts the held jobs without a restart", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-drain-gateway-"));
+  const directory = await mkdtemp(
+    join(fixtureRoot(), "stargate-drain-gateway-"),
+  );
+
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const held = { value: true };
   const f = fixture(join(directory, "stargate.sqlite"), held);
@@ -187,7 +193,10 @@ test("releasing the hold in one process starts the held jobs without a restart",
 });
 
 test("held queued jobs cannot hide a responding delivery in the bounded ready query", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-drain-delivery-"));
+  const directory = await mkdtemp(
+    join(fixtureRoot(), "stargate-drain-delivery-"),
+  );
+
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const f = fixture(join(directory, "stargate.sqlite"), { value: true });
   f.store.enqueue({
@@ -221,7 +230,10 @@ test("held queued jobs cannot hide a responding delivery in the bounded ready qu
 });
 
 test("the gateway broadcast queues each mapped unpinned session once with a deterministic ID", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-drain-gateway-"));
+  const directory = await mkdtemp(
+    join(fixtureRoot(), "stargate-drain-gateway-"),
+  );
+
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const held = { value: false };
   const f = fixture(join(directory, "stargate.sqlite"), held);
@@ -259,7 +271,7 @@ test("the gateway broadcast queues each mapped unpinned session once with a dete
 });
 
 test("a held queue lets a saved reply pass earlier queued jobs in its conversation", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-drain-saved-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-drain-saved-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const f = fixture(join(directory, "stargate.sqlite"), { value: true });
   const queued = f.saved("early", "a");
@@ -275,7 +287,7 @@ test("a held queue lets a saved reply pass earlier queued jobs in its conversati
 });
 
 test("a held queue never lets a saved reply pass an earlier running or responding job", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-drain-saved-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-drain-saved-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const f = fixture(join(directory, "stargate.sqlite"), { value: true });
   const running = f.saved("running", "a");
@@ -294,7 +306,7 @@ test("a held queue never lets a saved reply pass an earlier running or respondin
 });
 
 test("saved replies behind held queued jobs deliver in order; the queue runs in order after release", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "stargate-drain-saved-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "stargate-drain-saved-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const held = { value: true };
   const f = fixture(join(directory, "stargate.sqlite"), held);

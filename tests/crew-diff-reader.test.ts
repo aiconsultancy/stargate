@@ -95,7 +95,10 @@ async function checkout(files: Record<string, string> = {}) {
   await git(root, "clone", "--quiet", "--bare", directory, origin);
   await git(directory, "remote", "add", "origin", origin);
   await git(directory, "fetch", "--quiet", "origin");
-  await git(directory, "remote", "set-head", "origin", "main");
+  await writeFile(
+    join(directory, ".git", "refs", "remotes", "origin", "HEAD"),
+    "ref: refs/remotes/origin/main\n",
+  );
   await git(directory, "checkout", "--quiet", "-b", "feature");
 
   return directory;

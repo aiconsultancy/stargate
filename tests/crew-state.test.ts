@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fixtureRoot } from "./fixture-root";
+import { copyCrewDatabase } from "./fixtures/database-reuse";
 import { join } from "node:path";
 import {
   CrewState,
@@ -223,6 +224,7 @@ test(
   "queue ceiling and durable controls remain hard guards; queued order is captain policy",
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "stargate-crew-state-"));
+    await copyCrewDatabase(directory, "custom");
     const state = await CrewState.open(directory, "custom", "identity-v2");
     const second = await CrewState.open(directory, "custom", "identity-v2");
 

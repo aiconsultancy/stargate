@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
 import pino from "pino";
@@ -14,9 +13,13 @@ import {
 import type { SlackInteractions } from "../src/transports/slack/slack";
 import { resolveWaiting } from "../src/config/waiting-overrides";
 import { bot, event, identity } from "./fixtures";
+import { fixtureRoot } from "./fixture-root";
 
 test("runtime binds registration-scoped reads and authenticated panel actions without captain work", async () => {
-  const dataDirectory = await mkdtemp(join(tmpdir(), "stargate-meta-runtime-"));
+  const dataDirectory = await mkdtemp(
+    join(fixtureRoot(), "stargate-meta-runtime-"),
+  );
+
   const controller = new AbortController();
   let running: Promise<void> | undefined;
 

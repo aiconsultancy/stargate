@@ -225,8 +225,6 @@ test("Claude child receives only a minimal, explicit environment", async () => {
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_AGENT_SDK_VERSION",
     "CLAUDE_CODE_SDK_READS_SESSION_STATE",
-    // Set by the fixture's wrapper shell, not by Stargate.
-    "PWD",
     // A random value per turn that finds the turn's processes.
     "STARGATE_CLAUDE_TURN",
   ]);

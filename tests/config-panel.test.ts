@@ -1,6 +1,5 @@
 import { afterEach, expect, test as bunTest } from "bun:test";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema } from "effect";
 import {
@@ -25,6 +24,7 @@ import {
   waitingSettingsPath,
 } from "../src/config/waiting-overrides";
 import { bot, event, identity } from "./fixtures";
+import { fixtureRoot } from "./fixture-root";
 
 const cleanups: (() => Promise<void>)[] = [];
 const diskIntegrationTimeoutMs = 30_000;
@@ -257,7 +257,7 @@ const decodePanel = Schema.decodeUnknownSync(
 );
 
 async function fixture(options: MetaOptions = {}) {
-  const directory = await mkdtemp(join(tmpdir(), "config-panel-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "config-panel-"));
   const config = Object.assign(bot(), { configPanelEnabled: true });
 
   if (config.backend.type !== "opencode") {

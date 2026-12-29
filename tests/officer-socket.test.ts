@@ -19,7 +19,7 @@ function alive(pid: number) {
   }
 }
 
-test("bounded handling runs every item with no more than the limit at once", async () => {
+test.concurrent("bounded handling runs every item with no more than the limit at once", async () => {
   let running = 0;
   let most = 0;
   const handled: number[] = [];
@@ -48,7 +48,7 @@ async function listen(server: Server, path: string) {
   });
 }
 
-test("a relay returns the first line of the answer", async () => {
+test.concurrent("a relay returns the first line of the answer", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "officer-socket-")));
   const socket = join(root, "answering.sock");
 
@@ -68,7 +68,7 @@ test("a relay returns the first line of the answer", async () => {
   }
 }, 30_000);
 
-test("a relay rejects a missing socket and gives up on a silent one", async () => {
+test.concurrent("a relay rejects a missing socket and gives up on a silent one", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "officer-socket-")));
   const socket = join(root, "silent.sock");
   const connections = new Set<Socket>();
@@ -106,7 +106,7 @@ test("a relay rejects a missing socket and gives up on a silent one", async () =
   }
 }, 30_000);
 
-test("an operator command gets its arguments, a fixed environment and no say in why it failed", async () => {
+test.concurrent("an operator command gets its arguments, a fixed environment and no say in why it failed", async () => {
   expect(
     await runOperatorCommand(
       ["/bin/sh", "-c", 'printf "%s %s|%s|%s" "$0" "$1" "$PATH" "$HOME"'],
@@ -130,7 +130,7 @@ test("an operator command gets its arguments, a fixed environment and no say in 
   }
 }, 60_000);
 
-test("a timed-out operator command is stopped with everything it started", async () => {
+test.concurrent("a timed-out operator command is stopped with everything it started", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "officer-command-")));
   const pidFile = join(root, "child.pid");
 
@@ -158,7 +158,7 @@ test("a timed-out operator command is stopped with everything it started", async
   }
 }, 60_000);
 
-test("a child that ignores SIGTERM is killed after its stopped command has exited", async () => {
+test.concurrent("a child that ignores SIGTERM is killed after its stopped command has exited", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "officer-command-")));
   const pidFile = join(root, "child.pid");
 
@@ -187,7 +187,7 @@ test("a child that ignores SIGTERM is killed after its stopped command has exite
   }
 }, 60_000);
 
-test("an operator command that ignores SIGTERM is killed five seconds later", async () => {
+test.concurrent("an operator command that ignores SIGTERM is killed five seconds later", async () => {
   const started = Date.now();
 
   expect(

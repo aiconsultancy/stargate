@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { fixtureRoot } from "./fixture-root";
 import { join } from "node:path";
 import { Result, Schema } from "effect";
 import pino from "pino";
@@ -338,7 +338,7 @@ test("fleet visitors require a current explicit tag, even in a thread they joine
 });
 
 test("only explicit invitations or confirmed own replies create durable thread participation", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "irc-human-store-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "irc-human-store-"));
   close.push(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "state.sqlite");
   let store = openStore(path);
@@ -588,7 +588,7 @@ async function liveFixture(multiline = false) {
 
   fake.start();
   close.push(() => fake.stop());
-  const directory = await mkdtemp(join(tmpdir(), "irc-human-live-"));
+  const directory = await mkdtemp(join(fixtureRoot(), "irc-human-live-"));
   close.push(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "state.sqlite");
   let store = openStore(path);

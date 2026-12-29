@@ -3,6 +3,7 @@ import { expect, setSystemTime, test } from "bun:test";
 import { access, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fixtureRoot } from "./fixture-root";
+import { copyCrewDatabase } from "./fixtures/database-reuse";
 import { join } from "node:path";
 import { Result, Schema } from "effect";
 import pino from "pino";
@@ -177,6 +178,8 @@ async function fixture(safeReports = true, root = fixtureRoot()) {
       return [];
     },
   };
+
+  await copyCrewDatabase(options.stateDirectory, options.namespace);
 
   const engine = await CrewEngine.open(
     options,

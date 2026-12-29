@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test as bunTest } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { connect } from "node:net";
@@ -32,6 +32,9 @@ import type {
   V1Host,
 } from "../src/observability/dashboard/api/v1/types";
 import { bot } from "./fixtures";
+
+// Each case owns its hub, viewers and server. Overlap their real flush timers.
+const test = bunTest.concurrent;
 
 const config: ApiV1Config = Schema.decodeUnknownSync(configSchema)({
   bots: [

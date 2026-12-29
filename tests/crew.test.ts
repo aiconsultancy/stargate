@@ -2820,6 +2820,7 @@ test(
     const a = await fixture(customTeam, undefined, false, true, tmpdir());
     const b = await fixture(customTeam, undefined, false, true, tmpdir());
     const otherOptions = { ...b.options, namespace: "other-team" };
+    await copyCrewDatabase(otherOptions.stateDirectory, otherOptions.namespace);
 
     const other = await CrewEngine.open(
       otherOptions,

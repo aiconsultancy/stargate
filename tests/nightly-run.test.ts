@@ -63,7 +63,10 @@ import {
 import type { ModelRef } from "../src/automation/maintenance/nightly/update/versions";
 import { botKey } from "../src/gateway/routing";
 import { openStore } from "../src/app/open-store";
-import { nightlyStoreFixture } from "./fixtures/database-reuse";
+import {
+  copyCrewDatabase,
+  nightlyStoreFixture,
+} from "./fixtures/database-reuse";
 import { tarball } from "./tar";
 
 const base = await mkdtemp(join(tmpdir(), "stargate-run-"));
@@ -447,19 +450,21 @@ async function install(
   const config = Schema.decodeUnknownSync(configSchema)(raw);
   await mkdir(config.dataDirectory, { recursive: true });
 
-  if (savedStore) {
-    await copyFile(
-      nightlyStoreFixture,
-      join(config.dataDirectory, "stargate.sqlite"),
-    );
-  } else {
-    const store = openStore(join(config.dataDirectory, "stargate.sqlite"));
-    store.saveSession('["k","C123","1.0"]', "ses_captain");
-    store.close();
-  }
+  await copyFile(
+    savedStore ? nightlyStoreFixture : currentStoreTemplate,
+    join(config.dataDirectory, "stargate.sqlite"),
+  );
 
   return { config, path };
 }
+
+const currentStoreTemplate = join(base, "current-store.sqlite");
+
+const currentStoreDb = openStore(currentStoreTemplate);
+
+currentStoreDb.saveSession('["k","C123","1.0"]', "ses_captain");
+
+currentStoreDb.close();
 
 const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "" });
 
@@ -922,11 +927,16 @@ describe("nightly maintenance run", () => {
   test("a queued crew assignment does not defer the run; the report names it", async () => {
     const { config, path } = await install();
 
-    const state = await CrewState.open(
-      join(fixture.dir, "captain", ".local", "stargate-crew"),
-      "ship",
-      "fingerprint",
+    const stateDirectory = join(
+      fixture.dir,
+      "captain",
+      ".local",
+      "stargate-crew",
     );
+
+    await copyCrewDatabase(stateDirectory, "ship");
+
+    const state = await CrewState.open(stateDirectory, "ship", "fingerprint");
 
     let id = "";
 
@@ -2030,18 +2040,27 @@ describe("nightly maintenance run", () => {
 
   test("hundreds of Slack-thread sessions neither block nor get switched", async () => {
     const { config, path } = await install();
-    const store = openStore(join(config.dataDirectory, "stargate.sqlite"));
+    const db = new Database(join(config.dataDirectory, "stargate.sqlite"));
 
-    for (let i = 0; i < 200; i++) {
-      store.saveSession(`["k","C123","t${i}.0"]`, `ses_thread${i}`);
-      fixture.sessions.set(`ses_thread${i}`, {
-        providerID: "openai-proxy",
-        id: "gpt-6.1-sol",
-        variant: "high",
-      });
+    const insert = db.query(
+      "INSERT INTO sessions (conversation,session_id,cursor) VALUES (?,?,NULL)",
+    );
+
+    try {
+      db.transaction(() => {
+        for (let i = 0; i < 200; i++) {
+          insert.run(`["k","C123","t${i}.0"]`, `ses_thread${i}`);
+          fixture.sessions.set(`ses_thread${i}`, {
+            providerID: "openai-proxy",
+            id: "gpt-6.1-sol",
+            variant: "high",
+          });
+        }
+      })();
+    } finally {
+      db.close();
     }
 
-    store.close();
     const { report } = await run(config, path);
     expect(report.outcome).toBe("completed");
     expect(fixture.sessions.get("ses_captain")?.id).toBe("gpt-6.2-sol");
@@ -2304,16 +2323,20 @@ async function runningPlugin(plugin = releaseFiles["src/crew/plugin.ts"]) {
 
 const queueJob = (config: Config) => {
   const store = openStore(join(config.dataDirectory, "stargate.sqlite"));
-  store.enqueue({
-    eventId: "E-busy",
-    botKey: "k",
-    conversation: '["k","C123","1.0"]',
-    channel: "C123",
-    thread: "1.0",
-    user: "U123",
-    text: "work",
-  });
-  store.close();
+
+  try {
+    store.enqueue({
+      eventId: "E-busy",
+      botKey: "k",
+      conversation: '["k","C123","1.0"]',
+      channel: "C123",
+      thread: "1.0",
+      user: "U123",
+      text: "work",
+    });
+  } finally {
+    store.close();
+  }
 };
 
 const stepNames = (report: { steps: { name: string }[] }) =>

@@ -1360,7 +1360,7 @@ describe("Fleet API projection", () => {
     }
   });
 
-  test.each(["crew", "ship", "sample"] as const)(
+  test.concurrent.each(["crew", "ship", "sample"] as const)(
     "slow current plugin: %s waits past the ordinary probe for task text",
     async (route) => {
       const f = fleetTextFixture(async (mode) => {

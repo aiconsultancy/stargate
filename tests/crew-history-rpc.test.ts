@@ -18,7 +18,6 @@ import {
   historySessionPageSchema,
   type SessionHistory,
 } from "../src/shared/session-history";
-import { tmpdir } from "node:os";
 import { fixtureRoot } from "./fixture-root";
 
 const signal = () => new AbortController().signal;
@@ -273,7 +272,7 @@ test("history RPC authorizes every describe, children and entry ID before reads"
 test(
   "history RPC pages recorded task/report children, excludes main and duplicates",
   async () => {
-    const f = await fixture(tmpdir());
+    const f = await fixture();
 
     try {
       const before = f.snapshot();

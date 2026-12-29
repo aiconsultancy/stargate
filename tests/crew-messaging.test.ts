@@ -16,6 +16,7 @@ import type {
 import { teamSchema } from "../src/coordination/crew/team";
 import { tmpdir } from "node:os";
 import { fixtureRoot } from "./fixture-root";
+import { copyCrewDatabase } from "./fixtures/database-reuse";
 
 const diskIntegrationTimeoutMs = 30_000;
 
@@ -130,6 +131,7 @@ async function fixture(root = fixtureRoot()) {
     },
   };
 
+  await copyCrewDatabase(options.stateDirectory, options.namespace);
   let engine = await CrewEngine.open(options, sessions, mailer);
   const peer = engine.state.reservePeer("worker");
   engine.state.readyPeer("worker");

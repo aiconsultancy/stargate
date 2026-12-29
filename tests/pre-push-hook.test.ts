@@ -139,10 +139,17 @@ describe("pre-push main-ancestor hook", () => {
     const { root, work } = await scenario();
 
     try {
+      const env = { ...process.env };
+      delete env["PRE_COMMIT"];
+      delete env["PREK_HOOK_STAGE"];
+      delete env["PRE_COMMIT_REMOTE_BRANCH"];
+      delete env["PRE_COMMIT_TO_REF"];
+
       const result = spawnSync("/bin/sh", [HOOK], {
         cwd: work,
         timeout: 30_000,
         encoding: "utf8",
+        env,
       });
 
       expect(result.status).toBe(0);

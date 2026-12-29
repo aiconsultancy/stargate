@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { fixtureRoot } from "./fixture-root";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Result, Schema } from "effect";
@@ -49,7 +49,7 @@ afterEach(async () => {
 
 async function fixture() {
   const directory = await mkdtemp(
-    join(tmpdir(), "stargate-cronjob-integration-"),
+    join(fixtureRoot(), "stargate-cronjob-integration-"),
   );
 
   directories.push(directory);
