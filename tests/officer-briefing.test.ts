@@ -720,3 +720,68 @@ test("only channel asks can carry a bounded IRC root", async () => {
       .status,
   ).toBe(200);
 });
+
+test.each([true, false])(
+  "a rejected link can recover the signed root (explicit %s)",
+  async (explicit) => {
+    const f = await fixture();
+    await f.read();
+
+    const original = {
+      ...draft.actions[0],
+      id: draft.actions[0]?.id ?? "",
+      threadRootId: "original",
+    };
+
+    const registered = { ...original, shipId };
+    f.state.actions = [registered];
+    f.state.status = 409;
+    expect(
+      (
+        await f.write({
+          ...draft,
+          actions: [{ ...original, threadRootId: "rejected" }],
+        })
+      ).status,
+    ).toBe(503);
+    const { pending } = JSON.parse((await f.read()).body);
+    f.state.status = 200;
+    expect(
+      (
+        await f.write({
+          ...draft,
+          replaces: pending.token,
+          actions: explicit ? [original] : draft.actions,
+        })
+      ).status,
+    ).toBe(200);
+    expect(JSON.parse(f.sent.at(-1) ?? "{}").briefing.actions).toEqual([
+      original,
+    ]);
+  },
+);
+
+test.each(["merge", "review", "question"])(
+  "a valid %s outside chat cannot link an IRC thread",
+  async (kind) => {
+    const f = await fixture();
+    await f.read();
+
+    const action = {
+      ...draft.actions[0],
+      kind,
+      reference: kind === "question" ? "PROJECT-1" : "example/demo#1",
+    };
+
+    const request = { ...draft, issueReferences: ["PROJECT-1"] };
+    expect(
+      (
+        await f.write({
+          ...request,
+          actions: [{ ...action, threadRootId: "root" }],
+        })
+      ).status,
+    ).toBe(503);
+    expect((await f.write({ ...request, actions: [action] })).status).toBe(200);
+  },
+);

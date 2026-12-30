@@ -63,16 +63,16 @@ const receipt = Schema.decodeUnknownOption(
 
 const hasActionId = Schema.is(Schema.Struct({ id: Schema.String }));
 
+const threadRoot = Schema.String.check(
+  Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/u),
+);
+
 const action = Schema.Struct({
   id,
   kind: Schema.Literals(["question", "approval", "merge", "review"]),
   title: Schema.String,
   reference: Schema.String,
-  threadRootId: Schema.optional(
-    Schema.NullOr(
-      Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/u)),
-    ),
-  ),
+  threadRootId: Schema.optional(Schema.NullOr(threadRoot)),
   assigneeId: id,
   reviewerLogin: Schema.optional(Schema.String),
   urgent: Schema.optional(Schema.Boolean),
@@ -110,13 +110,18 @@ function sameRequest(prior: typeof action.Type, current: typeof action.Type) {
     prior.id === current.id &&
     prior.kind === current.kind &&
     prior.reference === current.reference &&
-    (!prior.threadRootId ||
-      !current.threadRootId ||
-      prior.threadRootId === current.threadRootId) &&
     prior.assigneeId === current.assigneeId &&
     prior.reviewerLogin === current.reviewerLogin
   );
 }
+
+const linkedRequest = Schema.is(
+  Schema.Struct({
+    id,
+    shipId: Schema.NullOr(id),
+    threadRootId: threadRoot,
+  }),
+);
 
 const turn = Schema.Struct({
   ...fence,
@@ -873,6 +878,37 @@ export class BriefingOutbox {
     });
   }
 
+  // The signed ledger takes precedence over a rejected draft’s thread.
+  private async reconcileThreads(
+    actions: readonly (typeof action.Type)[],
+    queued: typeof draft.Type.actions,
+    signal?: AbortSignal,
+  ) {
+    if (!queued?.some((item) => item.threadRootId)) {
+      return actions;
+    }
+
+    const { current, owner } = await this.target(signal);
+
+    const roots = new Map(queued.map((a) => [a.id, a.threadRootId]));
+
+    for (const entry of current.actions) {
+      if (linkedRequest(entry) && entry.shipId === owner.expectedShipId) {
+        roots.set(entry.id, entry.threadRootId);
+      }
+    }
+
+    return actions.map((a) => {
+      const root = roots.get(a.id);
+
+      if (root && a.threadRootId && a.threadRootId !== root) {
+        throw new BriefingError("Keep the existing thread for this request.");
+      }
+
+      return root ? { ...a, threadRootId: root } : a;
+    });
+  }
+
   public publish(body: Buffer, signal?: AbortSignal, shutdown?: AbortSignal) {
     return this.run(async () => {
       signal?.throwIfAborted();
@@ -977,17 +1013,12 @@ export class BriefingOutbox {
 
       const { replaces: _, discard: _discard, ...briefing } = value;
 
-      // Preserve unsent roots when an older client reconciles a queued draft.
-      if (briefing.actions && pending?.briefing.actions) {
-        const roots = new Map(
-          pending.briefing.actions.map((a) => [a.id, a.threadRootId]),
+      if (briefing.actions && pending) {
+        briefing.actions = await this.reconcileThreads(
+          briefing.actions,
+          pending.briefing.actions,
+          signal,
         );
-
-        briefing.actions = briefing.actions.map((a) => {
-          const root = roots.get(a.id);
-
-          return root && !a.threadRootId ? { ...a, threadRootId: root } : a;
-        });
       }
 
       // Record resumption with the ordinary publication. A preflight
