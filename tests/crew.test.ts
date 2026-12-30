@@ -2085,6 +2085,192 @@ test("Pi update notices use durable plain mail only, and failed mail is not repo
   }
 });
 
+function humanTeam(humanControlled = true) {
+  return Schema.decodeUnknownSync(teamSchema)({
+    ...defaultTeam,
+    humanControlled,
+    crew: defaultTeam.crew.map((member) => ({
+      ...member,
+      scheduling: "human",
+    })),
+  });
+}
+
+test("human-controlled ships require explicit human scheduling for every session", () => {
+  const decode = Schema.decodeUnknownSync(teamSchema);
+  expect(defaultTeam.humanControlled).toBeUndefined();
+  expect(() => decode({ ...defaultTeam, humanControlled: true })).toThrow(
+    "Human-controlled",
+  );
+  expect(() =>
+    decode({
+      ...humanTeam(),
+      crew: humanTeam().crew.map((member, index) =>
+        index ? member : { ...member, scheduling: "shared" },
+      ),
+    }),
+  ).toThrow("Human-controlled");
+});
+
+test("human-controlled crew allow passive inspection and provision sessions without dispatch or control", async () => {
+  const f = await fixture(humanTeam(), undefined, true);
+
+  try {
+    expect(await f.engine.hasDispatchCapacity(f.captain().signal)).toBe(false);
+    const dispatch = { op: "dispatch", crew: "mario", text: "Perform work" };
+
+    for (const input of [
+      dispatch,
+      { ...dispatch, humanRequest: true },
+      { ...dispatch, humanRequest: true, queue: true },
+      {
+        ...dispatch,
+        humanRequest: true,
+        publicationBranch: "feature/example",
+        handoff: {
+          requestID: "req-42",
+          sessionID: "ses_worker",
+          head: "a".repeat(40),
+          fingerprint: "b".repeat(64),
+        },
+      },
+      { op: "compact", crew: "mario" },
+      { op: "inspect", crew: "mario", requestStatus: { key: "ask" } },
+    ]) {
+      await expect(f.engine.run(input, f.captain())).rejects.toThrow(
+        "Human-controlled",
+      );
+    }
+
+    await expect(
+      f.engine.withWorkerControl("mario", f.captain(), async () => {}),
+    ).rejects.toThrow("Human-controlled");
+    expect(f.calls).toEqual([]);
+    expect(f.engine.state.queuedTasks("mario")).toEqual([]);
+    expect(f.engine.state.activeTask("mario")).toBeNull();
+
+    await f.engine.run({ op: "ensure", crew: "mario" }, f.captain());
+
+    const inspection = await f.engine.run(
+      { op: "inspect", crew: "mario" },
+      f.captain(),
+    );
+
+    expect(inspection.status).toBe("inspected");
+    const id = inspection.peers?.[0]?.sessionID;
+
+    if (!id) {
+      throw new Error("Missing session");
+    }
+
+    f.busy.add(id);
+
+    for (const delivery of ["steer", "queue"]) {
+      expect(
+        await f.engine.dm(
+          { op: "send", delivery, to: "mario", text: "For the operator" },
+          f.captain(),
+        ),
+      ).toMatchObject({ stored: true, notification: "inbox" });
+    }
+
+    expect(
+      await f.engine.dm(
+        { op: "send", to: "captain", text: "Question from the operator" },
+        f.worker(id),
+      ),
+    ).toMatchObject({ stored: true, notification: "inbox" });
+    expect(await f.engine.mail({ op: "inbox" }, f.captain())).toMatchObject({
+      messages: [{ text: "Question from the operator" }],
+    });
+    expect(f.calls).toEqual([{ method: "create", sessionID: id }]);
+    expect(f.busy.has(id)).toBe(true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("human-controlled upgrade retains existing work and never promotes pre-switch queues", async () => {
+  const f = await fixture(humanTeam(false), undefined, true);
+
+  try {
+    const captain = f.captain();
+
+    const active = (
+      await f.engine.run(
+        {
+          op: "dispatch",
+          crew: "mario",
+          text: "Pre-existing task",
+          humanRequest: true,
+        },
+        captain,
+      )
+    ).task;
+
+    const peer = f.engine.state.peer("mario");
+
+    if (!active || !peer) {
+      throw new Error("Missing legacy task");
+    }
+
+    const queued = f.engine.state.enqueue(
+      peer,
+      captain.sessionID,
+      "Queued work",
+      undefined,
+      null,
+      { drainRunID: "drain-fixture" },
+    );
+
+    const engine = await CrewEngine.open(
+      { ...f.options, team: humanTeam(), completionWake: true },
+      f.client,
+      f.mailer,
+      f.agents,
+    );
+
+    try {
+      const calls = [...f.calls];
+      await expect(
+        engine.run(
+          { op: "wait", taskID: active.id },
+          f.captain(undefined, AbortSignal.abort()),
+        ),
+      ).rejects.toThrow("Human-controlled");
+      await expect(
+        engine.run(
+          { op: "urgent", to: "mario", taskID: active.id, text: "Interrupt" },
+          captain,
+        ),
+      ).rejects.toThrow("Human-controlled");
+      await expect(
+        engine.verifyPublicationTurn(active, f.worker(peer.sessionID)),
+      ).rejects.toThrow("Human-controlled");
+      expect(engine.state.activeTask("mario")?.id).toBe(active.id);
+      await engine.run(
+        { op: "complete", taskID: active.id, result: "Finished" },
+        f.worker(peer.sessionID),
+      );
+      f.busy.delete(peer.sessionID);
+      await engine.pollCompletionWakes(captain.signal);
+      expect(await engine.resumeMaintenance(captain.signal)).toEqual({
+        resumed: 0,
+        remaining: 1,
+      });
+      expect(
+        await engine.run({ op: "status", taskID: queued.id }, captain),
+      ).toMatchObject({ status: "queued" });
+      expect(engine.state.queuedTasks("mario")).toEqual([queued]);
+      expect(f.calls).toEqual(calls);
+    } finally {
+      await engine.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
 async function fixture(
   team?: Team,
   waitOptions?: CrewWaitOptions,

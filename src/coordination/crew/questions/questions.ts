@@ -115,6 +115,7 @@ export class CrewQuestions {
     const task = this.authority.state.task(offer.taskID);
 
     if (
+      this.authority.options.team.humanControlled ||
       task?.status !== "running" ||
       task.released ||
       task.workerSessionID !== offer.workerSessionID ||

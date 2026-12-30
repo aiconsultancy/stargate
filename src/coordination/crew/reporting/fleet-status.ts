@@ -28,7 +28,7 @@ const metadata = exactStruct({
       role: Schema.optional(Schema.String.check(Schema.isMaxCodePoints(1000))),
       model: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
     }),
-  ).check(Schema.isMaxLength(20)),
+  ).check(Schema.isMaxLength(MAX_CREW_CONTEXTS)),
 });
 
 /**

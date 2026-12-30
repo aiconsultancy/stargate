@@ -162,6 +162,7 @@ async function fixture() {
   return {
     directory,
     state: () => state,
+    team: authority.options.team,
     task,
     question,
     notices,
@@ -222,6 +223,23 @@ test("routes one durable native offer to the originating captain, never Slack", 
 
   expect(result).toEqual({ outcome: "answered" });
   expect(f.replies).toEqual([{ q0: "green" }]);
+});
+
+test("human-controlled switch leaves existing native questions with the operator", async () => {
+  const f = await fixture();
+  await f.bridge().poll(signal);
+  const offer = f.state().crewQuestionOffers(f.task.id)[0];
+  expect(offer).toBeDefined();
+  const reads = f.reads();
+  f.team.humanControlled = true;
+
+  await expect(
+    f.bridge().run({ op: "cancel", token: offer?.token }, f.caller),
+  ).rejects.toThrow("no longer active");
+  f.advance();
+  await f.bridge().poll(signal);
+  expect(f.reads()).toBe(reads);
+  expect(f.replies).toHaveLength(0);
 });
 
 test("disabled bridge does not connect, notify or answer", async () => {

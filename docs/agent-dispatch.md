@@ -87,6 +87,30 @@ signals scheduling intent. It does not authenticate a person, change session
 access or authorise a GitHub operation. For interactive changes, see
 [publication hand-off](agents/default-opencode.md#interactive-publication-hand-off).
 
+## Human-controlled ships
+
+Use this option when people operate every crew session directly in OpenCode.
+It defaults to off. Set `team.humanControlled` to `true`, set every member’s
+`scheduling` to `"human"` and include the captain’s IRC account in
+`agentDispatch.humanDirectedCaptains`. Use OpenCode for all slots. Keep the
+captain session pinned so crew can initiate mail outside a task.
+
+The captain acts as a liaison. During ordinary turns the captain can inspect
+work, read history and report progress or blockers. `ensure` can provision
+sessions without starting work. Mail and direct messages stay in the inbox
+without prompting either side. Operators keep their native session access.
+
+The ship offers no dispatch capacity. Even `humanRequest: true` cannot
+assign or queue work, grant publication or start a hand-off. Captain
+controls cannot answer crew forms, change models, compact, interrupt or
+take over sessions. Operators publish through their approved human workflow.
+There are no additional reporting turns.
+
+Finish old assignments and empty queues before switching. Keep member IDs,
+worktrees and state unchanged. A switch preserves pending work. Status
+checks and maintenance release leave queued tasks in place. If work remains,
+review it with the operator before restoring the previous policy.
+
 ## Waiting on a person
 
 Assignment requests, reminders, legacy assignment notices and Ready offers

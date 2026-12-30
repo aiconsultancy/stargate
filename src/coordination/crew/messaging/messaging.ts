@@ -84,7 +84,11 @@ interface MessagingHost {
   options: {
     namespace: string;
     captainSessionID?: string | undefined;
-    team: { captain: { id: string }; crew: CrewMember[] };
+    team: {
+      captain: { id: string };
+      crew: CrewMember[];
+      humanControlled?: boolean | undefined;
+    };
   };
   state: MessagingState;
   authorizeMail(caller: MailCaller): Promise<MailCaller>;
@@ -432,7 +436,9 @@ export class CrewMessaging {
         ? caller.sessionID
         : (reply?.captainID ??
           contextTask?.originCaptainID ??
-          (ircMember ? this.engine.options.captainSessionID : undefined) ??
+          (ircMember || this.engine.options.team.humanControlled
+            ? this.engine.options.captainSessionID
+            : undefined) ??
           (input.op === "inbox" ? "" : undefined));
 
     if (captainID === undefined) {

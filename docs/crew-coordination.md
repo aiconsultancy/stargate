@@ -127,9 +127,9 @@ old state and use an explicitly commissioned new context rather than deleting
 or rebinding it. Existing default fingerprints and IDs are unchanged, including
 when the registry is first enabled.
 
-Read-only status reports label each member's project and count member contexts;
-the existing twenty-row cap reports truncation, the true total and an exact busy
-count across all contexts. Older truncated status producers without that count
+The Fleet API reports every configured member and project combination, up to
+the configuration limit of 50. It labels each project and counts busy contexts
+across the whole ship. Older truncated status producers without that count
 are labelled partial on the dashboard. Operator
 history includes the owned roots from every context, with project labels on
 additional roots. Unknown or cross-context session IDs do not gain access.

@@ -698,6 +698,11 @@ native OpenCode credentials are also shared.
 
 ### Interactive publication hand-off
 
+This procedure requires a captain-managed assignment. On a
+[human-controlled ship](../agent-dispatch.md#human-controlled-ships),
+publish through your approved human workflow. A captain cannot dispatch
+a publication task or grant a branch on that ship.
+
 1. Use the existing managed OpenCode crew session for the project. Prepare
    the feature branch, test and stage the intended files. Stop editing.
    Send the captain the issue, project, branch, session and requested change

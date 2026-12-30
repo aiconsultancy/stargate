@@ -437,7 +437,7 @@ export class CrewProjects {
     taskText: CrewTaskTextMode = "ordinary",
   ): CrewStatus {
     if (!this.enabled) {
-      return this.default.status(input, { taskText });
+      return this.default.status(input, { aggregate: true, taskText });
     }
 
     const pages = [...this.contexts].map(([project, engine]) => ({
@@ -450,9 +450,9 @@ export class CrewProjects {
     );
 
     return {
-      members: members.slice(0, 20),
+      members,
       total: pages.reduce((total, p) => total + p.status.total, 0),
-      truncated: members.length > 20 || pages.some((p) => p.status.truncated),
+      truncated: pages.some((p) => p.status.truncated),
       busy: pages.reduce((total, page) => total + page.status.busy, 0),
     };
   }

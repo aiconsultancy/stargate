@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { exactStruct } from "./session-history";
+import { MAX_CREW_CONTEXTS, exactStruct } from "./session-history";
 
 /** Raw dispatch and stored task text bound, in code points. */
 export const crewTaskTextLimit = 64_000;
@@ -124,12 +124,18 @@ export function crewStatusSchemaWith(limits: CrewTaskTextLimits) {
 
   const status = exactStruct({
     members: field(
-      Schema.mutable(Schema.Array(member)).check(Schema.isMaxLength(20)),
+      Schema.mutable(Schema.Array(member)).check(
+        Schema.isMaxLength(MAX_CREW_CONTEXTS),
+      ),
     ),
     total: field(count),
     truncated: field(Schema.Boolean),
     /** Exact aggregate across every context, including rows after the page limit. */
-    busy: field(Schema.optional(count.check(Schema.isLessThanOrEqualTo(50)))),
+    busy: field(
+      Schema.optional(
+        count.check(Schema.isLessThanOrEqualTo(MAX_CREW_CONTEXTS)),
+      ),
+    ),
   }).check(
     Schema.makeFilter((status) => {
       const visible = status.members.filter((item) => item.current).length;
