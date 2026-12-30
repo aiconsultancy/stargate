@@ -63,15 +63,27 @@ const receipt = Schema.decodeUnknownOption(
 
 const hasActionId = Schema.is(Schema.Struct({ id: Schema.String }));
 
+const threadRoot = Schema.String.check(
+  Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/u),
+);
+
 const action = Schema.Struct({
   id,
   kind: Schema.Literals(["question", "approval", "merge", "review"]),
   title: Schema.String,
   reference: Schema.String,
+  threadRootId: Schema.optional(Schema.NullOr(threadRoot)),
   assigneeId: id,
   reviewerLogin: Schema.optional(Schema.String),
   urgent: Schema.optional(Schema.Boolean),
-});
+}).check(
+  Schema.makeFilter(
+    (item) =>
+      !item.threadRootId ||
+      (item.reference === "channel" &&
+        (item.kind === "question" || item.kind === "approval")),
+  ),
+);
 
 const draft = Schema.Struct({
   ...fence,
@@ -95,13 +107,21 @@ const submission = Schema.decodeUnknownOption(
 
 function sameRequest(prior: typeof action.Type, current: typeof action.Type) {
   return (
-    prior.id === current.id &&
+    prior.id.toLowerCase() === current.id.toLowerCase() &&
     prior.kind === current.kind &&
     prior.reference === current.reference &&
-    prior.assigneeId === current.assigneeId &&
+    prior.assigneeId.toLowerCase() === current.assigneeId.toLowerCase() &&
     prior.reviewerLogin === current.reviewerLogin
   );
 }
+
+const registeredRequest = Schema.is(
+  Schema.Struct({
+    id,
+    shipId: Schema.NullOr(id),
+    threadRootId: Schema.optional(Schema.NullOr(threadRoot)),
+  }),
+);
 
 const turn = Schema.Struct({
   ...fence,
@@ -858,6 +878,53 @@ export class BriefingOutbox {
     });
   }
 
+  // The signed ledger takes precedence over a rejected draft’s thread.
+  private async reconcileThreads(
+    actions: readonly (typeof action.Type)[],
+    queued: typeof draft.Type.actions,
+    held: boolean,
+    signal?: AbortSignal,
+    checked?: Awaited<ReturnType<BriefingOutbox["target"]>>,
+  ) {
+    if (!queued?.some((item) => item.threadRootId)) {
+      return actions;
+    }
+
+    // Keep ordinary replacements durable while offline.
+    // Only held drafts need a fresh authority check to repair a rejected link.
+    const ledger = checked ?? (held ? await this.target(signal) : undefined);
+
+    const roots = new Map(
+      queued.map((a) => [a.id.toLowerCase(), a.threadRootId]),
+    );
+
+    for (const entry of ledger?.current.actions ?? []) {
+      if (
+        registeredRequest(entry) &&
+        roots.has(entry.id.toLowerCase()) &&
+        entry.shipId?.toLowerCase() ===
+          ledger?.owner.expectedShipId?.toLowerCase()
+      ) {
+        roots.set(entry.id.toLowerCase(), entry.threadRootId ?? undefined);
+      }
+    }
+
+    return actions.map((a) => {
+      const root = roots.get(a.id.toLowerCase());
+
+      if (
+        root &&
+        (a.reference !== "channel" ||
+          (a.kind !== "question" && a.kind !== "approval") ||
+          (a.threadRootId && a.threadRootId !== root))
+      ) {
+        throw new BriefingError("Keep the existing thread for this request.");
+      }
+
+      return root ? { ...a, threadRootId: root } : a;
+    });
+  }
+
   public publish(body: Buffer, signal?: AbortSignal, shutdown?: AbortSignal) {
     return this.run(async () => {
       signal?.throwIfAborted();
@@ -890,12 +957,17 @@ export class BriefingOutbox {
         throw new BriefingError("Pending draft changed. Read again.");
       }
 
-      if (value.discard?.length) {
+      const discard = new Set(value.discard?.map((key) => key.toLowerCase()));
+      let checked: Awaited<ReturnType<BriefingOutbox["target"]>> | undefined;
+
+      if (discard.size > 0) {
         if (
           !pending?.held ||
-          value.discard.some(
+          [...discard].some(
             (key) =>
-              !pending.briefing.actions?.some((entry) => entry.id === key),
+              !pending.briefing.actions?.some(
+                (entry) => entry.id.toLowerCase() === key,
+              ),
           )
         ) {
           throw new BriefingError(
@@ -903,19 +975,21 @@ export class BriefingOutbox {
           );
         }
 
-        const { current } = await this.target(signal);
+        checked = await this.target(signal);
+        const { current } = checked;
 
         if (
           value.baseRevision !== current.baseRevision ||
           value.workVersion !== current.workVersion ||
           current.actions.some(
             (entry) =>
-              !hasActionId(entry) || value.discard?.includes(entry.id) === true,
+              !hasActionId(entry) || discard.has(entry.id.toLowerCase()),
           ) ||
-          value.discard.some(
+          [...discard].some(
             (key) =>
-              value.resolve?.includes(key) === true ||
-              value.actions?.some((entry) => entry.id === key) === true,
+              value.resolve?.some((id) => id.toLowerCase() === key) === true ||
+              value.actions?.some((entry) => entry.id.toLowerCase() === key) ===
+                true,
           )
         ) {
           throw new BriefingError(
@@ -928,7 +1002,7 @@ export class BriefingOutbox {
         pending?.briefing.actions?.some(
           (a) =>
             !value.actions?.some((b) => sameRequest(a, b)) &&
-            !value.discard?.includes(a.id),
+            !discard.has(a.id.toLowerCase()),
         )
       ) {
         throw new BriefingError("Reconcile all pending request IDs.");
@@ -961,6 +1035,16 @@ export class BriefingOutbox {
       }
 
       const { replaces: _, discard: _discard, ...briefing } = value;
+
+      if (briefing.actions && pending) {
+        briefing.actions = await this.reconcileThreads(
+          briefing.actions,
+          pending.briefing.actions,
+          pending.held,
+          signal,
+          checked,
+        );
+      }
 
       // Record resumption with the ordinary publication. A preflight
       // Cancelled during a disk write cannot retire a durable urgent fence.

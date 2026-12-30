@@ -65,6 +65,7 @@ test.each([false, true])(
     expect(reminder).toContain("once in actions");
     expect(reminder).toContain("corrected question with a new ID");
     expect(reminder).toContain("exact issue key");
+    expect(reminder).toContain("threadRootId");
     expect(reminder).toContain("linked PR");
     expect(reminder).toContain("presence check briefly");
     expect(f.sent).toHaveLength(1);
@@ -530,6 +531,9 @@ test("held actions may be discarded locally only when absent on a fresh signed r
   f.state.status = 200;
   f.state.actions = [{ id }];
   expect((await f.write(correction)).status).toBe(503);
+  expect(
+    (await f.write({ ...correction, discard: [id.toUpperCase()] })).status,
+  ).toBe(503);
   f.state.actions = [];
   expect((await f.write({ ...correction, actions: [] })).status).toBe(503);
   expect((await f.write(correction)).status).toBe(200);
@@ -670,4 +674,218 @@ test("discarding the last held, unregistered action clears only the private queu
   await renew();
   expect(f.sent).toHaveLength(2);
   expect(JSON.parse(f.sent[1] ?? "").expectedOfficerId).toBe(f.actor.userId);
+});
+
+test("an IRC thread link survives a held request and legacy reconciliation", async () => {
+  const f = await fixture();
+  await f.read();
+  const linked = { ...draft.actions[0], threadRootId: "root_1-A" };
+  f.state.status = 503;
+  expect((await f.write({ ...draft, actions: [linked] })).status).toBe(503);
+  expect(JSON.parse(f.sent[0] ?? "{}").briefing.actions).toEqual([linked]);
+  const pending = JSON.parse((await f.read()).body).pending;
+  const replacement = { ...draft, replaces: pending.token };
+  f.state.status = 200;
+  expect(
+    (
+      await f.write({
+        ...replacement,
+        actions: [{ ...linked, threadRootId: "other" }],
+      })
+    ).status,
+  ).toBe(503);
+  expect(f.sent).toHaveLength(1);
+  expect((await f.write(replacement)).status).toBe(200);
+  expect(JSON.parse(f.sent.at(-1) ?? "{}").briefing.actions).toEqual([linked]);
+});
+
+test("offline replacement preserves the link and retries the latest content", async () => {
+  const f = await fixture();
+  await f.read();
+  const linked = { ...draft.actions[0], threadRootId: "original" };
+  f.state.status = 503;
+  await f.write({ ...draft, actions: [linked] });
+  const { pending } = JSON.parse((await f.read()).body);
+  f.state.identityStatus = 503;
+  const headline = "Revised while offline";
+  const replacement = { ...draft, headline, replaces: pending.token };
+  expect((await f.write(replacement)).status).toBe(503);
+  f.state.identityStatus = 200;
+  const saved = JSON.parse((await f.read()).body).pending;
+  expect(saved.briefing.headline).toBe(headline);
+  expect(saved.briefing.actions).toEqual([linked]);
+  f.state.status = 200;
+  await f.runtime.retry?.(f.socketPath);
+  expect(JSON.parse(f.sent.at(-1) ?? "{}").briefing).toMatchObject({
+    headline,
+    actions: [linked],
+  });
+});
+
+test("only channel asks can carry a bounded IRC root", async () => {
+  const f = await fixture();
+  await f.read();
+  const item = { ...draft.actions[0], threadRootId: "root" };
+
+  for (const patch of [
+    { reference: "PROJECT-1" },
+    { kind: "merge" },
+    { kind: "review" },
+    { threadRootId: "" },
+    { threadRootId: "#other/root" },
+    { threadRootId: "x".repeat(129) },
+  ]) {
+    expect(
+      (await f.write({ ...draft, actions: [{ ...item, ...patch }] })).status,
+    ).toBe(503);
+  }
+
+  expect(f.sent).toHaveLength(0);
+  expect(
+    (await f.write({ ...draft, actions: [{ ...item, kind: "question" }] }))
+      .status,
+  ).toBe(200);
+});
+
+test.each([true, false])(
+  "a rejected link can recover the signed root (explicit %s)",
+  async (explicit) => {
+    const f = await fixture();
+    await f.read();
+
+    const original = {
+      ...draft.actions[0],
+      id: "abcabcab-abcd-4abc-8abc-abcabcabcabc",
+      threadRootId: "original",
+    };
+
+    const registered = { ...original, shipId };
+    f.state.actions = [registered];
+    f.state.status = 409;
+    expect(
+      (
+        await f.write({
+          ...draft,
+          actions: [
+            {
+              ...original,
+              id: original.id.toUpperCase(),
+              threadRootId: "rejected",
+            },
+          ],
+        })
+      ).status,
+    ).toBe(503);
+    const { pending } = JSON.parse((await f.read()).body);
+    f.state.status = 200;
+    expect(
+      (
+        await f.write({
+          ...draft,
+          replaces: pending.token,
+          actions: explicit
+            ? [original]
+            : [{ ...original, threadRootId: null }],
+        })
+      ).status,
+    ).toBe(200);
+    expect(JSON.parse(f.sent.at(-1) ?? "{}").briefing.actions).toEqual([
+      original,
+    ]);
+  },
+);
+
+test.each(["merge", "review", "question"])(
+  "a valid %s outside chat cannot link an IRC thread",
+  async (kind) => {
+    const f = await fixture();
+    await f.read();
+
+    const action = {
+      ...draft.actions[0],
+      kind,
+      reference: kind === "question" ? "PROJECT-1" : "example/demo#1",
+    };
+
+    const request = { ...draft, issueReferences: ["PROJECT-1"] };
+    expect(
+      (
+        await f.write({
+          ...request,
+          actions: [{ ...action, threadRootId: "root" }],
+        })
+      ).status,
+    ).toBe(503);
+    expect((await f.write({ ...request, actions: [action] })).status).toBe(200);
+  },
+);
+
+test("reconciliation ignores foreign ships and unrelated ledger entries", async () => {
+  const f = await fixture();
+  await f.read();
+
+  const linked = {
+    ...draft.actions[0],
+    id: crypto.randomUUID(),
+    threadRootId: "owned",
+  };
+
+  const foreign = {
+    ...linked,
+    shipId: crypto.randomUUID(),
+    threadRootId: "foreign",
+  };
+
+  const other = {
+    ...linked,
+    id: crypto.randomUUID(),
+    shipId,
+    threadRootId: "other",
+  };
+
+  f.state.actions = [foreign, other];
+  f.state.status = 409;
+  await f.write({ ...draft, actions: [linked] });
+  const { pending } = JSON.parse((await f.read()).body);
+  f.state.status = 200;
+  const issue = { ...draft.actions[0], id: other.id, reference: "PROJECT-1" };
+  expect(
+    (
+      await f.write({
+        ...draft,
+        issueReferences: ["PROJECT-1"],
+        replaces: pending.token,
+        actions: [{ ...linked, threadRootId: null }, issue],
+      })
+    ).status,
+  ).toBe(200);
+  expect(JSON.parse(f.sent.at(-1) ?? "{}").briefing.actions).toEqual([
+    linked,
+    issue,
+  ]);
+});
+
+test("an unlinked registered request can drop a rejected root", async () => {
+  const f = await fixture();
+  await f.read();
+  const id = crypto.randomUUID();
+  const request = { ...draft.actions[0], id };
+  const registered = { ...request, shipId };
+  f.state.actions = [registered];
+  f.state.status = 409;
+  await f.write({ ...draft, actions: [{ ...request, threadRootId: "bad" }] });
+  const { pending } = JSON.parse((await f.read()).body);
+  f.state.status = 200;
+  expect(
+    (
+      await f.write({
+        ...draft,
+        replaces: pending.token,
+        actions: [{ ...request, threadRootId: null }],
+      })
+    ).status,
+  ).toBe(200);
+  expect(JSON.parse(f.sent.at(-1) ?? "{}").briefing.actions).toEqual([
+    { ...request, threadRootId: null },
+  ]);
 });
