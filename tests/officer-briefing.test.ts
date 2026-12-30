@@ -699,6 +699,29 @@ test("an IRC thread link survives a held request and legacy reconciliation", asy
   expect(JSON.parse(f.sent.at(-1) ?? "{}").briefing.actions).toEqual([linked]);
 });
 
+test("offline replacement preserves the link and retries the latest content", async () => {
+  const f = await fixture();
+  await f.read();
+  const linked = { ...draft.actions[0], threadRootId: "original" };
+  f.state.status = 503;
+  await f.write({ ...draft, actions: [linked] });
+  const { pending } = JSON.parse((await f.read()).body);
+  f.state.identityStatus = 503;
+  const headline = "Revised while offline";
+  const replacement = { ...draft, headline, replaces: pending.token };
+  expect((await f.write(replacement)).status).toBe(503);
+  f.state.identityStatus = 200;
+  const saved = JSON.parse((await f.read()).body).pending;
+  expect(saved.briefing.headline).toBe(headline);
+  expect(saved.briefing.actions).toEqual([linked]);
+  f.state.status = 200;
+  await f.runtime.retry?.(f.socketPath);
+  expect(JSON.parse(f.sent.at(-1) ?? "{}").briefing).toMatchObject({
+    headline,
+    actions: [linked],
+  });
+});
+
 test("only channel asks can carry a bounded IRC root", async () => {
   const f = await fixture();
   await f.read();
@@ -821,7 +844,7 @@ test("reconciliation ignores foreign ships and unrelated ledger entries", async 
   };
 
   f.state.actions = [foreign, other];
-  f.state.status = 503;
+  f.state.status = 409;
   await f.write({ ...draft, actions: [linked] });
   const { pending } = JSON.parse((await f.read()).body);
   f.state.status = 200;

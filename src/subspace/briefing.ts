@@ -882,6 +882,7 @@ export class BriefingOutbox {
   private async reconcileThreads(
     actions: readonly (typeof action.Type)[],
     queued: typeof draft.Type.actions,
+    held: boolean,
     signal?: AbortSignal,
     checked?: Awaited<ReturnType<BriefingOutbox["target"]>>,
   ) {
@@ -889,17 +890,20 @@ export class BriefingOutbox {
       return actions;
     }
 
-    const { current, owner } = checked ?? (await this.target(signal));
+    // Keep ordinary replacements durable while offline.
+    // Only held drafts need a fresh authority check to repair a rejected link.
+    const ledger = checked ?? (held ? await this.target(signal) : undefined);
 
     const roots = new Map(
       queued.map((a) => [a.id.toLowerCase(), a.threadRootId]),
     );
 
-    for (const entry of current.actions) {
+    for (const entry of ledger?.current.actions ?? []) {
       if (
         registeredRequest(entry) &&
         roots.has(entry.id.toLowerCase()) &&
-        entry.shipId?.toLowerCase() === owner.expectedShipId?.toLowerCase()
+        entry.shipId?.toLowerCase() ===
+          ledger?.owner.expectedShipId?.toLowerCase()
       ) {
         roots.set(entry.id.toLowerCase(), entry.threadRootId ?? undefined);
       }
@@ -1036,6 +1040,7 @@ export class BriefingOutbox {
         briefing.actions = await this.reconcileThreads(
           briefing.actions,
           pending.briefing.actions,
+          pending.held,
           signal,
           checked,
         );
