@@ -531,6 +531,9 @@ test("held actions may be discarded locally only when absent on a fresh signed r
   f.state.status = 200;
   f.state.actions = [{ id }];
   expect((await f.write(correction)).status).toBe(503);
+  expect(
+    (await f.write({ ...correction, discard: [id.toUpperCase()] })).status,
+  ).toBe(503);
   f.state.actions = [];
   expect((await f.write({ ...correction, actions: [] })).status).toBe(503);
   expect((await f.write(correction)).status).toBe(200);
@@ -836,5 +839,30 @@ test("reconciliation ignores foreign ships and unrelated ledger entries", async 
   expect(JSON.parse(f.sent.at(-1) ?? "{}").briefing.actions).toEqual([
     linked,
     issue,
+  ]);
+});
+
+test("an unlinked registered request can drop a rejected root", async () => {
+  const f = await fixture();
+  await f.read();
+  const id = crypto.randomUUID();
+  const request = { ...draft.actions[0], id };
+  const registered = { ...request, shipId };
+  f.state.actions = [registered];
+  f.state.status = 409;
+  await f.write({ ...draft, actions: [{ ...request, threadRootId: "bad" }] });
+  const { pending } = JSON.parse((await f.read()).body);
+  f.state.status = 200;
+  expect(
+    (
+      await f.write({
+        ...draft,
+        replaces: pending.token,
+        actions: [{ ...request, threadRootId: null }],
+      })
+    ).status,
+  ).toBe(200);
+  expect(JSON.parse(f.sent.at(-1) ?? "{}").briefing.actions).toEqual([
+    { ...request, threadRootId: null },
   ]);
 });

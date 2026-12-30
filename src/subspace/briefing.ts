@@ -115,11 +115,11 @@ function sameRequest(prior: typeof action.Type, current: typeof action.Type) {
   );
 }
 
-const linkedRequest = Schema.is(
+const registeredRequest = Schema.is(
   Schema.Struct({
     id,
     shipId: Schema.NullOr(id),
-    threadRootId: threadRoot,
+    threadRootId: Schema.optional(Schema.NullOr(threadRoot)),
   }),
 );
 
@@ -883,12 +883,13 @@ export class BriefingOutbox {
     actions: readonly (typeof action.Type)[],
     queued: typeof draft.Type.actions,
     signal?: AbortSignal,
+    checked?: Awaited<ReturnType<BriefingOutbox["target"]>>,
   ) {
     if (!queued?.some((item) => item.threadRootId)) {
       return actions;
     }
 
-    const { current, owner } = await this.target(signal);
+    const { current, owner } = checked ?? (await this.target(signal));
 
     const roots = new Map(
       queued.map((a) => [a.id.toLowerCase(), a.threadRootId]),
@@ -896,11 +897,11 @@ export class BriefingOutbox {
 
     for (const entry of current.actions) {
       if (
-        linkedRequest(entry) &&
+        registeredRequest(entry) &&
         roots.has(entry.id.toLowerCase()) &&
         entry.shipId?.toLowerCase() === owner.expectedShipId?.toLowerCase()
       ) {
-        roots.set(entry.id.toLowerCase(), entry.threadRootId);
+        roots.set(entry.id.toLowerCase(), entry.threadRootId ?? undefined);
       }
     }
 
@@ -952,12 +953,17 @@ export class BriefingOutbox {
         throw new BriefingError("Pending draft changed. Read again.");
       }
 
-      if (value.discard?.length) {
+      const discard = new Set(value.discard?.map((key) => key.toLowerCase()));
+      let checked: Awaited<ReturnType<BriefingOutbox["target"]>> | undefined;
+
+      if (discard.size > 0) {
         if (
           !pending?.held ||
-          value.discard.some(
+          [...discard].some(
             (key) =>
-              !pending.briefing.actions?.some((entry) => entry.id === key),
+              !pending.briefing.actions?.some(
+                (entry) => entry.id.toLowerCase() === key,
+              ),
           )
         ) {
           throw new BriefingError(
@@ -965,19 +971,21 @@ export class BriefingOutbox {
           );
         }
 
-        const { current } = await this.target(signal);
+        checked = await this.target(signal);
+        const { current } = checked;
 
         if (
           value.baseRevision !== current.baseRevision ||
           value.workVersion !== current.workVersion ||
           current.actions.some(
             (entry) =>
-              !hasActionId(entry) || value.discard?.includes(entry.id) === true,
+              !hasActionId(entry) || discard.has(entry.id.toLowerCase()),
           ) ||
-          value.discard.some(
+          [...discard].some(
             (key) =>
-              value.resolve?.includes(key) === true ||
-              value.actions?.some((entry) => entry.id === key) === true,
+              value.resolve?.some((id) => id.toLowerCase() === key) === true ||
+              value.actions?.some((entry) => entry.id.toLowerCase() === key) ===
+                true,
           )
         ) {
           throw new BriefingError(
@@ -990,7 +998,7 @@ export class BriefingOutbox {
         pending?.briefing.actions?.some(
           (a) =>
             !value.actions?.some((b) => sameRequest(a, b)) &&
-            !value.discard?.includes(a.id),
+            !discard.has(a.id.toLowerCase()),
         )
       ) {
         throw new BriefingError("Reconcile all pending request IDs.");
@@ -1029,6 +1037,7 @@ export class BriefingOutbox {
           briefing.actions,
           pending.briefing.actions,
           signal,
+          checked,
         );
       }
 
