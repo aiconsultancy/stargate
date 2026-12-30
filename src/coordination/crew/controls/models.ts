@@ -19,7 +19,12 @@ import {
 import type { CrewCaller, WorkerModelPeer } from "../execution/engine";
 import { effectProjectToolInput } from "../input/project-options";
 import { CrewError } from "../execution/state";
-import { type Team, agentIDSchema, defaultModelProviders } from "../team";
+import {
+  type CrewCapabilities,
+  type Team,
+  agentIDSchema,
+  defaultModelProviders,
+} from "../team";
 
 const target = agentIDSchema.pipe(settingsDefault("captain"));
 
@@ -202,6 +207,7 @@ interface Models {
 }
 
 export interface ModelAuthority {
+  readonly policy: Pick<CrewCapabilities, "captainControl">;
   options: {
     team: Team;
     captainDirectory: string;
@@ -263,6 +269,17 @@ export class CrewModels {
 
     try {
       caller.signal.throwIfAborted();
+
+      if (
+        !this.authority.policy.captainControl &&
+        input.op !== "get" &&
+        input.op !== "list" &&
+        input.op !== "inspect"
+      ) {
+        throw new CrewError(
+          "Human-controlled ships use read-only model tools.",
+        );
+      }
 
       if (input.op === "get") {
         if (input.target === "captain") {

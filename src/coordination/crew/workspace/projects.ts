@@ -1,10 +1,11 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Predicate, Result, Schema } from "effect";
-import type {
-  CrewStatus,
-  CrewStatusInput,
-  CrewTaskTextMode,
+import {
+  type CrewStatus,
+  type CrewStatusInput,
+  type CrewTaskTextMode,
+  crewStatusPageSize,
 } from "../../../shared/crew-status";
 import {
   HISTORY_PAGE,
@@ -431,13 +432,25 @@ export class CrewProjects {
     return this.enabled ? { ...result, project: selected.project } : result;
   }
 
-  /** Only the Fleet API asks for a `taskText` mode other than `ordinary`. */
-  public status(
-    input: CrewStatusInput = {},
+  /** Interactive callers need a bounded page and a ship-wide busy count. */
+  public status(input: CrewStatusInput = {}): CrewStatus {
+    const snapshot = this.snapshot(input);
+
+    return snapshot.members.length <= crewStatusPageSize
+      ? snapshot
+      : {
+          ...snapshot,
+          members: snapshot.members.slice(0, crewStatusPageSize),
+          truncated: true,
+        };
+  }
+
+  private snapshot(
+    input: CrewStatusInput,
     taskText: CrewTaskTextMode = "ordinary",
   ): CrewStatus {
     if (!this.enabled) {
-      return this.default.status(input, { taskText });
+      return this.default.status(input, { aggregate: true, taskText });
     }
 
     const pages = [...this.contexts].map(([project, engine]) => ({
@@ -450,16 +463,16 @@ export class CrewProjects {
     );
 
     return {
-      members: members.slice(0, 20),
+      members,
       total: pages.reduce((total, p) => total + p.status.total, 0),
-      truncated: members.length > 20 || pages.some((p) => p.status.truncated),
+      truncated: pages.some((p) => p.status.truncated),
       busy: pages.reduce((total, page) => total + page.status.busy, 0),
     };
   }
 
   public fleetStatus(input: FleetCrewStatusInput): FleetCrewStatus {
     const { taskText, ...filter } = input;
-    const status = this.status(filter, taskText ?? "ordinary");
+    const status = this.snapshot(filter, taskText ?? "ordinary");
 
     const contexts = status.members.flatMap(({ id, project }) => {
       const { options } = this.get(project ?? "default");

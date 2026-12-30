@@ -11,7 +11,7 @@ import {
 import type { MesijClient, MesijMessage } from "./mesij";
 import { CrewError } from "../pending";
 import type { JournalEntry } from "../reporting/journal";
-import type { CrewMember } from "../team";
+import type { CrewCapabilities, CrewMember } from "../team";
 import { crewTaskTextLimit } from "../../../shared/crew-status";
 
 type MessagingTask = {
@@ -81,10 +81,14 @@ type MailCaller = {
 
 /** Consumer view only; pass the same caller object, including host brands. */
 interface MessagingHost {
+  readonly policy: Pick<CrewCapabilities, "tasklessMail" | "nativeDelivery">;
   options: {
     namespace: string;
     captainSessionID?: string | undefined;
-    team: { captain: { id: string }; crew: CrewMember[] };
+    team: {
+      captain: { id: string };
+      crew: CrewMember[];
+    };
   };
   state: MessagingState;
   authorizeMail(caller: MailCaller): Promise<MailCaller>;
@@ -432,7 +436,9 @@ export class CrewMessaging {
         ? caller.sessionID
         : (reply?.captainID ??
           contextTask?.originCaptainID ??
-          (ircMember ? this.engine.options.captainSessionID : undefined) ??
+          (ircMember || this.engine.policy.tasklessMail
+            ? this.engine.options.captainSessionID
+            : undefined) ??
           (input.op === "inbox" ? "" : undefined));
 
     if (captainID === undefined) {
@@ -697,8 +703,8 @@ export class CrewMessaging {
         const storedRoute: MailRoute = { id: receipt.id, ...route };
         routes.save(storedRoute, message.key);
 
-        // A stored stargate_dm (never plain mail) can be copied to IRC by Stargate.
-        if (direct) {
+        // A human-controlled ship keeps both endpoints inbox-only.
+        if (direct && this.engine.policy.nativeDelivery) {
           this.engine.state.ircSessions.enqueue({
             id: receipt.id,
             from: {

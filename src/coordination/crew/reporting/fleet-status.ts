@@ -1,9 +1,9 @@
 import { isAbsolute } from "node:path";
 import { Schema } from "effect";
 import {
-  crewStatusSchema,
   crewStatusSchemaWith,
   crewTaskTextLimit,
+  crewTaskTextLimits,
 } from "../../../shared/crew-status";
 import {
   HISTORY_PAGE,
@@ -28,7 +28,7 @@ const metadata = exactStruct({
       role: Schema.optional(Schema.String.check(Schema.isMaxCodePoints(1000))),
       model: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
     }),
-  ).check(Schema.isMaxLength(20)),
+  ).check(Schema.isMaxLength(MAX_CREW_CONTEXTS)),
 });
 
 /**
@@ -55,21 +55,29 @@ export type FleetCrewStatusInput = typeof fleetCrewStatusInputSchema.Type;
 /** A member ID the plugin accepts; any other is never sent to it. */
 export const isFleetMember = Schema.is(agentIDSchema);
 
-const fullTextStatus = crewStatusSchemaWith({
-  summary: crewTaskTextLimit,
-  phase: crewTaskTextLimit,
-  progress: crewTaskTextLimit,
-}).status;
+const fleetStatus = crewStatusSchemaWith(
+  crewTaskTextLimits,
+  MAX_CREW_CONTEXTS,
+).status;
+
+const fullTextStatus = crewStatusSchemaWith(
+  {
+    summary: crewTaskTextLimit,
+    phase: crewTaskTextLimit,
+    progress: crewTaskTextLimit,
+  },
+  MAX_CREW_CONTEXTS,
+).status;
 
 /** Ordinary status, as every caller that does not ask for full text gets it. */
 export const fleetCrewStatusSchema = exactStruct({
-  status: crewStatusSchema,
+  status: fleetStatus,
   metadata,
 });
 
 /** Unredacted task text within the ordinary limits. */
 export const fleetCrewUnredactedStatusSchema = exactStruct({
-  status: crewStatusSchema,
+  status: fleetStatus,
   metadata,
   taskText: Schema.Literal("unredacted"),
 });

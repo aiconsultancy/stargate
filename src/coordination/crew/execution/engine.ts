@@ -24,10 +24,11 @@ import type {
   SessionSyntheticInput,
 } from "@opencode/client";
 import { Predicate, Result, Schema } from "effect";
-import type {
-  CrewStatus,
-  CrewStatusInput,
-  CrewTaskTextMode,
+import {
+  type CrewStatus,
+  type CrewStatusInput,
+  type CrewTaskTextMode,
+  crewStatusPageSize,
 } from "../../../shared/crew-status";
 import {
   type MaintenanceDrain,
@@ -56,7 +57,9 @@ import {
 } from "../../../automation/maintenance/update-notice";
 import {
   type CrewInput,
+  type CrewPolicy,
   crewInputSchema,
+  crewPolicy,
   crewTaskID,
   crewText,
 } from "../input/crew-tool-input";
@@ -427,6 +430,7 @@ export class CrewEngine {
     public readonly options: CrewOptions & {
       team: NonNullable<CrewOptions["team"]>;
     },
+    public readonly policy: CrewPolicy,
     public readonly state: CrewState,
     private readonly sessions: CrewSessions,
     private readonly mailer: Pick<MesijClient, "register" | "send" | "inbox">,
@@ -537,43 +541,45 @@ export class CrewEngine {
       ({ id }) => !input.member || input.member === id,
     );
 
-    // Aggregate callers need every active task, before either engine or router
-    // Pagination. Reuse that one snapshot for the visible rows as well.
-    const tasks = new Map(
-      members
-        .slice(0, options?.aggregate ? members.length : 20)
-        .map((member) => [member.id, this.state.activeTask(member.id)]),
-    );
+    // Fleet snapshots already have a configuration limit of MAX_CREW_CONTEXTS.
+    // Keep the smaller interactive page for ordinary tool calls.
+    const visible = options?.aggregate
+      ? members
+      : members.slice(0, crewStatusPageSize);
+
+    const rows = visible.map<CrewStatus["members"][number]>((member) => {
+      const peer = this.state.peer(member.id);
+      const task = this.state.activeTask(member.id);
+      const current = task && task.status !== "completed" ? task : null;
+
+      return {
+        id: member.id,
+        name: redactCredentials(member.name ?? member.id, 100),
+        backend: member.backend ? "pi-durable" : "opencode",
+        provisioned: peer?.status ?? "unprovisioned",
+        observed: !!current && !!member.backend && this.pi.observed(current),
+        current: current ? this.state.activity.task(current, taskText) : null,
+        ...this.state.activity.read(member.id, taskText),
+      };
+    });
 
     return {
-      members: members.slice(0, 20).map((member) => {
-        const peer = this.state.peer(member.id);
-        const task = tasks.get(member.id);
-        const current = task && task.status !== "completed" ? task : null;
-
-        return {
-          id: member.id,
-          name: redactCredentials(member.name ?? member.id, 100),
-          backend: member.backend ? "pi-durable" : "opencode",
-          provisioned: peer?.status ?? "unprovisioned",
-          observed: !!current && !!member.backend && this.pi.observed(current),
-          current: current ? this.state.activity.task(current, taskText) : null,
-          ...this.state.activity.read(member.id, taskText),
-        };
-      }),
+      members: rows,
       total: members.length,
-      truncated: members.length > 20,
+      truncated: members.length > rows.length,
       ...(options?.aggregate && {
-        busy: [...tasks.values()].filter(
-          (task) => task && task.status !== "completed",
-        ).length,
+        busy: rows.filter((row) => row.current !== null).length,
       }),
     };
   }
 
+  private automationSuspended(): boolean {
+    return !this.policy.automation || !!this.drain();
+  }
+
   private freeForDispatch(id: string): boolean {
     return (
-      !this.drain() &&
+      !this.automationSuspended() &&
       !this.state.controlled(id) &&
       this.state.queuedTasks(id).length === 0
     );
@@ -617,7 +623,7 @@ export class CrewEngine {
 
   /** A passive capacity check using the same quota policy as an actual start. */
   public async hasDispatchCapacity(signal: AbortSignal): Promise<boolean> {
-    if (this.drain()) {
+    if (this.automationSuspended()) {
       return false;
     }
 
@@ -724,10 +730,17 @@ export class CrewEngine {
       );
     }
 
-    const options = {
-      ...parsed.success,
-      team: parsed.success.team ?? defaultTeam,
-    };
+    const team = parsed.success.team ?? defaultTeam;
+
+    const policy = crewPolicy(team);
+
+    const options = !policy.automation
+      ? {
+          ...parsed.success,
+          team: { ...team, questionGateway: false },
+          completionWake: false,
+        }
+      : { ...parsed.success, team };
 
     // Missing worktrees are permitted, but existing symlink ancestors must not
     // Collapse separate configured paths into the same configuration tree.
@@ -793,6 +806,7 @@ export class CrewEngine {
 
     return new CrewEngine(
       options,
+      policy,
       state,
       sessions,
       mailer ??
@@ -1022,7 +1036,7 @@ export class CrewEngine {
   ): Promise<{ resumed: number; remaining: number }> {
     let resumed = 0;
 
-    if (!this.drain()) {
+    if (!this.automationSuspended()) {
       const workers = new Set<string>();
 
       for (const queued of this.state.drainQueued()) {
@@ -1278,8 +1292,11 @@ export class CrewEngine {
     text: string,
     delivery: "steer" | "queue",
   ): Promise<string> {
-    // A reply to an IRC session waits in its inbox: nothing prompts it.
-    if (this.state.ircSessions.crewID(route.recipient)) {
+    // Relay into durable mail only. Neither endpoint gains a new turn.
+    if (
+      !this.policy.nativeDelivery ||
+      this.state.ircSessions.crewID(route.recipient)
+    ) {
       return "inbox";
     }
 
@@ -1471,7 +1488,7 @@ export class CrewEngine {
           aliases: worker ? [] : ["captain"],
           backend: worker?.backend ? "pi-durable" : "opencode",
           mail: supported,
-          dm: supported ? ["steer", "queue"] : [],
+          dm: supported && this.policy.nativeDelivery ? ["steer", "queue"] : [],
           busyQueue: !!worker?.backend && supported,
         };
       },
@@ -1701,7 +1718,7 @@ export class CrewEngine {
     const deadline =
       input.op === "wait" ? this.waitNow() + this.waitWindowMs : 0;
 
-    let authorized = false;
+    let canCancelWait = false;
 
     try {
       await this.authorize(
@@ -1709,7 +1726,16 @@ export class CrewEngine {
           ? { ...caller, signal: AbortSignal.timeout(5000) }
           : caller,
       );
-      authorized = true;
+
+      // A captain's humanRequest flag is still agent input.
+      // Refuse waits before enabling cancellation, which can interrupt work.
+      if (!this.policy.allows(input)) {
+        throw new CrewError(
+          "Human-controlled crew use native OpenCode sessions. Inspect existing work or relay a message by mail.",
+        );
+      }
+
+      canCancelWait = input.op === "wait";
 
       if (input.op === "roster") {
         return { status: "roster", members: this.roster() };
@@ -1809,7 +1835,7 @@ export class CrewEngine {
         return { status: "compaction-admitted" };
       }
 
-      let task = this.ownedCaptainTask(input.taskID, caller);
+      const task = this.ownedCaptainTask(input.taskID, caller);
 
       if (input.op === "wait") {
         caller.signal.throwIfAborted();
@@ -1825,25 +1851,14 @@ export class CrewEngine {
       }
 
       if (input.op === "status") {
-        if (task.status === "queued") {
-          task = await this.promote(task, caller);
-        }
-
-        await this.observeResumeReceipts(task, caller);
-        const recovered = await this.reconcileResult(task, caller);
-
-        return {
-          status: recovered.task.status,
-          ...recovered,
-          notices: this.state.notices(task.id, 0),
-        };
+        return await this.captainTaskStatus(task, caller);
       }
 
       return await this.wait(task, input.afterNoticeID, caller, deadline);
     } catch (error) {
       if (
         input.op === "wait" &&
-        authorized &&
+        canCancelWait &&
         caller.agent === this.options.team.captain.id &&
         caller.signal.aborted
       ) {
@@ -1860,6 +1875,31 @@ export class CrewEngine {
         "Crew operation unavailable. Inspect OpenCode and crew state; raw SDK details withheld.",
       );
     }
+  }
+
+  private async captainTaskStatus(
+    stored: CrewTask,
+    caller: CrewCaller,
+  ): Promise<CrewResult> {
+    if (!this.policy.automation) {
+      return {
+        status: stored.status,
+        task: stored,
+        notices: this.state.notices(stored.id, 0),
+      };
+    }
+
+    const task =
+      stored.status === "queued" ? await this.promote(stored, caller) : stored;
+
+    await this.observeResumeReceipts(task, caller);
+    const recovered = await this.reconcileResult(task, caller);
+
+    return {
+      status: recovered.task.status,
+      ...recovered,
+      notices: this.state.notices(task.id, 0),
+    };
   }
 
   public async captain(callerInput: CrewCaller): Promise<void> {
@@ -2174,6 +2214,12 @@ export class CrewEngine {
     const caller = this.logicalCaller(callerInput);
     await this.captain(caller);
 
+    if (!this.policy.captainControl) {
+      throw new CrewError(
+        "Human-controlled crew manage their own OpenCode sessions.",
+      );
+    }
+
     if (this.member(crewID).backend) {
       throw new CrewError(
         "Pi worker compaction and live model switching are not supported.",
@@ -2400,6 +2446,12 @@ export class CrewEngine {
   }
 
   public async verifyPublicationTurn(task: CrewTask, caller: CrewCaller) {
+    if (!this.policy.captainControl) {
+      throw new CrewError(
+        "Human-controlled crew cannot publish with a captain's task grant.",
+      );
+    }
+
     const { messageID } = caller;
 
     if (!messageID) {
@@ -3725,7 +3777,7 @@ export class CrewEngine {
   private async promote(task: CrewTask, caller: CrewCaller): Promise<CrewTask> {
     caller.signal.throwIfAborted();
 
-    if (this.drain()) {
+    if (this.automationSuspended()) {
       return task;
     }
 

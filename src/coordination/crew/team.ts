@@ -79,7 +79,11 @@ const historyAPISchema = Schema.Union([
   settingsStruct({ socketPath: normalisedSocketPath }),
 ]);
 
+/** Installer capability marker for the liaison-only crew policy. */
+export const HUMAN_CONTROLLED_CREW_VERSION = 1;
+
 export const teamSchema = settingsStruct({
+  humanControlled: Schema.optional(Schema.Boolean),
   captain: agentSchema,
   historyScope: Schema.optional(Schema.Literals(["team", "project", "server"])),
   toolAccess: Schema.optional(Schema.Literals(["curated", "direct"])),
@@ -147,6 +151,18 @@ export const teamSchema = settingsStruct({
     }
 
     for (const [index, member] of team.crew.entries()) {
+      if (
+        team.humanControlled &&
+        (member.scheduling !== "human" || member.backend)
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["crew", index],
+          message:
+            "Human-controlled ships require OpenCode crew with scheduling set to human.",
+        });
+      }
+
       if (ids.has(member.id)) {
         context.addIssue({
           code: "custom",
@@ -202,6 +218,14 @@ export const teamSchema = settingsStruct({
 );
 
 export type Team = typeof teamSchema.Type;
+
+/** Shared capabilities used at separate tool, messaging and RPC boundaries. */
+export type CrewCapabilities = Readonly<{
+  automation: boolean;
+  captainControl: boolean;
+  nativeDelivery: boolean;
+  tasklessMail: boolean;
+}>;
 
 export type CrewMember = Team["crew"][number];
 

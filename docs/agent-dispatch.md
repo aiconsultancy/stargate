@@ -87,6 +87,36 @@ signals scheduling intent. It does not authenticate a person, change session
 access or authorise a GitHub operation. For interactive changes, see
 [publication hand-off](agents/default-opencode.md#interactive-publication-hand-off).
 
+## Human-controlled ships
+
+Use this option when people operate every crew session directly in OpenCode.
+It defaults to off. Set `team.humanControlled` to `true`, set every member’s
+`scheduling` to `"human"` and use OpenCode for all slots. Keep the captain
+session pinned so crew can initiate mail outside a task. On the rear admiral,
+include the captain’s IRC account in `agentDispatch.humanDirectedCaptains`
+to skip Ready offers before the capacity check.
+
+The captain acts as a liaison. During ordinary turns the captain can inspect
+work, read history and report progress or blockers. `ensure` can provision
+sessions without starting work. Mail and direct messages stay in the inbox
+without prompting either side or copying the message to IRC. The roster’s
+empty `dm` list means there are no native delivery modes. Operators keep
+their native session access.
+
+The ship offers no dispatch capacity. Even `humanRequest: true` cannot
+assign or queue work, grant publication or start a hand-off. Captain
+controls cannot answer crew forms, change models, compact, interrupt or
+take over sessions. Operators publish through their approved human workflow.
+This mode adds no reporting turns. The existing channel status setting
+controls [initial briefings](subspace-agents.md#channel-status).
+
+Finish old assignments and empty queues before switching. Keep member IDs,
+worktrees and state unchanged. A switch preserves pending work. Status
+checks and maintenance release leave queued tasks in place. An assignment
+already in progress can still show as running after a native turn finishes.
+Only its assigned worker can record completion in this mode. Review remaining
+work with the operator before restoring the previous policy.
+
 ## Waiting on a person
 
 Assignment requests, reminders, legacy assignment notices and Ready offers

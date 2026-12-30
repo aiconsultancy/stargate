@@ -82,9 +82,6 @@ async function fixture() {
         captain: { ...defaultTeam.captain, agent: "native-captain" },
       },
     },
-    get state() {
-      return state;
-    },
     async captain(caller: CrewCaller) {
       if (caller.agent !== defaultTeam.captain.id) {
         throw new CrewError("Captain required");
@@ -101,9 +98,16 @@ async function fixture() {
     persisted = false,
     enableWhenMissing?: () => boolean,
     onUnavailable?: () => void,
+    captainControl = true,
   ) =>
     new CrewQuestions(
-      authority,
+      {
+        ...authority,
+        policy: { captainControl },
+        get state() {
+          return state;
+        },
+      },
       async () => {
         reads++;
 
@@ -162,6 +166,7 @@ async function fixture() {
   return {
     directory,
     state: () => state,
+    operatorBridge: () => bridge(false, undefined, undefined, false),
     task,
     question,
     notices,
@@ -222,6 +227,24 @@ test("routes one durable native offer to the originating captain, never Slack", 
 
   expect(result).toEqual({ outcome: "answered" });
   expect(f.replies).toEqual([{ q0: "green" }]);
+});
+
+test("human-controlled switch leaves existing native questions with the operator", async () => {
+  const f = await fixture();
+  await f.bridge().poll(signal);
+  const offer = f.state().crewQuestionOffers(f.task.id)[0];
+  expect(offer).toBeDefined();
+  const reads = f.reads();
+  await f.reopen();
+  const bridge = f.operatorBridge();
+
+  await expect(
+    bridge.run({ op: "cancel", token: offer?.token }, f.caller),
+  ).rejects.toThrow("no longer active");
+  f.advance();
+  await bridge.poll(signal);
+  expect(f.reads()).toBe(reads);
+  expect(f.replies).toHaveLength(0);
 });
 
 test("disabled bridge does not connect, notify or answer", async () => {

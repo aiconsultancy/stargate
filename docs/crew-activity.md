@@ -38,7 +38,8 @@ input records. Recognized credentials are redacted before persistence and
 display. Do not put secrets in assignments or visible answers: redaction cannot
 identify all secrets.
 
-The roster shows at most 20 members; a direct member query can select an omitted
+The Fleet API includes all configured contexts (up to 50). The interactive
+roster shows at most 20 members; a direct member query can select an omitted
 member. Each detail view shows the first five queued tasks and eight recent
 outcomes, with total counts and explicit truncation notices. Private status
 metadata retains active and queued tasks plus 12 recent tasks per member.

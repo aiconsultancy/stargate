@@ -1312,15 +1312,15 @@ test("a crew diff reads only a configured member's worktree", async () => {
   }
 });
 
-test("aggregate activity includes busy workers after the twenty-row project page", async () => {
-  const f = await fixture(18);
+test("fleet status and checkout metadata include every configured project context", async () => {
+  const f = await fixture(12);
   const projects = await CrewProjects.open(f.options, f.factory);
 
   try {
     await projects.run(
       {
         op: "dispatch",
-        crew: "worker18",
+        crew: "worker12",
         project: "stargate",
         text: "Work after the status page",
       },
@@ -1331,10 +1331,21 @@ test("aggregate activity includes busy workers after the twenty-row project page
       projects.status(),
     );
 
-    expect(status.total).toBe(36);
+    expect(status.total).toBe(24);
     expect(status.members).toHaveLength(20);
     expect(status.truncated).toBe(true);
     expect(status.members.filter((member) => member.current)).toHaveLength(0);
+
+    const snapshot = Schema.decodeUnknownSync(fleetCrewStatusSchema)(
+      projects.fleetStatus({}),
+    );
+
+    expect(snapshot.metadata.contexts).toHaveLength(24);
+    expect(snapshot.metadata.contexts.at(-1)).toMatchObject({
+      member: "worker12",
+      project: "stargate",
+    });
+    expect(snapshot.status.members.at(-1)?.current).not.toBeNull();
     expect(status.busy).toBe(1);
     expect(
       Result.isSuccess(
@@ -1383,9 +1394,16 @@ test("engine aggregate counts member twenty-one before its own page limit and re
 
     expect(status.total).toBe(42);
     expect(status.members).toHaveLength(20);
-    expect(status.members.every((member) => member.current === null)).toBe(
-      true,
+    expect(status.truncated).toBe(true);
+    expect(status.members.filter((member) => member.current)).toHaveLength(0);
+
+    const full = Schema.decodeUnknownSync(fleetCrewStatusSchema)(
+      projects.fleetStatus({}),
     );
+
+    expect(full.status.members).toHaveLength(42);
+    expect(full.status.busy).toBe(1);
+    expect(full.status.truncated).toBe(false);
     expect(status.busy).toBe(1);
     expect(projects.status({ member: "worker21" }).busy).toBe(1);
     const calls = f.creations.length;
