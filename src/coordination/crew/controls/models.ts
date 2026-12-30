@@ -264,6 +264,17 @@ export class CrewModels {
     try {
       caller.signal.throwIfAborted();
 
+      if (
+        this.authority.options.team.humanControlled &&
+        input.op !== "get" &&
+        input.op !== "list" &&
+        input.op !== "inspect"
+      ) {
+        throw new CrewError(
+          "Human-controlled ships use read-only model tools.",
+        );
+      }
+
       if (input.op === "get") {
         if (input.target === "captain") {
           await this.authority.captain(caller);

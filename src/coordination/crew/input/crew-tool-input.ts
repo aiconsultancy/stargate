@@ -134,6 +134,24 @@ export const crewInputSchema = Schema.Unknown.check(
 
 export type CrewInput = typeof crewInputSchema.Type;
 
+// Workspace reads status, a diff and a fingerprint. Stash and reset are
+// Separate operations. Complete still requires the worker's owned task.
+const humanCrewOperations = new Set<CrewInput["op"]>([
+  "roster",
+  "ensure",
+  "workspace",
+  "inspect",
+  "status",
+  "complete",
+]);
+
+export function allowedOnHumanShip(input: CrewInput): boolean {
+  return (
+    humanCrewOperations.has(input.op) &&
+    (input.op !== "inspect" || !input.requestStatus)
+  );
+}
+
 export { crewTaskID, crewText };
 
 /** Crew-only SDK object envelope; top-level branch defaults stay in the handler. */

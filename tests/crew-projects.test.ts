@@ -1332,9 +1332,9 @@ test("fleet status and checkout metadata include every configured project contex
     );
 
     expect(status.total).toBe(24);
-    expect(status.members).toHaveLength(24);
-    expect(status.truncated).toBe(false);
-    expect(status.members.filter((member) => member.current)).toHaveLength(1);
+    expect(status.members).toHaveLength(20);
+    expect(status.truncated).toBe(true);
+    expect(status.members.filter((member) => member.current)).toHaveLength(0);
 
     const snapshot = Schema.decodeUnknownSync(fleetCrewStatusSchema)(
       projects.fleetStatus({}),
@@ -1393,9 +1393,17 @@ test("engine aggregate counts member twenty-one before its own page limit and re
     );
 
     expect(status.total).toBe(42);
-    expect(status.members).toHaveLength(42);
-    expect(status.truncated).toBe(false);
-    expect(status.members.filter((member) => member.current)).toHaveLength(1);
+    expect(status.members).toHaveLength(20);
+    expect(status.truncated).toBe(true);
+    expect(status.members.filter((member) => member.current)).toHaveLength(0);
+
+    const full = Schema.decodeUnknownSync(fleetCrewStatusSchema)(
+      projects.fleetStatus({}),
+    );
+
+    expect(full.status.members).toHaveLength(42);
+    expect(full.status.busy).toBe(1);
+    expect(full.status.truncated).toBe(false);
     expect(status.busy).toBe(1);
     expect(projects.status({ member: "worker21" }).busy).toBe(1);
     const calls = f.creations.length;
@@ -1428,7 +1436,7 @@ test("engine aggregate counts member twenty-one before its own page limit and re
     expect(fleet.ships[0]?.crew).toEqual({
       total: 42,
       busy: 1,
-      people: { total: 21, busy: 1 },
+      people: { total: 20, busy: 0, partial: true },
     });
     expect(f.creations).toHaveLength(calls);
   } finally {

@@ -3,6 +3,15 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CrewMember } from "./team";
 
+export const liaisonInstructions = {
+  system:
+    "On this human-controlled ship, act only as a liaison. Decline work offers. During ordinary turns, report verified progress and blockers from session history and relay messages by mail. Leave assignments, questions, publication, checkpointing and session control to operators. Never prompt workers for a report or take over their work.",
+  dm: "Relay durable mail. Delivery to human-controlled crew and their captain is inbox-only. No turn is started.",
+  crew: "Human-controlled ship. Captain is a liaison. Use roster, ensure, inspect without requestStatus, read-only workspace inspection and status for existing sessions and tasks. Read history and relay mail. Never assign, interrupt, publish or take over work, even with humanRequest. Only the assigned worker may complete an earlier task.",
+  model:
+    "Read models with get, list and inspect. Only operators control crew models through OpenCode.",
+};
+
 export function managedPrompt(text: string) {
   const start = "<!-- STARGATE:START -->";
   const end = "<!-- STARGATE:END -->";

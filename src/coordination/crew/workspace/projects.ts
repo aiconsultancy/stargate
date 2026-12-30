@@ -431,9 +431,21 @@ export class CrewProjects {
     return this.enabled ? { ...result, project: selected.project } : result;
   }
 
-  /** Only the Fleet API asks for a `taskText` mode other than `ordinary`. */
-  public status(
-    input: CrewStatusInput = {},
+  /** Interactive callers need a bounded page and a ship-wide busy count. */
+  public status(input: CrewStatusInput = {}): CrewStatus {
+    const snapshot = this.snapshot(input);
+
+    return snapshot.members.length <= 20
+      ? snapshot
+      : {
+          ...snapshot,
+          members: snapshot.members.slice(0, 20),
+          truncated: true,
+        };
+  }
+
+  private snapshot(
+    input: CrewStatusInput,
     taskText: CrewTaskTextMode = "ordinary",
   ): CrewStatus {
     if (!this.enabled) {
@@ -459,7 +471,7 @@ export class CrewProjects {
 
   public fleetStatus(input: FleetCrewStatusInput): FleetCrewStatus {
     const { taskText, ...filter } = input;
-    const status = this.status(filter, taskText ?? "ordinary");
+    const status = this.snapshot(filter, taskText ?? "ordinary");
 
     const contexts = status.members.flatMap(({ id, project }) => {
       const { options } = this.get(project ?? "default");

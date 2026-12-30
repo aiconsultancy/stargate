@@ -2110,6 +2110,21 @@ test("human-controlled ships require explicit human scheduling for every session
       ),
     }),
   ).toThrow("Human-controlled");
+  expect(() =>
+    decode({
+      ...humanTeam(),
+      crew: [
+        {
+          ...humanTeam().crew[0],
+          backend: {
+            type: "pi-durable",
+            model: "openai/opencode-go/deepseek-v4.1-flash",
+            tools: "coding",
+          },
+        },
+      ],
+    }),
+  ).toThrow("Human-controlled");
 });
 
 test("human-controlled crew allow passive inspection and provision sessions without dispatch or control", async () => {
@@ -2119,7 +2134,15 @@ test("human-controlled crew allow passive inspection and provision sessions with
     expect(await f.engine.hasDispatchCapacity(f.captain().signal)).toBe(false);
     const dispatch = { op: "dispatch", crew: "mario", text: "Perform work" };
 
+    const expected = {
+      head: "a".repeat(40),
+      fingerprint: "b".repeat(64),
+      taskID: null,
+    };
+
     for (const input of [
+      { op: "stash", crew: "mario", expected },
+      { op: "reset", crew: "mario", expected, acknowledgeDiscard: true },
       dispatch,
       { ...dispatch, humanRequest: true },
       { ...dispatch, humanRequest: true, queue: true },
@@ -2183,8 +2206,41 @@ test("human-controlled crew allow passive inspection and provision sessions with
     expect(await f.engine.mail({ op: "inbox" }, f.captain())).toMatchObject({
       messages: [{ text: "Question from the operator" }],
     });
+    expect(f.engine.ircOutbox({ after: 0, limit: 10 })).toEqual({
+      items: [],
+      latest: 0,
+    });
     expect(f.calls).toEqual([{ method: "create", sessionID: id }]);
     expect(f.busy.has(id)).toBe(true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("human-controlled model tools are read-only even for the pinned captain", async () => {
+  const f = await fixture(humanTeam(), undefined, true);
+
+  try {
+    const models = effortModels(f);
+    const change = { op: "switch", providerID: "openai-proxy", id: "model" };
+
+    for (const input of [
+      change,
+      { ...change, target: "captain", compactFirst: true },
+      { ...change, target: "mario" },
+      { op: "effort", target: "mario", variant: "high" },
+    ]) {
+      await expect(models.tool.run(input, f.captain())).rejects.toThrow(
+        "Human-controlled",
+      );
+    }
+
+    expect(f.calls).toEqual([]);
+    expect(models.writes()).toBe(0);
+    expect(models.catalogues()).toBe(0);
+    expect(await models.tool.run({ op: "list" }, f.captain())).toMatchObject({
+      models: [{ id: "model" }],
+    });
   } finally {
     await f.close();
   }
@@ -2223,15 +2279,54 @@ test("human-controlled upgrade retains existing work and never promotes pre-swit
       { drainRunID: "drain-fixture" },
     );
 
+    const stop = new AbortController();
+    let reads = 0;
+
+    const sessions: CrewSessions = {
+      ...f.client,
+      async get(input, request) {
+        if (request?.signal === stop.signal && ++reads === 2) {
+          stop.abort();
+          stop.signal.throwIfAborted();
+        }
+
+        return f.client.get(input, request);
+      },
+    };
+
     const engine = await CrewEngine.open(
-      { ...f.options, team: humanTeam(), completionWake: true },
-      f.client,
+      {
+        ...f.options,
+        team: { ...humanTeam(), questionGateway: true },
+        completionWake: true,
+      },
+      sessions,
       f.mailer,
       f.agents,
     );
 
     try {
       const calls = [...f.calls];
+      const original = structuredClone(f.sessions.get(peer.sessionID));
+      expect(engine.options.completionWake).toBe(false);
+      expect(engine.options.team.questionGateway).toBe(false);
+      await engine.run({ op: "ensure", crew: "mario" }, captain);
+      expect(engine.state.peer("mario")).toEqual(peer);
+      expect(f.sessions.get(peer.sessionID)).toEqual(original);
+      await expect(
+        engine.run(
+          { op: "complete", taskID: active.id, result: "Claimed by captain" },
+          captain,
+        ),
+      ).rejects.toThrow("Only the assigned worker");
+      await expect(
+        engine.run(
+          { op: "status", taskID: active.id },
+          f.captain(undefined, stop.signal),
+        ),
+      ).rejects.toThrow();
+      expect(stop.signal.aborted).toBe(true);
+      expect(f.busy.has(peer.sessionID)).toBe(true);
       await expect(
         engine.run(
           { op: "wait", taskID: active.id },

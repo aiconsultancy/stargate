@@ -703,8 +703,8 @@ export class CrewMessaging {
         const storedRoute: MailRoute = { id: receipt.id, ...route };
         routes.save(storedRoute, message.key);
 
-        // A stored stargate_dm (never plain mail) can be copied to IRC by Stargate.
-        if (direct) {
+        // A human-controlled ship keeps both endpoints inbox-only.
+        if (direct && !this.engine.options.team.humanControlled) {
           this.engine.state.ircSessions.enqueue({
             id: receipt.id,
             from: {

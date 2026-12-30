@@ -73,7 +73,10 @@ export type CrewTaskTextLimits = {
 };
 
 /** Crew status, with the given task text limits. */
-export function crewStatusSchemaWith(limits: CrewTaskTextLimits) {
+export function crewStatusSchemaWith(
+  limits: CrewTaskTextLimits,
+  memberLimit = 20,
+) {
   const task = exactStruct({
     id: field(maxCodePoints(100)),
     status: field(
@@ -125,7 +128,7 @@ export function crewStatusSchemaWith(limits: CrewTaskTextLimits) {
   const status = exactStruct({
     members: field(
       Schema.mutable(Schema.Array(member)).check(
-        Schema.isMaxLength(MAX_CREW_CONTEXTS),
+        Schema.isMaxLength(memberLimit),
       ),
     ),
     total: field(count),

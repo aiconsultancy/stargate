@@ -56,6 +56,7 @@ import {
 } from "../../../automation/maintenance/update-notice";
 import {
   type CrewInput,
+  allowedOnHumanShip,
   crewInputSchema,
   crewTaskID,
   crewText,
@@ -567,9 +568,13 @@ export class CrewEngine {
     };
   }
 
+  private automationSuspended(): boolean {
+    return !!this.options.team.humanControlled || !!this.drain();
+  }
+
   private freeForDispatch(id: string): boolean {
     return (
-      !this.drain() &&
+      !this.automationSuspended() &&
       !this.state.controlled(id) &&
       this.state.queuedTasks(id).length === 0
     );
@@ -613,7 +618,7 @@ export class CrewEngine {
 
   /** A passive capacity check using the same quota policy as an actual start. */
   public async hasDispatchCapacity(signal: AbortSignal): Promise<boolean> {
-    if (this.options.team.humanControlled || this.drain()) {
+    if (this.automationSuspended()) {
       return false;
     }
 
@@ -720,10 +725,15 @@ export class CrewEngine {
       );
     }
 
-    const options = {
-      ...parsed.success,
-      team: parsed.success.team ?? defaultTeam,
-    };
+    const team = parsed.success.team ?? defaultTeam;
+
+    const options = team.humanControlled
+      ? {
+          ...parsed.success,
+          team: { ...team, questionGateway: false },
+          completionWake: false,
+        }
+      : { ...parsed.success, team };
 
     // Missing worktrees are permitted, but existing symlink ancestors must not
     // Collapse separate configured paths into the same configuration tree.
@@ -1018,7 +1028,7 @@ export class CrewEngine {
   ): Promise<{ resumed: number; remaining: number }> {
     let resumed = 0;
 
-    if (!this.drain()) {
+    if (!this.automationSuspended()) {
       const workers = new Set<string>();
 
       for (const queued of this.state.drainQueued()) {
@@ -1703,7 +1713,7 @@ export class CrewEngine {
     const deadline =
       input.op === "wait" ? this.waitNow() + this.waitWindowMs : 0;
 
-    let authorized = false;
+    let canCancelWait = false;
 
     try {
       await this.authorize(
@@ -1714,21 +1724,13 @@ export class CrewEngine {
 
       // A captain's humanRequest flag is still agent input.
       // Refuse waits before enabling cancellation, which can interrupt work.
-      if (
-        this.options.team.humanControlled &&
-        input.op !== "roster" &&
-        input.op !== "ensure" &&
-        input.op !== "workspace" &&
-        !(input.op === "inspect" && !input.requestStatus) &&
-        input.op !== "status" &&
-        input.op !== "complete"
-      ) {
+      if (this.options.team.humanControlled && !allowedOnHumanShip(input)) {
         throw new CrewError(
           "Human-controlled crew use native OpenCode sessions. Inspect existing work or relay a message by mail.",
         );
       }
 
-      authorized = true;
+      canCancelWait = input.op === "wait";
 
       if (input.op === "roster") {
         return { status: "roster", members: this.roster() };
@@ -1851,7 +1853,7 @@ export class CrewEngine {
     } catch (error) {
       if (
         input.op === "wait" &&
-        authorized &&
+        canCancelWait &&
         caller.agent === this.options.team.captain.id &&
         caller.signal.aborted
       ) {
@@ -3770,7 +3772,7 @@ export class CrewEngine {
   private async promote(task: CrewTask, caller: CrewCaller): Promise<CrewTask> {
     caller.signal.throwIfAborted();
 
-    if (this.options.team.humanControlled || this.drain()) {
+    if (this.automationSuspended()) {
       return task;
     }
 
@@ -4245,12 +4247,7 @@ export class CrewEngine {
   public async pollCompletionWakes(signal: AbortSignal) {
     const pin = this.options.captainSessionID;
 
-    if (
-      this.options.team.humanControlled ||
-      !pin ||
-      !this.options.completionWake ||
-      this.drain()
-    ) {
+    if (!pin || !this.options.completionWake || this.drain()) {
       return;
     }
 
