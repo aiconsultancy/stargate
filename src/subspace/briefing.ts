@@ -68,10 +68,22 @@ const action = Schema.Struct({
   kind: Schema.Literals(["question", "approval", "merge", "review"]),
   title: Schema.String,
   reference: Schema.String,
+  threadRootId: Schema.optional(
+    Schema.NullOr(
+      Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/u)),
+    ),
+  ),
   assigneeId: id,
   reviewerLogin: Schema.optional(Schema.String),
   urgent: Schema.optional(Schema.Boolean),
-});
+}).check(
+  Schema.makeFilter(
+    (item) =>
+      !item.threadRootId ||
+      (item.reference === "channel" &&
+        (item.kind === "question" || item.kind === "approval")),
+  ),
+);
 
 const draft = Schema.Struct({
   ...fence,
@@ -98,6 +110,9 @@ function sameRequest(prior: typeof action.Type, current: typeof action.Type) {
     prior.id === current.id &&
     prior.kind === current.kind &&
     prior.reference === current.reference &&
+    (!prior.threadRootId ||
+      !current.threadRootId ||
+      prior.threadRootId === current.threadRootId) &&
     prior.assigneeId === current.assigneeId &&
     prior.reviewerLogin === current.reviewerLogin
   );
@@ -961,6 +976,19 @@ export class BriefingOutbox {
       }
 
       const { replaces: _, discard: _discard, ...briefing } = value;
+
+      // Preserve unsent roots when an older client reconciles a queued draft.
+      if (briefing.actions && pending?.briefing.actions) {
+        const roots = new Map(
+          pending.briefing.actions.map((a) => [a.id, a.threadRootId]),
+        );
+
+        briefing.actions = briefing.actions.map((a) => {
+          const root = roots.get(a.id);
+
+          return root && !a.threadRootId ? { ...a, threadRootId: root } : a;
+        });
+      }
 
       // Record resumption with the ordinary publication. A preflight
       // Cancelled during a disk write cannot retire a durable urgent fence.

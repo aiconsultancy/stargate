@@ -65,6 +65,7 @@ test.each([false, true])(
     expect(reminder).toContain("once in actions");
     expect(reminder).toContain("corrected question with a new ID");
     expect(reminder).toContain("exact issue key");
+    expect(reminder).toContain("threadRootId");
     expect(reminder).toContain("linked PR");
     expect(reminder).toContain("presence check briefly");
     expect(f.sent).toHaveLength(1);
@@ -670,4 +671,52 @@ test("discarding the last held, unregistered action clears only the private queu
   await renew();
   expect(f.sent).toHaveLength(2);
   expect(JSON.parse(f.sent[1] ?? "").expectedOfficerId).toBe(f.actor.userId);
+});
+
+test("an IRC thread link survives a held request and legacy reconciliation", async () => {
+  const f = await fixture();
+  await f.read();
+  const linked = { ...draft.actions[0], threadRootId: "root_1-A" };
+  f.state.status = 503;
+  expect((await f.write({ ...draft, actions: [linked] })).status).toBe(503);
+  expect(JSON.parse(f.sent[0] ?? "{}").briefing.actions).toEqual([linked]);
+  const pending = JSON.parse((await f.read()).body).pending;
+  const replacement = { ...draft, replaces: pending.token };
+  f.state.status = 200;
+  expect(
+    (
+      await f.write({
+        ...replacement,
+        actions: [{ ...linked, threadRootId: "other" }],
+      })
+    ).status,
+  ).toBe(503);
+  expect(f.sent).toHaveLength(1);
+  expect((await f.write(replacement)).status).toBe(200);
+  expect(JSON.parse(f.sent.at(-1) ?? "{}").briefing.actions).toEqual([linked]);
+});
+
+test("only channel asks can carry a bounded IRC root", async () => {
+  const f = await fixture();
+  await f.read();
+  const item = { ...draft.actions[0], threadRootId: "root" };
+
+  for (const patch of [
+    { reference: "PROJECT-1" },
+    { kind: "merge" },
+    { kind: "review" },
+    { threadRootId: "" },
+    { threadRootId: "#other/root" },
+    { threadRootId: "x".repeat(129) },
+  ]) {
+    expect(
+      (await f.write({ ...draft, actions: [{ ...item, ...patch }] })).status,
+    ).toBe(503);
+  }
+
+  expect(f.sent).toHaveLength(0);
+  expect(
+    (await f.write({ ...draft, actions: [{ ...item, kind: "question" }] }))
+      .status,
+  ).toBe(200);
 });

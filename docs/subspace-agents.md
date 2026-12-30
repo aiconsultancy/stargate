@@ -172,6 +172,13 @@ Supply the following fields in one object.
   For `merge` and `review`, use `owner/repo#number` linked to a referenced
   issue. Supply `reviewerLogin` for reviews. For `approval` and `question`,
   use a referenced issue key or the literal `channel` for untracked work.
+  For a channel request that comes from an IRC thread in this same
+  channel, set `threadRootId` to its server message ID. Use the source
+  field `r` for replies, or `t` for the original message. Only use a known
+  root with 1 to 128 ASCII letters, digits, hyphens or underscores. Do not
+  copy the current turn's ID for unrelated requests. Leave the field out
+  when unsure. Omission preserves a saved root. Never retarget a request.
+  Update the briefing API before enabling thread links on the gateway.
   Start each title with the action needed. If a separate issue tracks a
   rollout check, link directly to that check.
   Reuse existing requests. Decisions appear automatically. Let the API
