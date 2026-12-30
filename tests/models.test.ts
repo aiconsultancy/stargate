@@ -16,6 +16,7 @@ function fixture() {
   let current = { providerID: "openai-proxy", id: "old" };
 
   const authority: ModelAuthority = {
+    policy: { captainControl: true },
     options: {
       captainDirectory: "/captain",
       worktrees: { mario: "/crew/mario" },

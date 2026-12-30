@@ -22,7 +22,7 @@
   - `trustedRemoteAuthors` lets local captains squash-merge PRs from another fleet's captain Apps in one repository, matched on App login and bot user ID. See [agent profiles](docs/agents/agent-profiles.md).
   - `team.humanControlled` keeps [human-controlled ships](docs/agent-dispatch.md#human-controlled-ships) under direct operator control. Captains can inspect and relay messages without assigning work or waking sessions.
   - `team.crew[].scheduling` defaults to `shared`. Choose `human` to reserve a worker for explicit requests. `agentDispatch.humanDirectedCaptains` defaults to no exclusions and keeps listed captains out of automatic Ready offers.
-- Default changes: none.
+- Default changes: Fleet status now includes up to 50 configured crew and project combinations on every ship. Interactive rosters keep the 20-row page. Upgrade the gateway and OpenCode plugin together. Human control defaults to off.
 - Enabled by default: none.
 
 ### Changes

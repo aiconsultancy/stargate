@@ -112,8 +112,10 @@ controls [initial briefings](subspace-agents.md#channel-status).
 
 Finish old assignments and empty queues before switching. Keep member IDs,
 worktrees and state unchanged. A switch preserves pending work. Status
-checks and maintenance release leave queued tasks in place. If work remains,
-review it with the operator before restoring the previous policy.
+checks and maintenance release leave queued tasks in place. An assignment
+already in progress can still show as running after a native turn finishes.
+Only its assigned worker can record completion in this mode. Review remaining
+work with the operator before restoring the previous policy.
 
 ## Waiting on a person
 

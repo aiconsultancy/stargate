@@ -1,10 +1,11 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Predicate, Result, Schema } from "effect";
-import type {
-  CrewStatus,
-  CrewStatusInput,
-  CrewTaskTextMode,
+import {
+  type CrewStatus,
+  type CrewStatusInput,
+  type CrewTaskTextMode,
+  crewStatusPageSize,
 } from "../../../shared/crew-status";
 import {
   HISTORY_PAGE,
@@ -435,11 +436,11 @@ export class CrewProjects {
   public status(input: CrewStatusInput = {}): CrewStatus {
     const snapshot = this.snapshot(input);
 
-    return snapshot.members.length <= 20
+    return snapshot.members.length <= crewStatusPageSize
       ? snapshot
       : {
           ...snapshot,
-          members: snapshot.members.slice(0, 20),
+          members: snapshot.members.slice(0, crewStatusPageSize),
           truncated: true,
         };
   }

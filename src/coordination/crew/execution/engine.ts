@@ -24,10 +24,11 @@ import type {
   SessionSyntheticInput,
 } from "@opencode/client";
 import { Predicate, Result, Schema } from "effect";
-import type {
-  CrewStatus,
-  CrewStatusInput,
-  CrewTaskTextMode,
+import {
+  type CrewStatus,
+  type CrewStatusInput,
+  type CrewTaskTextMode,
+  crewStatusPageSize,
 } from "../../../shared/crew-status";
 import {
   type MaintenanceDrain,
@@ -56,8 +57,9 @@ import {
 } from "../../../automation/maintenance/update-notice";
 import {
   type CrewInput,
-  allowedOnHumanShip,
+  type CrewPolicy,
   crewInputSchema,
+  crewPolicy,
   crewTaskID,
   crewText,
 } from "../input/crew-tool-input";
@@ -428,6 +430,7 @@ export class CrewEngine {
     public readonly options: CrewOptions & {
       team: NonNullable<CrewOptions["team"]>;
     },
+    public readonly policy: CrewPolicy,
     public readonly state: CrewState,
     private readonly sessions: CrewSessions,
     private readonly mailer: Pick<MesijClient, "register" | "send" | "inbox">,
@@ -540,7 +543,9 @@ export class CrewEngine {
 
     // Fleet snapshots already have a configuration limit of MAX_CREW_CONTEXTS.
     // Keep the smaller interactive page for ordinary tool calls.
-    const visible = options?.aggregate ? members : members.slice(0, 20);
+    const visible = options?.aggregate
+      ? members
+      : members.slice(0, crewStatusPageSize);
 
     const rows = visible.map<CrewStatus["members"][number]>((member) => {
       const peer = this.state.peer(member.id);
@@ -569,7 +574,7 @@ export class CrewEngine {
   }
 
   private automationSuspended(): boolean {
-    return !!this.options.team.humanControlled || !!this.drain();
+    return !this.policy.automation || !!this.drain();
   }
 
   private freeForDispatch(id: string): boolean {
@@ -727,7 +732,9 @@ export class CrewEngine {
 
     const team = parsed.success.team ?? defaultTeam;
 
-    const options = team.humanControlled
+    const policy = crewPolicy(team);
+
+    const options = !policy.automation
       ? {
           ...parsed.success,
           team: { ...team, questionGateway: false },
@@ -799,6 +806,7 @@ export class CrewEngine {
 
     return new CrewEngine(
       options,
+      policy,
       state,
       sessions,
       mailer ??
@@ -1286,7 +1294,7 @@ export class CrewEngine {
   ): Promise<string> {
     // Relay into durable mail only. Neither endpoint gains a new turn.
     if (
-      this.options.team.humanControlled ||
+      !this.policy.nativeDelivery ||
       this.state.ircSessions.crewID(route.recipient)
     ) {
       return "inbox";
@@ -1480,10 +1488,7 @@ export class CrewEngine {
           aliases: worker ? [] : ["captain"],
           backend: worker?.backend ? "pi-durable" : "opencode",
           mail: supported,
-          dm:
-            supported && !this.options.team.humanControlled
-              ? ["steer", "queue"]
-              : [],
+          dm: supported && this.policy.nativeDelivery ? ["steer", "queue"] : [],
           busyQueue: !!worker?.backend && supported,
         };
       },
@@ -1724,7 +1729,7 @@ export class CrewEngine {
 
       // A captain's humanRequest flag is still agent input.
       // Refuse waits before enabling cancellation, which can interrupt work.
-      if (this.options.team.humanControlled && !allowedOnHumanShip(input)) {
+      if (!this.policy.allows(input)) {
         throw new CrewError(
           "Human-controlled crew use native OpenCode sessions. Inspect existing work or relay a message by mail.",
         );
@@ -1876,7 +1881,7 @@ export class CrewEngine {
     stored: CrewTask,
     caller: CrewCaller,
   ): Promise<CrewResult> {
-    if (this.options.team.humanControlled) {
+    if (!this.policy.automation) {
       return {
         status: stored.status,
         task: stored,
@@ -2209,7 +2214,7 @@ export class CrewEngine {
     const caller = this.logicalCaller(callerInput);
     await this.captain(caller);
 
-    if (this.options.team.humanControlled) {
+    if (!this.policy.captainControl) {
       throw new CrewError(
         "Human-controlled crew manage their own OpenCode sessions.",
       );
@@ -2441,7 +2446,7 @@ export class CrewEngine {
   }
 
   public async verifyPublicationTurn(task: CrewTask, caller: CrewCaller) {
-    if (this.options.team.humanControlled) {
+    if (!this.policy.captainControl) {
       throw new CrewError(
         "Human-controlled crew cannot publish with a captain's task grant.",
       );

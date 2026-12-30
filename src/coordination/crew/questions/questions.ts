@@ -17,7 +17,7 @@ import {
   type CrewState,
   type CrewTask,
 } from "../execution/state";
-import type { Team } from "../team";
+import type { CrewCapabilities, Team } from "../team";
 
 const token = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/));
 
@@ -53,6 +53,7 @@ type QuestionBackend = Pick<
 };
 
 interface Authority {
+  readonly policy: Pick<CrewCapabilities, "captainControl">;
   options: { captainDirectory: string; team: Team };
   state: CrewState;
   captain(caller: CrewCaller): Promise<void>;
@@ -114,8 +115,10 @@ export class CrewQuestions {
   ) {
     const task = this.authority.state.task(offer.taskID);
 
+    // A previous configuration can leave a valid question token on disk.
+    // The gateway setting selects transport only. It never grants control.
     if (
-      this.authority.options.team.humanControlled ||
+      !this.authority.policy.captainControl ||
       task?.status !== "running" ||
       task.released ||
       task.workerSessionID !== offer.workerSessionID ||

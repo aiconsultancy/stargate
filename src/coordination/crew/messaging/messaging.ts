@@ -11,7 +11,7 @@ import {
 import type { MesijClient, MesijMessage } from "./mesij";
 import { CrewError } from "../pending";
 import type { JournalEntry } from "../reporting/journal";
-import type { CrewMember } from "../team";
+import type { CrewCapabilities, CrewMember } from "../team";
 import { crewTaskTextLimit } from "../../../shared/crew-status";
 
 type MessagingTask = {
@@ -81,13 +81,13 @@ type MailCaller = {
 
 /** Consumer view only; pass the same caller object, including host brands. */
 interface MessagingHost {
+  readonly policy: Pick<CrewCapabilities, "tasklessMail" | "nativeDelivery">;
   options: {
     namespace: string;
     captainSessionID?: string | undefined;
     team: {
       captain: { id: string };
       crew: CrewMember[];
-      humanControlled?: boolean | undefined;
     };
   };
   state: MessagingState;
@@ -436,7 +436,7 @@ export class CrewMessaging {
         ? caller.sessionID
         : (reply?.captainID ??
           contextTask?.originCaptainID ??
-          (ircMember || this.engine.options.team.humanControlled
+          (ircMember || this.engine.policy.tasklessMail
             ? this.engine.options.captainSessionID
             : undefined) ??
           (input.op === "inbox" ? "" : undefined));
@@ -704,7 +704,7 @@ export class CrewMessaging {
         routes.save(storedRoute, message.key);
 
         // A human-controlled ship keeps both endpoints inbox-only.
-        if (direct && !this.engine.options.team.humanControlled) {
+        if (direct && this.engine.policy.nativeDelivery) {
           this.engine.state.ircSessions.enqueue({
             id: receipt.id,
             from: {

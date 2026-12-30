@@ -219,6 +219,14 @@ export const teamSchema = settingsStruct({
 
 export type Team = typeof teamSchema.Type;
 
+/** Shared capabilities used at separate tool, messaging and RPC boundaries. */
+export type CrewCapabilities = Readonly<{
+  automation: boolean;
+  captainControl: boolean;
+  nativeDelivery: boolean;
+  tasklessMail: boolean;
+}>;
+
 export type CrewMember = Team["crew"][number];
 
 export type PermissionProfile = "captain" | CrewMember["permissionProfile"];

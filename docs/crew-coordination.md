@@ -128,7 +128,10 @@ or rebinding it. Existing default fingerprints and IDs are unchanged, including
 when the registry is first enabled.
 
 The Fleet API reports every configured member and project combination, up to
-the configuration limit of 50. It labels each project and counts busy contexts
+the configuration limit of 50. Use the same release for the gateway and
+OpenCode plugin. Older gateways reject snapshots over 20 entries, so
+upgrade the gateway first if you stage them separately. Interactive
+rosters remain limited to 20. The API labels each project and counts busy contexts
 across the whole ship. Older truncated status producers without that count
 are labelled partial on the dashboard. Operator
 history includes the owned roots from every context, with project labels on

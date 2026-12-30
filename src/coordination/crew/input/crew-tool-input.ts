@@ -26,7 +26,7 @@ import {
 } from "../execution/reconciliation";
 import { quotaInputSchema } from "../../../backends/quota/quota";
 import { crewTaskTextLimit } from "../../../shared/crew-status";
-import { agentIDSchema } from "../team";
+import { type CrewCapabilities, type Team, agentIDSchema } from "../team";
 import { workspaceInputSchemas } from "../workspace/workspace";
 
 const crewTaskID = Schema.String.check(
@@ -134,8 +134,8 @@ export const crewInputSchema = Schema.Unknown.check(
 
 export type CrewInput = typeof crewInputSchema.Type;
 
-// Workspace reads status, a diff and a fingerprint. Stash and reset are
-// Separate operations. Complete still requires the worker's owned task.
+// Workspace is a read. Stash and reset are distinct operations.
+// Complete still requires the worker's owned task.
 const humanCrewOperations = new Set<CrewInput["op"]>([
   "roster",
   "ensure",
@@ -145,11 +145,31 @@ const humanCrewOperations = new Set<CrewInput["op"]>([
   "complete",
 ]);
 
-export function allowedOnHumanShip(input: CrewInput): boolean {
-  return (
-    humanCrewOperations.has(input.op) &&
-    (input.op !== "inspect" || !input.requestStatus)
-  );
+export type CrewPolicy = CrewCapabilities & {
+  readonly allows: (input: CrewInput) => boolean;
+};
+
+/**
+ * Resolve once when the engine opens. The operation gate covers crew tool
+ * requests. Models, mail, questions, publication and maintenance can also
+ * enter independently, so each checks its capability at its own boundary.
+ */
+export function crewPolicy(team: Team): CrewPolicy {
+  const managed = !team.humanControlled;
+
+  return Object.freeze({
+    automation: managed,
+    captainControl: managed,
+    nativeDelivery: managed,
+    tasklessMail: !managed,
+    allows(input: CrewInput) {
+      return (
+        managed ||
+        (humanCrewOperations.has(input.op) &&
+          (input.op !== "inspect" || !input.requestStatus))
+      );
+    },
+  });
 }
 
 export { crewTaskID, crewText };

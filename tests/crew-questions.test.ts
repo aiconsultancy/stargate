@@ -82,9 +82,6 @@ async function fixture() {
         captain: { ...defaultTeam.captain, agent: "native-captain" },
       },
     },
-    get state() {
-      return state;
-    },
     async captain(caller: CrewCaller) {
       if (caller.agent !== defaultTeam.captain.id) {
         throw new CrewError("Captain required");
@@ -101,9 +98,16 @@ async function fixture() {
     persisted = false,
     enableWhenMissing?: () => boolean,
     onUnavailable?: () => void,
+    captainControl = true,
   ) =>
     new CrewQuestions(
-      authority,
+      {
+        ...authority,
+        policy: { captainControl },
+        get state() {
+          return state;
+        },
+      },
       async () => {
         reads++;
 
@@ -162,7 +166,7 @@ async function fixture() {
   return {
     directory,
     state: () => state,
-    team: authority.options.team,
+    operatorBridge: () => bridge(false, undefined, undefined, false),
     task,
     question,
     notices,
@@ -231,13 +235,14 @@ test("human-controlled switch leaves existing native questions with the operator
   const offer = f.state().crewQuestionOffers(f.task.id)[0];
   expect(offer).toBeDefined();
   const reads = f.reads();
-  f.team.humanControlled = true;
+  await f.reopen();
+  const bridge = f.operatorBridge();
 
   await expect(
-    f.bridge().run({ op: "cancel", token: offer?.token }, f.caller),
+    bridge.run({ op: "cancel", token: offer?.token }, f.caller),
   ).rejects.toThrow("no longer active");
   f.advance();
-  await f.bridge().poll(signal);
+  await bridge.poll(signal);
   expect(f.reads()).toBe(reads);
   expect(f.replies).toHaveLength(0);
 });

@@ -2246,6 +2246,45 @@ test("human-controlled model tools are read-only even for the pinned captain", a
   }
 });
 
+test("human-controlled mode holds a pending completion wake until managed mode returns", async () => {
+  const f = await fixture(humanTeam(false), undefined, true);
+  const { sessionID, signal } = f.captain();
+  const wakes = f.engine.state.completionWakes;
+
+  try {
+    wakes.configure(sessionID, true);
+    wakes.record({
+      id: "task_before_switch",
+      crewID: "mario",
+      originCaptainID: sessionID,
+      originInputID: "msg_original",
+    });
+
+    const engine = await CrewEngine.open(
+      { ...f.options, team: humanTeam(), completionWake: true },
+      f.client,
+    );
+
+    try {
+      engine.state.completionWakes.configure(
+        sessionID,
+        engine.options.completionWake === true,
+      );
+      await engine.pollCompletionWakes(signal);
+      expect(f.synthetics).toHaveLength(0);
+    } finally {
+      await engine.close();
+    }
+
+    wakes.configure(sessionID, true);
+    await wakes.deliver(sessionID, f.client, signal);
+    expect(f.synthetics).toHaveLength(1);
+    expect(f.synthetics[0]?.sessionID).toBe(sessionID);
+  } finally {
+    await f.close();
+  }
+});
+
 test("human-controlled upgrade retains existing work and never promotes pre-switch queues", async () => {
   const f = await fixture(humanTeam(false), undefined, true);
 
@@ -2324,7 +2363,7 @@ test("human-controlled upgrade retains existing work and never promotes pre-swit
           { op: "status", taskID: active.id },
           f.captain(undefined, stop.signal),
         ),
-      ).rejects.toThrow();
+      ).rejects.toThrow("Crew operation unavailable");
       expect(stop.signal.aborted).toBe(true);
       expect(f.busy.has(peer.sessionID)).toBe(true);
       await expect(

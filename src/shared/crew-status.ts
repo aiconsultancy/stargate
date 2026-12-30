@@ -1,6 +1,8 @@
 import { Schema } from "effect";
 import { MAX_CREW_CONTEXTS, exactStruct } from "./session-history";
 
+export const crewStatusPageSize = 20;
+
 /** Raw dispatch and stored task text bound, in code points. */
 export const crewTaskTextLimit = 64_000;
 
@@ -75,7 +77,7 @@ export type CrewTaskTextLimits = {
 /** Crew status, with the given task text limits. */
 export function crewStatusSchemaWith(
   limits: CrewTaskTextLimits,
-  memberLimit = 20,
+  memberLimit = crewStatusPageSize,
 ) {
   const task = exactStruct({
     id: field(maxCodePoints(100)),
