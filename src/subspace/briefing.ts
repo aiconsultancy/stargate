@@ -107,10 +107,10 @@ const submission = Schema.decodeUnknownOption(
 
 function sameRequest(prior: typeof action.Type, current: typeof action.Type) {
   return (
-    prior.id === current.id &&
+    prior.id.toLowerCase() === current.id.toLowerCase() &&
     prior.kind === current.kind &&
     prior.reference === current.reference &&
-    prior.assigneeId === current.assigneeId &&
+    prior.assigneeId.toLowerCase() === current.assigneeId.toLowerCase() &&
     prior.reviewerLogin === current.reviewerLogin
   );
 }
@@ -890,18 +890,29 @@ export class BriefingOutbox {
 
     const { current, owner } = await this.target(signal);
 
-    const roots = new Map(queued.map((a) => [a.id, a.threadRootId]));
+    const roots = new Map(
+      queued.map((a) => [a.id.toLowerCase(), a.threadRootId]),
+    );
 
     for (const entry of current.actions) {
-      if (linkedRequest(entry) && entry.shipId === owner.expectedShipId) {
-        roots.set(entry.id, entry.threadRootId);
+      if (
+        linkedRequest(entry) &&
+        roots.has(entry.id.toLowerCase()) &&
+        entry.shipId?.toLowerCase() === owner.expectedShipId?.toLowerCase()
+      ) {
+        roots.set(entry.id.toLowerCase(), entry.threadRootId);
       }
     }
 
     return actions.map((a) => {
-      const root = roots.get(a.id);
+      const root = roots.get(a.id.toLowerCase());
 
-      if (root && a.threadRootId && a.threadRootId !== root) {
+      if (
+        root &&
+        (a.reference !== "channel" ||
+          (a.kind !== "question" && a.kind !== "approval") ||
+          (a.threadRootId && a.threadRootId !== root))
+      ) {
         throw new BriefingError("Keep the existing thread for this request.");
       }
 

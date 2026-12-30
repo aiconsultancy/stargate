@@ -729,7 +729,7 @@ test.each([true, false])(
 
     const original = {
       ...draft.actions[0],
-      id: draft.actions[0]?.id ?? "",
+      id: "abcabcab-abcd-4abc-8abc-abcabcabcabc",
       threadRootId: "original",
     };
 
@@ -740,7 +740,13 @@ test.each([true, false])(
       (
         await f.write({
           ...draft,
-          actions: [{ ...original, threadRootId: "rejected" }],
+          actions: [
+            {
+              ...original,
+              id: original.id.toUpperCase(),
+              threadRootId: "rejected",
+            },
+          ],
         })
       ).status,
     ).toBe(503);
@@ -751,7 +757,9 @@ test.each([true, false])(
         await f.write({
           ...draft,
           replaces: pending.token,
-          actions: explicit ? [original] : draft.actions,
+          actions: explicit
+            ? [original]
+            : [{ ...original, threadRootId: null }],
         })
       ).status,
     ).toBe(200);
@@ -785,3 +793,48 @@ test.each(["merge", "review", "question"])(
     expect((await f.write({ ...request, actions: [action] })).status).toBe(200);
   },
 );
+
+test("reconciliation ignores foreign ships and unrelated ledger entries", async () => {
+  const f = await fixture();
+  await f.read();
+
+  const linked = {
+    ...draft.actions[0],
+    id: crypto.randomUUID(),
+    threadRootId: "owned",
+  };
+
+  const foreign = {
+    ...linked,
+    shipId: crypto.randomUUID(),
+    threadRootId: "foreign",
+  };
+
+  const other = {
+    ...linked,
+    id: crypto.randomUUID(),
+    shipId,
+    threadRootId: "other",
+  };
+
+  f.state.actions = [foreign, other];
+  f.state.status = 503;
+  await f.write({ ...draft, actions: [linked] });
+  const { pending } = JSON.parse((await f.read()).body);
+  f.state.status = 200;
+  const issue = { ...draft.actions[0], id: other.id, reference: "PROJECT-1" };
+  expect(
+    (
+      await f.write({
+        ...draft,
+        issueReferences: ["PROJECT-1"],
+        replaces: pending.token,
+        actions: [{ ...linked, threadRootId: null }, issue],
+      })
+    ).status,
+  ).toBe(200);
+  expect(JSON.parse(f.sent.at(-1) ?? "{}").briefing.actions).toEqual([
+    linked,
+    issue,
+  ]);
+});
