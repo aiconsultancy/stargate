@@ -186,3 +186,19 @@ test("reading a briefing does not hide a first report that has become due", asyn
   expect((await f.read()).status).toBe(200);
   expect((await renew())?.initialBriefing).toBeDefined();
 });
+
+test("the next full check finds a first report that no receipt mentions", async () => {
+  const f = await fixture();
+  const renew = renewals(f);
+
+  await renew();
+  // The captain's note has expired. Nothing in the receipt changes with it.
+  f.state.current = null;
+  f.state.history = [{ generated: false }];
+
+  for (let minute = 0; minute < 4; minute++) {
+    expect((await renew())?.initialBriefing).toBeUndefined();
+  }
+
+  expect((await renew())?.initialBriefing).toBeDefined();
+});
