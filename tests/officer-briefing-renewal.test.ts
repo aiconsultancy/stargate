@@ -132,8 +132,26 @@ test("a draft still waiting to be sent gets a full check before the next renewal
   f.state.status = 200;
   const before = f.briefingRequests.length;
   await renew();
-  const methods = f.briefingRequests.slice(before).map(({ method }) => method);
-  expect(methods.slice(0, 2)).toEqual(["GET", "GET"]);
-  expect(methods.at(-1)).toBe("POST");
+  expect(f.briefingRequests.slice(before).map(({ method }) => method)).toEqual([
+    "GET",
+    "GET",
+    "POST",
+    "GET",
+    "GET",
+    "POST",
+  ]);
   expect(JSON.parse(f.sent.at(-1) ?? "{}")).toHaveProperty("expectedOfficerId");
+});
+
+test("reading a briefing does not hide a first report that has become due", async () => {
+  const f = await fixture();
+  const renew = renewals(f);
+
+  expect((await renew())?.initialBriefing).toBeUndefined();
+  f.state.current = null;
+  f.state.workVersion = "unreported";
+  f.state.history = [{ generated: false }];
+  // This read records the new version, so the next receipt shows no change.
+  expect((await f.read()).status).toBe(200);
+  expect((await renew())?.initialBriefing).toBeDefined();
 });
