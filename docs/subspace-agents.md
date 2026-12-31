@@ -114,9 +114,11 @@ fleet and ship IDs when committing the renewal. The rear admiral sends a null
 ship and the configured interval to renew the fleet lease.
 
 Stargate also reads `GET /api/v1/me` and the current channel status at startup
-and every fifth quiet tick. It makes a full check after renewal errors, when
+and every fifth tick. It makes a full check after renewal errors, when
 the receipt reports changed status or versions, and while work or a first
-report is pending. Officers renew independently and start at staggered times.
+report is pending. The renewal itself checks IDs, so a renamed officer, ship or
+fleet, or a briefing that passes its 30-day limit, can take up to four more
+minutes to be noticed. Officers renew independently and start at staggered times.
 
 A captain maintains one ship briefing and the rear admiral maintains one
 fleet briefing. Bind each publishing registration to its signing socket

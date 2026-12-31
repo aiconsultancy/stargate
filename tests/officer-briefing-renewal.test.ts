@@ -34,9 +34,16 @@ test("a quiet officer renews every minute with a signed read every five ticks", 
     })),
   );
 
+  // The renewal checks IDs. The next full check notices a new name.
+  await renew();
   f.actor.agentName = "renamed-officer";
+
+  for (let minute = 0; minute < 4; minute++) {
+    await renew();
+  }
+
   await expect(renew()).rejects.toThrow("Unexpected officer identity.");
-  expect(f.sent).toHaveLength(10);
+  expect(f.sent).toHaveLength(15);
 });
 
 test("a draft refused before it is sent leaves the next quiet renewal alone", async () => {
@@ -73,7 +80,7 @@ test("a quiet renewal rechecks a changed audience even without a new revision", 
   );
 });
 
-test.each([401, 409])(
+test.each([401, 403, 404, 409])(
   "a rejected quiet renewal rechecks authority and revokes its local fence (HTTP %s)",
   async (status) => {
     const f = await fixture();
@@ -116,6 +123,30 @@ test("a quiet renewal that fails without a refusal is checked on the next tick",
   await renew();
   expect(f.briefingRequests.slice(3).map(({ method }) => method)).toEqual([
     "POST",
+    "GET",
+    "GET",
+    "POST",
+  ]);
+});
+
+test("a renewal whose receipt is lost is checked on the next tick", async () => {
+  const f = await fixture();
+  const renew = renewals(f);
+
+  await renew();
+  f.state.posted = async () => {
+    f.state.current = null;
+    f.state.workVersion = "unreported";
+    f.state.history = [{ generated: false }];
+
+    return new Response('{"changed":');
+  };
+
+  await expect(renew()).rejects.toThrow("receipt");
+  f.state.posted = undefined;
+  const before = f.briefingRequests.length;
+  expect((await renew())?.initialBriefing).toBeDefined();
+  expect(f.briefingRequests.slice(before).map(({ method }) => method)).toEqual([
     "GET",
     "GET",
     "POST",
