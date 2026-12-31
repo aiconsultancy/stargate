@@ -118,8 +118,9 @@ and every fifth tick. It makes a full check after renewal errors, when the
 receipt reports changed status or versions, and while work or a first report
 is pending. The renewal itself checks IDs, so a renamed officer or ship, or a
 new slug for the configured fleet, can take up to four more minutes to be
-noticed. So can the end of the 30 days for which a captain's briefing stays
-visible after a tracker update replaces it. Officers renew independently and start at staggered times.
+noticed. So can the expiry of a captain's briefing that a tracker update has
+replaced, 30 days after the captain published it. Officers renew independently
+and start at staggered times.
 
 A captain maintains one ship briefing and the rear admiral maintains one
 fleet briefing. Bind each publishing registration to its signing socket
