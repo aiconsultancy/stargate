@@ -27,6 +27,7 @@
 
 ### Changes
 
+- An officer with nothing new to report renews its channel status with one request a minute instead of three, and makes the full check every fifth minute and after any change, refusal or error. A renamed officer, ship or fleet can take up to four more minutes to be noticed. See [channel status](docs/subspace-agents.md#channel-status).
 - When an agent ends an answer with `[[stargate:silent]]` on a line of its own, Stargate posts the answer without that line. Before, people saw the directive as text at the end of the message.
 - A captain whose OpenCode engine accepts connections but never answers no longer stops the fleet overview. `GET /api/fleet` and `GET /api/v1/fleet` read every officer together and give each 2.5 seconds, then answer with every ship: a stuck one with `crew: null` on `/api/fleet`, or `available: false` and its `error` on `/api/v1/fleet`, without `overviewStale`. Before, `/api/fleet` answered 504 after 20 seconds and `/api/v1/fleet` 500 after 19, so the installer's readiness check stopped the new gateway.
 - During a maintenance drain, saved replies are delivered even when an earlier queued job in the same conversation is held, instead of waiting for the drain to end. A saved IRC reply that cannot be delivered right now, because the client is out of the channel or not connected, stays saved while the drain holds, as it would behind a held job. Such a reply counts as running work, so it can keep the drain busy until its deadline.
