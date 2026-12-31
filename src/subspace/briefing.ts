@@ -342,9 +342,7 @@ export class BriefingOutbox {
 
     this.tail = task.then(
       () => {},
-      () => {
-        this.quietRenewal = undefined;
-      },
+      () => {},
     );
 
     return task;
