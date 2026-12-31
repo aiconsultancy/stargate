@@ -18,6 +18,7 @@ test("only an unreported placement requests an initial turn, and its identity su
 
   expect((await renew())?.initialBriefing).toBeUndefined();
   f.state.current = null;
+  f.state.workVersion = "unreported";
   f.state.history = [{ generated: false }];
   const first = (await renew())?.initialBriefing;
   expect(first).toMatch(/^[0-9a-f]{64}$/u);
@@ -36,7 +37,9 @@ test("only an unreported placement requests an initial turn, and its identity su
   expect(await begin?.(turn.signal, false, first)).toContain("reconfirm");
 
   expect(JSON.parse((await f.read()).body)).not.toHaveProperty("history");
-  expect((await f.write(draft)).status).toBe(200);
+  expect((await f.write({ ...draft, workVersion: "unreported" })).status).toBe(
+    200,
+  );
   expect(JSON.parse(f.sent.at(-1) ?? "{}")).toHaveProperty(
     "briefing.confirmed",
     true,

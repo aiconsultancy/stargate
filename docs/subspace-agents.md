@@ -108,13 +108,19 @@ object uses the default four-hour interval. Set an integer from 1 to 1440
 minutes to change it. Check that the selected interval matches the fleet
 policy before enabling the worker.
 
-Each minute Stargate verifies the officer's rank and fleet through
-`GET /api/v1/me` and uses the same signing socket to send
-`POST /api/v1/fleets/{fleetId}/channel-status/reconcile`. Each renewal names the expected officer, fleet and
-ship IDs. The API checks them when committing the renewal. The rear admiral
-sends a null ship and the configured interval to renew the fleet
-lease. Requests start at staggered times and run independently. A failed
-officer cannot hold up the others.
+Each minute Stargate sends `POST /api/v1/fleets/{fleetId}/channel-status/reconcile`
+through the officer's signing socket. The API checks the expected officer,
+fleet and ship IDs when committing the renewal. The rear admiral sends a null
+ship and the configured interval to renew the fleet lease.
+
+Stargate also reads `GET /api/v1/me` and the current channel status at startup
+and every fifth tick. It makes a full check after renewal errors, when the
+receipt reports changed status or versions, and while work or a first report
+is pending. The renewal itself checks IDs, so a renamed officer or ship, or a
+new slug for the configured fleet, can take up to four more minutes to be
+noticed. So can the expiry of a captain's briefing that a tracker update has
+replaced, 30 days after the captain published it. Officers renew independently
+and start at staggered times.
 
 A captain maintains one ship briefing and the rear admiral maintains one
 fleet briefing. Bind each publishing registration to its signing socket
