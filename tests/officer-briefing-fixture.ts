@@ -168,6 +168,11 @@ export async function fixture(admiral = false, fleet?: string) {
     state,
     sent,
     actor,
+    get briefingRequests() {
+      return stub.requests.filter(
+        ({ path }) => path === "/api/v1/me" || path.startsWith(root),
+      );
+    },
     lines,
     socketPath,
     file: join(dataDirectory, "subspace-agents", name + ".briefing.json"),

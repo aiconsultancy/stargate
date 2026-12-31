@@ -28,6 +28,8 @@ const fence = {
   workVersion: Schema.String.check(Schema.isMinCodePoints(1)),
 };
 
+const hasFence = Schema.is(Schema.Struct(fence));
+
 // The API also serves history. Keep older messages out of normal work turns.
 const read = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -54,7 +56,9 @@ function initialBriefingPlacement(current: unknown, assignment: string) {
 
 const receipt = Schema.decodeUnknownOption(
   Schema.Struct({
-    ...fence,
+    baseRevision: Schema.optional(fence.baseRevision),
+    audienceVersion: Schema.optional(fence.audienceVersion),
+    workVersion: Schema.optional(fence.workVersion),
     changed: Schema.Boolean,
     revision: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
     nextDueAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -154,7 +158,14 @@ const stateSchema = Schema.Struct({
 
 type State = typeof stateSchema.Type;
 
+type RenewalOwner = {
+  expectedOfficerId: string;
+  expectedFleetId: string;
+  expectedShipId: string | null;
+};
+
 const valid = Schema.is(stateSchema);
+const quietRenewalsBetweenChecks = 4;
 
 export class BriefingError extends Error {
   public constructor(
@@ -273,6 +284,9 @@ export class BriefingOutbox {
   private loaded = false;
   private unsavedEscalation: string | undefined;
   private state: State = { invalidate: false };
+  private quietRenewal:
+    | { root: string; owner: RenewalOwner; remaining: number }
+    | undefined;
   public constructor(
     private readonly options: {
       officer: SubspaceOfficer;
@@ -328,7 +342,9 @@ export class BriefingOutbox {
 
     this.tail = task.then(
       () => {},
-      () => {},
+      () => {
+        this.quietRenewal = undefined;
+      },
     );
 
     return task;
@@ -340,6 +356,8 @@ export class BriefingOutbox {
   }
 
   private async target(signal?: AbortSignal) {
+    this.quietRenewal = undefined;
+
     try {
       return await this.lookup(signal);
     } catch (error) {
@@ -462,14 +480,7 @@ export class BriefingOutbox {
 
   private async post(
     root: string,
-    update:
-      | typeof turn.Type
-      | { briefing: typeof draft.Type }
-      | {
-          expectedOfficerId: string;
-          expectedFleetId: string;
-          expectedShipId: string | null;
-        },
+    update: typeof turn.Type | { briefing: typeof draft.Type } | RenewalOwner,
     signal?: AbortSignal,
     allowed?: () => boolean,
   ) {
@@ -508,12 +519,16 @@ export class BriefingOutbox {
       throw new InvalidBriefingReceipt();
     }
 
-    const { baseRevision, audienceVersion, workVersion } = ack;
-    await this.save({
-      ...this.state,
-      last: { baseRevision, audienceVersion, workVersion },
-      audienceVersion,
-    });
+    if (hasFence(ack)) {
+      const { baseRevision, audienceVersion, workVersion } = ack;
+      await this.save({
+        ...this.state,
+        last: { baseRevision, audienceVersion, workVersion },
+        audienceVersion,
+      });
+    } else if (!("expectedOfficerId" in update)) {
+      throw new InvalidBriefingReceipt();
+    }
 
     return {
       ...ack,
@@ -840,6 +855,12 @@ export class BriefingOutbox {
 
   public renew(signal: AbortSignal, allowed: () => boolean) {
     return this.run(async () => {
+      const quiet =
+        this.state.pending || this.state.invalidate !== false
+          ? undefined
+          : this.quietRenewal;
+
+      this.quietRenewal = undefined;
       signal.throwIfAborted();
 
       if (!allowed()) {
@@ -847,7 +868,8 @@ export class BriefingOutbox {
       }
 
       await this.flush(signal, allowed);
-      const { root, owner, initialBriefing } = await this.target(signal);
+      const target = quiet ?? (await this.target(signal));
+      const { root, owner } = target;
       await this.adoptEscalation();
       signal.throwIfAborted();
 
@@ -859,7 +881,44 @@ export class BriefingOutbox {
         return;
       }
 
-      const ack = await this.post(root, owner, signal, allowed);
+      // Reconcile checks ownership under its write lock. A refused renewal
+      // Still needs the signed lookup so it can revoke the local outbox.
+      const previous = this.state.last;
+
+      const ack = await this.post(root, owner, signal, allowed).catch(
+        async (error: unknown) => {
+          if (quiet && !signal.aborted) {
+            await this.target(signal);
+          }
+
+          throw error;
+        },
+      );
+
+      const fenced = hasFence(ack);
+
+      const changed =
+        ack.changed ||
+        (fenced &&
+          (previous?.baseRevision !== ack.baseRevision ||
+            previous.audienceVersion !== ack.audienceVersion ||
+            previous.workVersion !== ack.workVersion));
+
+      let initialBriefing =
+        "initialBriefing" in target ? target.initialBriefing : undefined;
+
+      let remaining = quiet ? quiet.remaining - 1 : quietRenewalsBetweenChecks;
+
+      if (!initialBriefing && (changed || (quiet && !fenced))) {
+        ({ initialBriefing } = await this.target(signal));
+        remaining = quietRenewalsBetweenChecks;
+      }
+
+      // The receipt does not verify names or tell us whether prose is authored.
+      // Check those every fifth tick, or every tick while a first report is due.
+      if (fenced && !initialBriefing && remaining > 0) {
+        this.quietRenewal = { root, owner, remaining };
+      }
 
       return { ...ack, initialBriefing };
     });
