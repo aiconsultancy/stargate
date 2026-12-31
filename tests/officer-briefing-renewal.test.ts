@@ -73,33 +73,6 @@ test("a quiet renewal rechecks a changed audience even without a new revision", 
   );
 });
 
-test("a missing renewal fence falls back to signed reads and keeps renewing", async () => {
-  const f = await fixture();
-
-  const renew = renewals(f);
-
-  await renew();
-  f.state.posted = async () =>
-    Response.json({
-      changed: false,
-      revision: 1,
-      nextDueAt: null,
-      baseRevision: 1,
-      workVersion: "initial",
-    });
-
-  expect(await renew()).toMatchObject({ changed: false });
-  expect(await renew()).toMatchObject({ changed: false });
-  expect(f.briefingRequests.slice(3).map(({ method }) => method)).toEqual([
-    "POST",
-    "GET",
-    "GET",
-    "GET",
-    "GET",
-    "POST",
-  ]);
-});
-
 test.each([401, 409])(
   "a rejected quiet renewal rechecks authority and revokes its local fence (HTTP %s)",
   async (status) => {
@@ -132,9 +105,8 @@ test.each([401, 409])(
   },
 );
 
-test("a transient quiet renewal error forces a checked renewal on the next tick", async () => {
+test("a quiet renewal that fails without a refusal is checked on the next tick", async () => {
   const f = await fixture();
-
   const renew = renewals(f);
 
   await renew();
@@ -146,8 +118,22 @@ test("a transient quiet renewal error forces a checked renewal on the next tick"
     "POST",
     "GET",
     "GET",
-    "GET",
-    "GET",
     "POST",
   ]);
+});
+
+test("a draft still waiting to be sent gets a full check before the next renewal", async () => {
+  const f = await fixture();
+  const renew = renewals(f);
+
+  await renew();
+  f.state.status = 503;
+  expect((await f.write(draft)).status).toBe(503);
+  f.state.status = 200;
+  const before = f.briefingRequests.length;
+  await renew();
+  const methods = f.briefingRequests.slice(before).map(({ method }) => method);
+  expect(methods.slice(0, 2)).toEqual(["GET", "GET"]);
+  expect(methods.at(-1)).toBe("POST");
+  expect(JSON.parse(f.sent.at(-1) ?? "{}")).toHaveProperty("expectedOfficerId");
 });

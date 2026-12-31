@@ -116,8 +116,7 @@ ship and the configured interval to renew the fleet lease.
 Stargate also reads `GET /api/v1/me` and the current channel status at startup
 and every fifth quiet tick. It makes a full check after renewal errors, when
 the receipt reports changed status or versions, and while work or a first
-report is pending. If the API accepts the expected IDs but leaves the version
-fields out of its renewal receipt, Stargate makes the full check every minute. Officers renew independently and start at staggered times.
+report is pending. Officers renew independently and start at staggered times.
 
 A captain maintains one ship briefing and the rear admiral maintains one
 fleet briefing. Bind each publishing registration to its signing socket
